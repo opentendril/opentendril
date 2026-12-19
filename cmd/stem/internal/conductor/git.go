@@ -683,20 +683,45 @@ func apiCommitFileChangesFromWorkspace(ctx context.Context, workspace string, pa
 // remote.
 var runGitPushCommandFn = runGitCommandWithEnv
 
+// materializeGitAuthFn is the push-credential materialization seam, injectable
+// for tests verifying refused pushes never materialize credentials.
+var materializeGitAuthFn = materializeGitAuth
+
 // GitPushExecution is a fully resolved delegated-push request: a workspace on
-// disk, the branch to push (empty means the workspace's current branch), and
-// the substrate's resolved credential carrying the authentication material.
+// disk, the branch to push (empty means the workspace's current branch), the
+// substrate's configured default branch (if any), and the substrate's resolved
+// credential carrying the authentication material.
 type GitPushExecution struct {
 	// Workspace is the resolved local workspace directory the push targets.
 	Workspace string
 	// Branch optionally names the branch to push; empty pushes the workspace's
 	// current branch.
 	Branch string
+	// ConfiguredBranch is the substrate's explicitly configured default branch,
+	// if any. It outranks discovery in ResolveDefaultBranch.
+	ConfiguredBranch string
 	// Credential is the substrate's resolved credential; its authentication
 	// material (Personal Access Token, GitHub App token, or SSH key) is
 	// materialized into the push process environment, never persisted or placed
 	// on the command line.
 	Credential ResolvedCredential
+}
+
+// validatePushTargetBranch enforces branch-name safety for git.push targets
+// after single-prefix normalization, refusing repeated refs/heads/ prefixes and
+// refspec/control characters (+ and \r) without changing validateBranchName for
+// other callers.
+func validatePushTargetBranch(branch string) error {
+	if err := validateBranchName(branch); err != nil {
+		return err
+	}
+	if strings.HasPrefix(branch, "refs/heads/") {
+		return fmt.Errorf("branch name %q may not repeat the refs/heads/ prefix", branch)
+	}
+	if strings.ContainsAny(branch, "+\r") {
+		return fmt.Errorf("branch name %q contains a character that is not allowed", branch)
+	}
+	return nil
 }
 
 // GitPushResult reports a finished delegated push.
@@ -712,9 +737,12 @@ type GitPushResult struct {
 // substrate's resolved credential. The push runs here on the Stem — the sole
 // secret-holding zone — never inside a sealed Sprout, mirroring the
 // authenticated push the ordinary Sprout pipeline performs
-// (pushTerrariumCommit). The secret travels only in the process environment via
-// materializeGitAuth: never in the remote URL, the command line, or
-// .git/config.
+// (pushTerrariumCommit). Target normalization/validation and strict
+// default-branch protection (failing closed when the default branch cannot be
+// determined, with no protectDefaultBranch override) run before push
+// credential materialization or remote push execution. The secret travels only
+// in the process environment via materializeGitAuth: never in the remote URL,
+// the command line, or .git/config.
 func RunGitPush(ctx context.Context, execution GitPushExecution) (GitPushResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -723,25 +751,36 @@ func RunGitPush(ctx context.Context, execution GitPushExecution) (GitPushResult,
 		return GitPushResult{}, fmt.Errorf("git push workspace is required")
 	}
 
-	targetBranch := strings.TrimSpace(execution.Branch)
-	if targetBranch == "" {
+	rawTarget := strings.TrimSpace(execution.Branch)
+	if rawTarget == "" {
 		current, err := runGitCommitCommandFn(ctx, execution.Workspace, "branch", "--show-current")
 		if err != nil {
 			return GitPushResult{}, err
 		}
-		targetBranch = strings.TrimSpace(current)
+		rawTarget = strings.TrimSpace(current)
 	}
-	if targetBranch == "" {
+	if rawTarget == "" {
 		return GitPushResult{}, fmt.Errorf("unable to determine branch for push (the workspace has no current branch; pass an explicit branch)")
 	}
-	targetBranch = strings.TrimPrefix(targetBranch, "refs/heads/")
+	targetBranch := normalizeBranchName(rawTarget)
+	if err := validatePushTargetBranch(targetBranch); err != nil {
+		return GitPushResult{}, err
+	}
+
+	resolution := ResolveDefaultBranch(ctx, execution.Workspace, execution.ConfiguredBranch, execution.Credential)
+	if !resolution.Known() {
+		return GitPushResult{}, fmt.Errorf("delegated push refused: unable to determine the repository's default branch for target %q (no configured branch, GitHub API default branch, or refs/remotes/origin/HEAD); configure the substrate's branch or set refs/remotes/origin/HEAD before pushing", targetBranch)
+	}
+	if resolution.IsProtected(targetBranch) {
+		return GitPushResult{}, fmt.Errorf("delegated push refused: %q is the repository's default branch (default branch %s); create or switch to a feature branch first (tendril git branch --substrate <name> --branch <feature-branch> or git.branch)", targetBranch, resolution.Describe())
+	}
 
 	originURL, err := runGitCommitCommandFn(ctx, execution.Workspace, "remote", "get-url", "origin")
 	if err != nil {
 		return GitPushResult{}, err
 	}
 
-	pushEnv, authErr := materializeGitAuth(ctx, execution.Credential, strings.TrimSpace(originURL))
+	pushEnv, authErr := materializeGitAuthFn(ctx, execution.Credential, strings.TrimSpace(originURL))
 	if authErr != nil {
 		return GitPushResult{}, authErr
 	}

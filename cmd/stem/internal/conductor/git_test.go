@@ -190,10 +190,10 @@ func TestRunGitPushValidatesWorkspace(t *testing.T) {
 	}
 }
 
-// newGitPushRepoWithRemote builds a working repository on branch main with one
-// commit and a bare origin remote on disk, so RunGitPush exercises a real
-// authenticated-shaped push (no token needed for a local file remote).
-func newGitPushRepoWithRemote(t *testing.T) (workspace, remote string) {
+// newGitPushRepoWithRemote builds a working repository on the given branch with
+// one commit and a bare origin remote on disk. When remoteDefault is non-empty,
+// it also records refs/remotes/origin/HEAD pointing to that branch.
+func newGitPushRepoWithRemote(t *testing.T, branch, remoteDefault string) (workspace, remote string) {
 	t.Helper()
 	ctx := context.Background()
 	remote = t.TempDir()
@@ -205,7 +205,7 @@ func newGitPushRepoWithRemote(t *testing.T) (workspace, remote string) {
 		{"init"},
 		{"config", "user.email", "ambient@example.com"},
 		{"config", "user.name", "Ambient Tester"},
-		{"checkout", "-b", "main"},
+		{"checkout", "-b", branch},
 		{"commit", "--allow-empty", "-m", "initial"},
 		{"remote", "add", "origin", remote},
 	} {
@@ -213,28 +213,37 @@ func newGitPushRepoWithRemote(t *testing.T) (workspace, remote string) {
 			t.Fatalf("git %v: %v", args, err)
 		}
 	}
+	if remoteDefault != "" {
+		if _, err := runGitCommand(ctx, workspace, "update-ref", "refs/remotes/origin/"+remoteDefault, "HEAD"); err != nil {
+			t.Fatalf("update-ref: %v", err)
+		}
+		if _, err := runGitCommand(ctx, workspace, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+remoteDefault); err != nil {
+			t.Fatalf("symbolic-ref: %v", err)
+		}
+	}
 	return workspace, remote
 }
 
-// TestRunGitPushPushesCurrentBranch proves the workspace's current branch lands
-// on the remote when no explicit branch is given.
+// TestRunGitPushPushesCurrentBranch proves a permitted feature branch lands on
+// the remote when the default branch is known from refs/remotes/origin/HEAD and
+// no explicit branch is given.
 func TestRunGitPushPushesCurrentBranch(t *testing.T) {
 	ctx := context.Background()
-	workspace, remote := newGitPushRepoWithRemote(t)
+	workspace, remote := newGitPushRepoWithRemote(t, "feat/current", "main")
 
 	result, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace})
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
-	if result.Status != "pushed" || result.Branch != "main" {
-		t.Fatalf("result = %+v, want pushed on main", result)
+	if result.Status != "pushed" || result.Branch != "feat/current" {
+		t.Fatalf("result = %+v, want pushed on feat/current", result)
 	}
 
 	local, err := runGitCommand(ctx, workspace, "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatalf("git rev-parse HEAD: %v", err)
 	}
-	remoteRef, err := runGitCommand(ctx, remote, "rev-parse", "refs/heads/main")
+	remoteRef, err := runGitCommand(ctx, remote, "rev-parse", "refs/heads/feat/current")
 	if err != nil {
 		t.Fatalf("git rev-parse remote ref: %v", err)
 	}
@@ -243,21 +252,383 @@ func TestRunGitPushPushesCurrentBranch(t *testing.T) {
 	}
 }
 
-// TestRunGitPushExplicitBranch proves an explicit branch is pushed and the
-// refs/heads/ prefix is tolerated.
+// TestRunGitPushExplicitBranch proves a permitted explicit branch is pushed
+// with surrounding whitespace and a single refs/heads/ prefix normalized.
 func TestRunGitPushExplicitBranch(t *testing.T) {
 	ctx := context.Background()
-	workspace, remote := newGitPushRepoWithRemote(t)
+	workspace, remote := newGitPushRepoWithRemote(t, "feat/source", "")
 
-	result, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace, Branch: "refs/heads/main"})
+	result, err := RunGitPush(ctx, GitPushExecution{
+		Workspace:        workspace,
+		Branch:           "  refs/heads/ feat/explicit  ",
+		ConfiguredBranch: "main",
+	})
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
-	if result.Branch != "main" {
-		t.Fatalf("branch = %q, want the refs/heads/ prefix stripped to main", result.Branch)
+	if result.Branch != "feat/explicit" {
+		t.Fatalf("branch = %q, want normalized feat/explicit", result.Branch)
 	}
-	if _, err := runGitCommand(ctx, remote, "rev-parse", "refs/heads/main"); err != nil {
-		t.Fatalf("remote did not receive refs/heads/main: %v", err)
+	if _, err := runGitCommand(ctx, remote, "rev-parse", "refs/heads/feat/explicit"); err != nil {
+		t.Fatalf("remote did not receive refs/heads/feat/explicit: %v", err)
+	}
+}
+
+func TestRunGitPushRefusesDefaultUnresolvedAndMalformedTargets(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name             string
+		currentBranch    string
+		remoteDefault    string
+		configuredBranch string
+		targetBranch     string
+		wantErrContains  []string
+	}{
+		{
+			name:             "implicit default main via config",
+			currentBranch:    "main",
+			configuredBranch: "main",
+			wantErrContains:  []string{"default branch", "main", "from config", "git.branch"},
+		},
+		{
+			name:            "implicit default main via remote head",
+			currentBranch:   "main",
+			remoteDefault:   "main",
+			wantErrContains: []string{"default branch", "main", "from remote-head", "git.branch"},
+		},
+		{
+			name:             "implicit custom default trunk via config",
+			currentBranch:    "trunk",
+			configuredBranch: "trunk",
+			wantErrContains:  []string{"default branch", "trunk", "from config", "git.branch"},
+		},
+		{
+			name:            "implicit custom default trunk via remote head",
+			currentBranch:   "trunk",
+			remoteDefault:   "trunk",
+			wantErrContains: []string{"default branch", "trunk", "from remote-head", "git.branch"},
+		},
+		{
+			name:             "explicit default from feature branch",
+			currentBranch:    "feat/work",
+			configuredBranch: "trunk",
+			targetBranch:     "trunk",
+			wantErrContains:  []string{"default branch", "trunk", "from config"},
+		},
+		{
+			name:             "explicit refs/heads default from feature branch",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "refs/heads/main",
+			wantErrContains:  []string{"default branch", "main", "from config"},
+		},
+		{
+			name:             "explicit whitespace padded default",
+			currentBranch:    "feat/work",
+			configuredBranch: "trunk",
+			targetBranch:     "  refs/heads/ trunk  ",
+			wantErrContains:  []string{"default branch", "trunk", "from config"},
+		},
+		{
+			name:             "explicit double prefix main",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "refs/heads/refs/heads/main",
+			wantErrContains:  []string{"refs/heads/"},
+		},
+		{
+			name:             "explicit double prefix with whitespace",
+			currentBranch:    "feat/work",
+			configuredBranch: "trunk",
+			targetBranch:     "refs/heads/  refs/heads/trunk",
+			wantErrContains:  []string{"refs/heads/"},
+		},
+		{
+			name:             "explicit plus refspec",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "+feat/x",
+			wantErrContains:  []string{"not allowed"},
+		},
+		{
+			name:             "explicit plus refs/heads main",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "+refs/heads/main",
+			wantErrContains:  []string{"not allowed"},
+		},
+		{
+			name:             "explicit flag-like branch",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "-flag",
+			wantErrContains:  []string{"dash"},
+		},
+		{
+			name:             "explicit refspec colon",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "HEAD:refs/heads/feat/x",
+			wantErrContains:  []string{"not allowed"},
+		},
+		{
+			name:             "explicit carriage return",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "feat\rx",
+			wantErrContains:  []string{"not allowed"},
+		},
+		{
+			name:             "explicit dot dot",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "feat..x",
+			wantErrContains:  []string{".."},
+		},
+		{
+			name:             "explicit lock suffix",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "feat.lock",
+			wantErrContains:  []string{".lock"},
+		},
+		{
+			name:             "explicit whitespace inside name",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "feat x",
+			wantErrContains:  []string{"not allowed"},
+		},
+		{
+			name:             "explicit bare refs/heads prefix",
+			currentBranch:    "feat/work",
+			configuredBranch: "main",
+			targetBranch:     "refs/heads/   ",
+			wantErrContains:  []string{"required"},
+		},
+		{
+			name:            "unresolved default blocks standard name",
+			currentBranch:   "main",
+			wantErrContains: []string{"unable to determine", "default branch", "main"},
+		},
+		{
+			name:            "unresolved default blocks custom name",
+			currentBranch:   "trunk",
+			wantErrContains: []string{"unable to determine", "default branch", "trunk"},
+		},
+		{
+			name:            "unresolved default blocks feature branch",
+			currentBranch:   "feat/x",
+			wantErrContains: []string{"unable to determine", "default branch", "feat/x"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, _ := newGitPushRepoWithRemote(t, tc.currentBranch, tc.remoteDefault)
+			origAuth := materializeGitAuthFn
+			origPush := runGitPushCommandFn
+			authCalls := 0
+			pushCalls := 0
+			materializeGitAuthFn = func(ctx context.Context, cred ResolvedCredential, repoURL string) ([]string, error) {
+				authCalls++
+				return origAuth(ctx, cred, repoURL)
+			}
+			runGitPushCommandFn = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+				pushCalls++
+				return origPush(ctx, dir, env, args...)
+			}
+			defer func() {
+				materializeGitAuthFn = origAuth
+				runGitPushCommandFn = origPush
+			}()
+
+			_, err := RunGitPush(ctx, GitPushExecution{
+				Workspace:        workspace,
+				Branch:           tc.targetBranch,
+				ConfiguredBranch: tc.configuredBranch,
+				Credential:       ResolvedCredential{Method: CredentialPAT, TokenEnv: "TEST_PAT", TokenValue: "secret_pat_must_not_leak"},
+			})
+			if err == nil {
+				t.Fatalf("expected refusal for case %q, got nil", tc.name)
+			}
+			for _, want := range tc.wantErrContains {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q missing %q", err.Error(), want)
+				}
+			}
+			if strings.Contains(err.Error(), "secret_pat_must_not_leak") {
+				t.Fatalf("error leaked credential token: %v", err)
+			}
+			if authCalls != 0 {
+				t.Fatalf("materializeGitAuthFn called %d times on refused push, want 0", authCalls)
+			}
+			if pushCalls != 0 {
+				t.Fatalf("runGitPushCommandFn called %d times on refused push, want 0", pushCalls)
+			}
+		})
+	}
+}
+
+func TestRunGitPushAPIDiscoveryBeatsStaleRemoteHeadAndIsolatesCredentials(t *testing.T) {
+	const discoveryToken = "ghs_api_discovery_secret_test"
+	ctx := context.Background()
+	_, keyPath := genTestKeyPEM(t)
+	cred := ResolvedCredential{Method: CredentialApp, App: AppCredential{AppID: "4276558", PrivateKeyPath: keyPath}}
+
+	apiCalls := 0
+	var authHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 99001})
+		case strings.Contains(r.URL.Path, "/access_tokens"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": discoveryToken, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+		case r.URL.Path == "/repos/opentendril/opentendril":
+			apiCalls++
+			authHeader = r.Header.Get("Authorization")
+			_ = json.NewEncoder(w).Encode(map[string]any{"default_branch": "trunk"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	defer RedirectGitHubAPIBaseURL(srv.URL)()
+	resetGitHubAppTokenCache()
+	t.Cleanup(resetGitHubAppTokenCache)
+
+	// Stale local origin/HEAD points to "stale-local", while API reports "trunk".
+	workspace := newBranchRepo(t, "trunk", "stale-local")
+	origRead := runGitCommitCommandFn
+	origAuth := materializeGitAuthFn
+	origPush := runGitPushCommandFn
+	authCalls := 0
+	pushCalls := 0
+	var readArgs []string
+	runGitCommitCommandFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+		readArgs = append(readArgs, strings.Join(args, " "))
+		return origRead(ctx, dir, args...)
+	}
+	materializeGitAuthFn = func(ctx context.Context, cred ResolvedCredential, repoURL string) ([]string, error) {
+		authCalls++
+		return []string{"GIT_ASKPASS=fake"}, nil
+	}
+	runGitPushCommandFn = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+		pushCalls++
+		return "", nil
+	}
+	defer func() {
+		runGitCommitCommandFn = origRead
+		materializeGitAuthFn = origAuth
+		runGitPushCommandFn = origPush
+	}()
+
+	_, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace, Credential: cred})
+	if err == nil {
+		t.Fatal("push to API-discovered default branch trunk succeeded despite stale local origin/HEAD")
+	}
+	if !strings.Contains(err.Error(), "trunk") || !strings.Contains(err.Error(), "from api") {
+		t.Fatalf("error = %v, want refusal citing trunk from api", err)
+	}
+	if strings.Contains(err.Error(), discoveryToken) {
+		t.Fatalf("error leaked discovery token: %v", err)
+	}
+	if authHeader != "Bearer "+discoveryToken {
+		t.Fatalf("API Authorization header = %q, want Bearer discovery token", authHeader)
+	}
+	if apiCalls != 1 || authCalls != 0 || pushCalls != 0 {
+		t.Fatalf("apiCalls=%d authCalls=%d pushCalls=%d, want 1/0/0", apiCalls, authCalls, pushCalls)
+	}
+	for _, args := range readArgs {
+		if strings.Contains(args, discoveryToken) {
+			t.Fatalf("git read args leaked discovery token: %q", args)
+		}
+	}
+
+	// Permitted feature-branch push via API discovery succeeds without leaking the token.
+	featureRepo := newBranchRepo(t, "feat/api-allowed", "")
+	res, err := RunGitPush(ctx, GitPushExecution{Workspace: featureRepo, Credential: cred})
+	if err != nil {
+		t.Fatalf("feature branch push with API discovery failed: %v", err)
+	}
+	if res.Status != "pushed" || res.Branch != "feat/api-allowed" {
+		t.Fatalf("result = %+v, want pushed feat/api-allowed", res)
+	}
+	if apiCalls != 2 || authCalls != 1 || pushCalls != 1 {
+		t.Fatalf("apiCalls=%d authCalls=%d pushCalls=%d, want 2/1/1", apiCalls, authCalls, pushCalls)
+	}
+
+	// ConfiguredBranch short-circuits API discovery completely (0 API calls).
+	res, err = RunGitPush(ctx, GitPushExecution{Workspace: featureRepo, ConfiguredBranch: "trunk", Credential: cred})
+	if err != nil {
+		t.Fatalf("feature branch push with ConfiguredBranch failed: %v", err)
+	}
+	if res.Status != "pushed" || res.Branch != "feat/api-allowed" {
+		t.Fatalf("result = %+v, want pushed feat/api-allowed", res)
+	}
+	if apiCalls != 2 {
+		t.Fatalf("apiCalls=%d after ConfiguredBranch push, want 2 (no extra API call)", apiCalls)
+	}
+}
+
+func TestRunGitPushSkipsAPIDiscoveryForNonGitHubOrigin(t *testing.T) {
+	ctx := context.Background()
+	_, keyPath := genTestKeyPEM(t)
+	cred := ResolvedCredential{Method: CredentialApp, App: AppCredential{AppID: "4276558", PrivateKeyPath: keyPath}}
+
+	totalCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	defer RedirectGitHubAPIBaseURL(srv.URL)()
+	resetGitHubAppTokenCache()
+	t.Cleanup(resetGitHubAppTokenCache)
+
+	workspace, _ := newGitPushRepoWithRemote(t, "feat/offline", "")
+	if _, err := runGitCommand(ctx, workspace, "remote", "set-url", "origin", "https://gitlab.example/group/sub/repo.git"); err != nil {
+		t.Fatalf("set-url: %v", err)
+	}
+
+	origAuth := materializeGitAuthFn
+	origPush := runGitPushCommandFn
+	authCalls := 0
+	pushCalls := 0
+	materializeGitAuthFn = func(ctx context.Context, cred ResolvedCredential, repoURL string) ([]string, error) {
+		authCalls++
+		return nil, nil
+	}
+	runGitPushCommandFn = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+		pushCalls++
+		return "", nil
+	}
+	defer func() {
+		materializeGitAuthFn = origAuth
+		runGitPushCommandFn = origPush
+	}()
+
+	_, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace, Credential: cred})
+	if err == nil || !strings.Contains(err.Error(), "unable to determine") {
+		t.Fatalf("error = %v, want fail-closed unresolved default branch", err)
+	}
+	if totalCalls != 0 || authCalls != 0 || pushCalls != 0 {
+		t.Fatalf("totalCalls=%d authCalls=%d pushCalls=%d, want 0/0/0", totalCalls, authCalls, pushCalls)
+	}
+
+	// Refused before requireGitHubPushAuth on github.com origin without auth.
+	githubRepo := newBranchRepo(t, "feat/unauth", "")
+	_, err = RunGitPush(ctx, GitPushExecution{Workspace: githubRepo, Credential: ResolvedCredential{Method: CredentialNone}})
+	if err == nil || !strings.Contains(err.Error(), "unable to determine") {
+		t.Fatalf("error = %v, want unresolved default-branch refusal before requireGitHubPushAuth", err)
+	}
+	if strings.Contains(err.Error(), "no GitHub auth configured") {
+		t.Fatalf("requireGitHubPushAuth fired before default-branch check: %v", err)
+	}
+	if authCalls != 0 || pushCalls != 0 {
+		t.Fatalf("authCalls=%d pushCalls=%d, want 0/0", authCalls, pushCalls)
 	}
 }
 
