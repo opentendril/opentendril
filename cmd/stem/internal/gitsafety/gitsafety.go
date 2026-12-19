@@ -126,10 +126,8 @@ func enumeratedArgs(ctx context.Context, dir string, env []string) ([]string, er
 		"-c", "core.sshCommand=",
 		"config", "--null", "--get-regexp", safetyKeyPattern,
 	}
-	if dir != "" {
-		commandArgs = append([]string{"-C", dir}, commandArgs...)
-	}
 	cmd := exec.CommandContext(ctx, "git", commandArgs...)
+	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = append([]string(nil), env...)
 	}
