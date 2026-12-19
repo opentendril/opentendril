@@ -55,6 +55,10 @@ UNIT_PATH="/usr/local/lib/systemd/system/tendril.service"
 LEGACY_UNIT_PATH="/etc/systemd/system/tendril.service"
 GREENHOUSE_ARCHIVE="opentendril-greenhouse-linux-amd64.tar.gz"
 GREENHOUSE_WRAPPER="/usr/local/sbin/opentendril-greenhouse"
+ADMIN_UPGRADE_PATH="/usr/local/sbin/tendril"
+POLLINATOR_ACCOUNT_PATH="/etc/opentendril/pollinator-account"
+UPGRADE_STATE_DIR="/var/lib/opentendril-upgrade"
+UPGRADE_ACTIVE_MARKER="${UPGRADE_STATE_DIR}/active"
 GREENHOUSE_CONTAINER="opentendril-greenhouse"
 GREENHOUSE_SOCKET="/var/lib/opentendril-transport/stem.sock"
 RELEASE_GIT_URL="https://github.com/opentendril/opentendril.git"
@@ -66,6 +70,7 @@ governed=0
 governed_upgrade=0
 governed_remote_git=0
 governed_remote_git_upgrade=0
+recovery_transaction_path=""
 pollinator_user=""
 workdir=""
 staged_tendril_version=""
@@ -239,6 +244,11 @@ parse_args() {
         governed_remote_git_upgrade=1
         shift
         ;;
+      --recover-upgrade)
+        [ $# -ge 2 ] || die "--recover-upgrade requires a transaction path"
+        recovery_transaction_path=$2
+        shift 2
+        ;;
       --pollinator-user)
         [ $# -ge 2 ] || die "--pollinator-user requires an account name"
         pollinator_user=$2
@@ -318,7 +328,8 @@ download() {
     *) die "refusing download from ${_url}" ;;
   esac
   command -v curl >/dev/null 2>&1 || die "curl is required"
-  curl -fsSL --proto '=https' -o "$_dest" "$_url" </dev/null || die "failed to download ${_url}"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 5 --max-time 180 \
+    -o "$_dest" "$_url" </dev/null || die "failed to download ${_url}"
   [ -f "$_dest" ] || die "download produced no file: ${_dest}"
 }
 
@@ -329,7 +340,8 @@ download_docker_gpg() {
     *) die "refusing Docker bootstrap URL ${DOCKER_GPG_URL}" ;;
   esac
   command -v curl >/dev/null 2>&1 || die "curl is required"
-  curl -fsSL --proto '=https' -o "$_dest" "$DOCKER_GPG_URL" </dev/null || die "failed to download Docker repository key"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 5 --max-time 180 \
+    -o "$_dest" "$DOCKER_GPG_URL" </dev/null || die "failed to download Docker repository key"
   [ -f "$_dest" ] || die "Docker repository key download produced no file"
 }
 
@@ -385,6 +397,161 @@ verify_archive() {
   is_hex64 "$actual_hash" || die "computed digest for ${archive} is not a SHA-256 hex digest"
   if [ "$actual_hash" != "$want_hash" ]; then
     die "SHA-256 mismatch for ${archive} (refusing to extract or install)"
+  fi
+}
+
+verify_named_asset() {
+  _asset_name=$1
+  _asset_path=$2
+  _asset_hash=
+  _asset_count=0
+  while IFS= read -r _asset_line || [ -n "$_asset_line" ]; do
+    case "$_asset_line" in ''|'#'*) continue ;; esac
+    _asset_candidate=${_asset_line%% *}
+    _asset_rest=${_asset_line#"$_asset_candidate"}
+    while :; do
+      case "$_asset_rest" in ' '*) _asset_rest=${_asset_rest# } ;; *) break ;; esac
+    done
+    case "$_asset_rest" in '*'*) _asset_rest=${_asset_rest#\*} ;; esac
+    [ "$_asset_rest" = "$_asset_name" ] || continue
+    _asset_count=$((_asset_count + 1))
+    _asset_hash=$_asset_candidate
+  done <"$checksums_path"
+  [ "$_asset_count" -eq 1 ] || die "checksums.txt must contain exactly one entry for ${_asset_name}"
+  is_hex64 "$_asset_hash" || die "checksums.txt entry for ${_asset_name} is not a SHA-256 digest"
+  if command -v sha256sum >/dev/null 2>&1; then
+    _asset_actual=$(sha256sum "$_asset_path") || die "failed to hash ${_asset_name}"
+  elif command -v shasum >/dev/null 2>&1; then
+    _asset_actual=$(shasum -a 256 "$_asset_path") || die "failed to hash ${_asset_name}"
+  else
+    die "checksum verification requires sha256sum or shasum -a 256"
+  fi
+  [ "$(to_lower_hex "${_asset_actual%% *}")" = "$(to_lower_hex "$_asset_hash")" ] ||
+    die "SHA-256 mismatch for ${_asset_name} (refusing to install)"
+}
+
+obtain_upgrade_entrypoint() {
+  [ -n "${pinned_release_base:-}" ] || die "native upgrade entrypoint requires a pinned governed release"
+  upgrade_entrypoint_path="${workdir}/tendril-upgrade.sh"
+  download "${pinned_release_base}/tendril-upgrade.sh" "$upgrade_entrypoint_path"
+  verify_named_asset tendril-upgrade.sh "$upgrade_entrypoint_path"
+  [ -s "$upgrade_entrypoint_path" ] || die "verified native upgrade entrypoint is empty"
+}
+
+install_native_upgrade_entrypoint() {
+  require_cmd install
+  require_cmd mv
+  for _dir in /usr /usr/local /usr/local/sbin; do
+    [ ! -L "$_dir" ] || die "native upgrade resolution path contains symlink ${_dir}"
+    fs_is_dir "$_dir" || die "native upgrade resolution path is missing: ${_dir}"
+    [ "$(fs_owner "$_dir")" = root ] || die "native upgrade resolution directory ${_dir} is not root-owned"
+    _permissions=$(fs_mode "$_dir") || die "cannot read permissions of ${_dir}"
+    case "$_permissions" in *[2367][0-7]|*[0-7][2367]) die "native upgrade resolution directory ${_dir} is group/world writable" ;; esac
+  done
+  if fs_exists "$ADMIN_UPGRADE_PATH"; then
+    ! fs_is_symlink "$ADMIN_UPGRADE_PATH" || die "${ADMIN_UPGRADE_PATH} is a symlink"
+    fs_is_file "$ADMIN_UPGRADE_PATH" || die "${ADMIN_UPGRADE_PATH} is not a regular file"
+    [ "$(fs_owner "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_group "$ADMIN_UPGRADE_PATH")" = root ] ||
+      die "${ADMIN_UPGRADE_PATH} is not root-controlled; refusing to replace it"
+  fi
+  _staged="/usr/local/sbin/.tendril-upgrade.new.$$"
+  if fs_exists "$_staged"; then
+    die "staging path ${_staged} already exists"
+  fi
+  install -o root -g root -m 0755 "$upgrade_entrypoint_path" "$_staged" </dev/null || die "failed to stage ${ADMIN_UPGRADE_PATH}"
+  [ "$(fs_owner "$_staged")" = root ] && [ "$(fs_group "$_staged")" = root ] && [ "$(fs_mode "$_staged")" = 755 ] ||
+    die "staged native upgrade entrypoint is not root-owned mode 0755"
+  mv -f "$_staged" "$ADMIN_UPGRADE_PATH" || {
+    rm -f "$_staged"
+    die "failed to install ${ADMIN_UPGRADE_PATH}"
+  }
+  ! fs_is_symlink "$ADMIN_UPGRADE_PATH" && fs_is_file "$ADMIN_UPGRADE_PATH" || die "installed native upgrade entrypoint is not a regular file"
+  [ "$(fs_owner "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_group "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_mode "$ADMIN_UPGRADE_PATH")" = 755 ] ||
+    die "installed native upgrade entrypoint is not root-owned mode 0755"
+}
+
+record_pollinator_account() {
+  [ "$governed" -eq 1 ] || [ "$governed_upgrade" -eq 1 ] || return 0
+  [ -n "$pollinator_user" ] || die "cannot record an unidentified Pollinator-hosting account"
+  require_cmd install
+  if fs_exists "$POLLINATOR_ACCOUNT_PATH"; then
+    ! fs_is_symlink "$POLLINATOR_ACCOUNT_PATH" || die "${POLLINATOR_ACCOUNT_PATH} is a symlink"
+    fs_is_file "$POLLINATOR_ACCOUNT_PATH" || die "${POLLINATOR_ACCOUNT_PATH} is not a regular file"
+    [ "$(fs_owner "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_group "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_mode "$POLLINATOR_ACCOUNT_PATH")" = 600 ] ||
+      die "${POLLINATOR_ACCOUNT_PATH} is not a protected root-owned account record"
+    _recorded_user=$(cat "$POLLINATOR_ACCOUNT_PATH") || die "cannot read ${POLLINATOR_ACCOUNT_PATH}"
+    [ "$_recorded_user" = "$pollinator_user" ] || die "the existing full governed Pollinator account evidence conflicts with --pollinator-user"
+    return 0
+  fi
+  if fs_exists /etc/opentendril; then
+    ! fs_is_symlink /etc/opentendril || die "/etc/opentendril is a symlink"
+    fs_is_dir /etc/opentendril || die "/etc/opentendril is not a directory"
+    [ "$(fs_owner /etc/opentendril)" = root ] && [ "$(fs_group /etc/opentendril)" = root ] || die "/etc/opentendril is not root-controlled"
+    _dir_mode=$(fs_mode /etc/opentendril) || die "cannot inspect /etc/opentendril permissions"
+    case "$_dir_mode" in *[2367][0-7]) die "/etc/opentendril is group/world writable" ;; esac
+  fi
+  install -d -o root -g root -m 0700 /etc/opentendril </dev/null || die "failed to create /etc/opentendril"
+  printf '%s\n' "$pollinator_user" >"${workdir}/pollinator-account" || die "failed to stage the Pollinator account record"
+  install -o root -g root -m 0600 "${workdir}/pollinator-account" "$POLLINATOR_ACCOUNT_PATH" </dev/null || die "failed to record the established Pollinator-hosting account"
+  [ "$(fs_owner "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_group "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_mode "$POLLINATOR_ACCOUNT_PATH")" = 600 ] ||
+    die "Pollinator account record is not root-owned mode 0600"
+}
+
+write_full_posture_file() {
+  [ "$governed" -eq 1 ] || [ "$governed_upgrade" -eq 1 ] || return 0
+  printf '%s\n' "$POSTURE_FULL" >"${workdir}/deployment-posture" || die "failed to stage the full deployment posture"
+  install -o "$STEM_USER" -g "$STEM_USER" -m 0600 "${workdir}/deployment-posture" "$POSTURE_FILE" </dev/null || die "failed to record the full deployment posture"
+  [ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] ||
+    die "full deployment posture evidence is not protected by the Stem principal"
+}
+
+verify_stem_readiness() {
+  require_cmd curl
+  _attempt=0
+  while [ "$_attempt" -lt 30 ]; do
+    _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+      -sS -o /dev/null -w '%{http_code}' http://localhost/health 2>/dev/null || true)
+    if [ "$_status" = 200 ]; then
+      return 0
+    fi
+    _attempt=$((_attempt + 1))
+    sleep 1
+  done
+  return 1
+}
+
+verify_pollinator_connectivity() {
+  [ "${upgrade_mcp:-0}" -eq 1 ] || return 0
+  require_cmd runuser
+  runuser -u "$pollinator_user" -- env -i \
+    HOME="$pollinator_home" USER="$pollinator_user" LOGNAME="$pollinator_user" PATH=/usr/bin:/bin \
+    "$mcp_dest" diagnose || return 1
+}
+
+capture_upgrade_administration_state() {
+  mkdir -p "${workdir}/rollback" || die "failed to create rollback directory"
+  if fs_exists "$ADMIN_UPGRADE_PATH"; then
+    ! fs_is_symlink "$ADMIN_UPGRADE_PATH" && fs_is_file "$ADMIN_UPGRADE_PATH" || die "cannot safely capture existing ${ADMIN_UPGRADE_PATH}"
+    [ "$(fs_owner "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_group "$ADMIN_UPGRADE_PATH")" = root ] || die "existing ${ADMIN_UPGRADE_PATH} is not root-controlled"
+    cp -a "$ADMIN_UPGRADE_PATH" "${workdir}/rollback/admin-upgrade" || die "failed to capture ${ADMIN_UPGRADE_PATH} for rollback"
+    rollback_had_admin_upgrade=1
+  fi
+}
+
+capture_pollinator_account_state() {
+  if fs_exists "$POLLINATOR_ACCOUNT_PATH"; then
+    ! fs_is_symlink "$POLLINATOR_ACCOUNT_PATH" && fs_is_file "$POLLINATOR_ACCOUNT_PATH" || die "cannot safely capture existing ${POLLINATOR_ACCOUNT_PATH}"
+    [ "$(fs_owner "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_group "$POLLINATOR_ACCOUNT_PATH")" = root ] && [ "$(fs_mode "$POLLINATOR_ACCOUNT_PATH")" = 600 ] || die "existing ${POLLINATOR_ACCOUNT_PATH} is not protected root-owned state"
+    cp -a "$POLLINATOR_ACCOUNT_PATH" "${workdir}/rollback/pollinator-account" || die "failed to capture ${POLLINATOR_ACCOUNT_PATH} for rollback"
+    rollback_had_pollinator_account=1
+  fi
+}
+
+capture_full_posture_state() {
+  if fs_exists "$POSTURE_FILE"; then
+    ! fs_is_symlink "$POSTURE_FILE" && fs_is_file "$POSTURE_FILE" || die "cannot safely capture existing deployment posture evidence"
+    cp -a "$POSTURE_FILE" "${workdir}/rollback/deployment-posture" || die "failed to capture deployment posture evidence for rollback"
+    rollback_had_posture_file=1
   fi
 }
 
@@ -474,6 +641,75 @@ prepare_workdir() {
   archive_path="${workdir}/${archive}"
 }
 
+prepare_upgrade_workdir() {
+  trap governed_upgrade_cleanup EXIT
+  trap 'governed_upgrade_cleanup; exit 1' INT HUP TERM
+  for _dir in /var /var/lib; do
+    [ ! -L "$_dir" ] && fs_is_dir "$_dir" && [ "$(fs_owner "$_dir")" = root ] && [ "$(fs_group "$_dir")" = root ] ||
+      die "upgrade transaction parent ${_dir} is not a root-controlled directory"
+    _parent_mode=$(fs_mode "$_dir") || die "cannot inspect ${_dir} permissions"
+    case "$_parent_mode" in *[2367][0-7]) die "upgrade transaction parent ${_dir} is group/world writable" ;; esac
+  done
+  if fs_exists "$UPGRADE_STATE_DIR"; then
+    ! fs_is_symlink "$UPGRADE_STATE_DIR" && fs_is_dir "$UPGRADE_STATE_DIR" || die "${UPGRADE_STATE_DIR} is not a protected directory"
+    [ "$(fs_owner "$UPGRADE_STATE_DIR")" = root ] && [ "$(fs_group "$UPGRADE_STATE_DIR")" = root ] && [ "$(fs_mode "$UPGRADE_STATE_DIR")" = 700 ] ||
+      die "${UPGRADE_STATE_DIR} must be root-owned mode 0700"
+  else
+    install -d -o root -g root -m 0700 "$UPGRADE_STATE_DIR" </dev/null || die "cannot create ${UPGRADE_STATE_DIR}"
+  fi
+  workdir=$(mktemp -d "${UPGRADE_STATE_DIR}/transaction.XXXXXX") || die "cannot create a protected upgrade transaction directory"
+  chmod 0700 "$workdir" || die "cannot protect the upgrade transaction directory"
+  checksums_path="${workdir}/checksums.txt"
+  archive_path="${workdir}/${archive}"
+}
+
+refuse_pending_upgrade() {
+  if fs_exists "$UPGRADE_ACTIVE_MARKER"; then
+    _pending=$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)
+    die "an interrupted upgrade transaction requires recovery before another upgrade; recovery material: ${_pending:-${UPGRADE_STATE_DIR}}"
+  fi
+}
+
+write_upgrade_journal() {
+  refuse_pending_upgrade
+  case "$workdir" in
+    "${UPGRADE_STATE_DIR}"/transaction.*|*/hostfs"${UPGRADE_STATE_DIR}"/transaction.*) ;;
+    *) die "upgrade transaction directory is outside ${UPGRADE_STATE_DIR}" ;;
+  esac
+  [ -f "$0" ] || die "cannot retain the verified installer for interrupted-upgrade recovery"
+  verify_named_asset install.sh "$0"
+  cp -p "$0" "${workdir}/recovery-install.sh" || die "cannot retain the verified installer for interrupted-upgrade recovery"
+  {
+    printf 'recoveryVersion=1\n'
+    printf 'posture=%s\n' "${posture_class:-}"
+    printf 'pollinatorUser=%s\n' "${pollinator_user:-}"
+    printf 'wasActive=%s\n' "$was_active"
+    printf 'upgradeMcp=%s\n' "$upgrade_mcp"
+    printf 'rollbackHadBaseline=%s\n' "$rollback_had_baseline"
+    printf 'rollbackHadLegacy=%s\n' "$rollback_had_legacy"
+    printf 'rollbackHadAdminUpgrade=%s\n' "$rollback_had_admin_upgrade"
+    printf 'rollbackHadPollinatorAccount=%s\n' "$rollback_had_pollinator_account"
+    printf 'rollbackHadPostureFile=%s\n' "$rollback_had_posture_file"
+    printf 'rollbackGreenhouseStateCaptured=%s\n' "$rollback_greenhouse_state_captured"
+    printf 'rollbackHadGreenhouseWrapper=%s\n' "${rollback_had_greenhouse_wrapper:-0}"
+    printf 'rollbackHadGreenhouseTag=%s\n' "${rollback_had_greenhouse_tag:-0}"
+    printf 'rollbackGreenhouseImageId=%s\n' "${rollback_greenhouse_image_id:-}"
+    printf 'expectedImage=%s\n' "${expected_image:-}"
+  } >"${workdir}/recovery-state" || die "cannot write upgrade recovery state"
+  chmod 0600 "${workdir}/recovery-state" "${workdir}/recovery-install.sh" || die "cannot protect upgrade recovery files"
+  printf '%s\n' "$workdir" >"${workdir}/active.new" || die "cannot write upgrade transaction pointer"
+  chmod 0600 "${workdir}/active.new" || die "cannot protect upgrade transaction pointer"
+  mv "${workdir}/active.new" "$UPGRADE_ACTIVE_MARKER" || die "cannot record active upgrade transaction"
+}
+
+clear_upgrade_journal() {
+  if fs_exists "$UPGRADE_ACTIVE_MARKER"; then
+    _pending=$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)
+    [ "$_pending" = "$workdir" ] || die "active upgrade marker points at a different transaction; preserving recovery evidence"
+    rm -f "$UPGRADE_ACTIVE_MARKER" || die "cannot clear the completed upgrade transaction marker"
+  fi
+}
+
 obtain_verified_archive() {
   base=$(release_base)
   download "${base}/checksums.txt" "$checksums_path"
@@ -520,7 +756,8 @@ download_source_version() {
     *) die "refusing canonical VERSION download from ${_url}" ;;
   esac
   command -v curl >/dev/null 2>&1 || die "curl is required"
-  curl -fsSL --proto '=https' -o "$_dest" "$_url" </dev/null || die "failed to download canonical VERSION for release source ${release_source_sha}"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 5 --max-time 120 \
+    -o "$_dest" "$_url" </dev/null || die "failed to download canonical VERSION for release source ${release_source_sha}"
   [ -f "$_dest" ] && [ -s "$_dest" ] || die "canonical VERSION download produced no file"
 }
 
@@ -2057,6 +2294,7 @@ install_remote_git() {
   extract_member tendril
   staged_tendril_version=$(verify_binary_version "${workdir}/tendril" tendril)
   pin_governed_release
+  obtain_upgrade_entrypoint
   require_remote_git_binary_compat "${workdir}/tendril"
   ensure_remote_stem_principal
   install_remote_stem_binary
@@ -2065,6 +2303,7 @@ install_remote_git() {
   write_remote_posture_file
   install_remote_git_unit
   validate_remote_effective_service
+  install_native_upgrade_entrypoint
   print_remote_git_success
 }
 
@@ -2087,6 +2326,9 @@ install_remote_git_upgrade() {
   rollback_failed=0
   rollback_had_baseline=0
   rollback_had_legacy=0
+  rollback_had_admin_upgrade=0
+  rollback_had_pollinator_account=0
+  rollback_had_posture_file=0
   rollback_greenhouse_state_captured=0
   was_active=0
   upgrade_mcp=0
@@ -2096,16 +2338,18 @@ install_remote_git_upgrade() {
   require_existing_tendril_principal
   require_protected_stem_binary
   require_remote_git_upgrade_posture
+  refuse_pending_upgrade
 
   archive="${ARCHIVE_PREFIX}-${os}-${arch}.tar.gz"
-  prepare_workdir governed_upgrade_cleanup
+  prepare_upgrade_workdir
   obtain_verified_archive
   extract_member tendril
   staged_tendril_version=$(verify_binary_version "${workdir}/tendril" tendril)
   pin_governed_release
+  obtain_upgrade_entrypoint
   require_remote_git_binary_compat "${workdir}/tendril"
 
-  mkdir -p "${workdir}/rollback" || die "failed to create rollback directory"
+  capture_upgrade_administration_state
   cp -a "$STEM_BIN" "${workdir}/rollback/tendril" || die "failed to capture the protected Stem binary for rollback"
   if fs_exists "$UNIT_PATH"; then
     cp -a "$UNIT_PATH" "${workdir}/rollback/baseline.service" || die "failed to capture the release-owned unit for rollback"
@@ -2117,6 +2361,7 @@ install_remote_git_upgrade() {
   fi
 
   governed_upgrade_started=1
+  write_upgrade_journal
   if [ "$was_active" -eq 1 ]; then
     systemctl stop tendril.service </dev/null || rollback_and_die "failed to stop tendril.service"
   fi
@@ -2131,11 +2376,15 @@ install_remote_git_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
+    verify_stem_readiness || rollback_and_die "Stem application readiness/connectivity check failed after restart"
+    verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else
     if systemctl is-active --quiet tendril.service; then
       rollback_and_die "inactive Stem was started during upgrade"
     fi
   fi
+  install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
+  clear_upgrade_journal || rollback_and_die "failed to clear the completed upgrade transaction marker"
   governed_upgrade_finished=1
 
   printf '\n'
@@ -2187,6 +2436,7 @@ install_governed() {
   extract_member tendril-mcp
   staged_mcp_version=$(verify_binary_version "${workdir}/tendril-mcp" tendril-mcp)
   pin_governed_release
+  obtain_upgrade_entrypoint
   obtain_verified_greenhouse_archive
   mask_rootful_docker
   ensure_tendril_principal
@@ -2199,6 +2449,9 @@ install_governed() {
   enforce_p2
   load_verified_greenhouse_image
   install_greenhouse_wrapper
+  write_full_posture_file
+  record_pollinator_account
+  install_native_upgrade_entrypoint
   governed_finished=1
   print_governed_success
 }
@@ -2225,6 +2478,9 @@ governed_upgrade_cleanup() {
   if [ "${governed_upgrade_started:-0}" -eq 1 ] && [ "${governed_upgrade_rolled_back:-0}" -ne 1 ]; then
     rollback_upgrade
   fi
+  if [ "${rollback_failed:-0}" -eq 1 ]; then
+    return 0
+  fi
   cleanup
 }
 
@@ -2235,6 +2491,10 @@ rollback_upgrade() {
   governed_upgrade_rolled_back=1
   rollback_failed=0
   printf 'Attempting rollback...\n' >&2
+
+  if systemctl is-active --quiet tendril.service; then
+    systemctl stop tendril.service </dev/null || rollback_failed=1
+  fi
 
   if [ "${rollback_had_baseline:-0}" -eq 1 ]; then
     mkdir -p "/usr/local/lib/systemd/system" || rollback_failed=1
@@ -2248,6 +2508,22 @@ rollback_upgrade() {
   if [ "${rollback_had_legacy:-0}" -eq 1 ]; then
     mkdir -p "/etc/systemd/system" || rollback_failed=1
     cp -a "${workdir}/rollback/legacy.service" "$LEGACY_UNIT_PATH" || rollback_failed=1
+  fi
+
+  if [ "${rollback_had_admin_upgrade:-0}" -eq 1 ]; then
+    cp -a "${workdir}/rollback/admin-upgrade" "$ADMIN_UPGRADE_PATH" || rollback_failed=1
+  elif fs_exists "$ADMIN_UPGRADE_PATH"; then
+    rm -f "$ADMIN_UPGRADE_PATH" || rollback_failed=1
+  fi
+  if [ "${rollback_had_pollinator_account:-0}" -eq 1 ]; then
+    cp -a "${workdir}/rollback/pollinator-account" "$POLLINATOR_ACCOUNT_PATH" || rollback_failed=1
+  elif [ "${governed_upgrade_started:-0}" -eq 1 ] && [ "${posture_class:-}" = "$POSTURE_FULL" ] && fs_exists "$POLLINATOR_ACCOUNT_PATH"; then
+    rm -f "$POLLINATOR_ACCOUNT_PATH" || rollback_failed=1
+  fi
+  if [ "${rollback_had_posture_file:-0}" -eq 1 ]; then
+    cp -a "${workdir}/rollback/deployment-posture" "$POSTURE_FILE" || rollback_failed=1
+  elif [ "${governed_upgrade_started:-0}" -eq 1 ] && fs_exists "$POSTURE_FILE" && [ "${posture_class:-}" != "$POSTURE_REMOTE" ]; then
+    rm -f "$POSTURE_FILE" || rollback_failed=1
   fi
 
   if fs_exists "${workdir}/rollback/tendril"; then
@@ -2284,10 +2560,29 @@ rollback_upgrade() {
   systemctl daemon-reload </dev/null || rollback_failed=1
   if [ "${was_active:-0}" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_failed=1
+    if ! systemctl is-active --quiet tendril.service; then
+      rollback_failed=1
+    elif ! verify_stem_readiness; then
+      rollback_failed=1
+    fi
+  elif systemctl is-active --quiet tendril.service; then
+    rollback_failed=1
+  fi
+
+  if fs_exists "$UPGRADE_ACTIVE_MARKER"; then
+    _pending=$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)
+    if [ "$_pending" = "$workdir" ]; then
+      if [ "$rollback_failed" -eq 0 ]; then
+        rm -f "$UPGRADE_ACTIVE_MARKER" || rollback_failed=1
+      fi
+    else
+      rollback_failed=1
+    fi
   fi
 
   if [ "$rollback_failed" -eq 1 ]; then
     printf 'Rollback failed while recovering from: %s\n' "${upgrade_failed_msg:-unknown upgrade failure}" >&2
+    printf 'Protected recovery material remains at %s/rollback; do not delete it before manual recovery.\n' "$workdir" >&2
   else
     printf 'Rollback completed.\n' >&2
   fi
@@ -2301,6 +2596,65 @@ rollback_and_die() {
     die "upgrade aborted; original failure: ${upgrade_failed_msg}; rollback failed"
   fi
   die "upgrade aborted; original failure: ${upgrade_failed_msg}"
+}
+
+recover_pending_upgrade() {
+  require_governed_root "upgrade recovery"
+  case "$1" in "${UPGRADE_STATE_DIR}"/transaction.*) workdir=$1 ;; *) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
+  fs_is_dir "$workdir" && [ "$(fs_owner "$workdir")" = root ] && [ "$(fs_group "$workdir")" = root ] && [ "$(fs_mode "$workdir")" = 700 ] ||
+    die "recovery transaction directory is not root-owned mode 0700"
+  [ "$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)" = "$workdir" ] || die "active upgrade marker does not match the requested recovery transaction"
+  recovery_state="${workdir}/recovery-state"
+  checksums_path="${workdir}/checksums.txt"
+  [ -f "$recovery_state" ] && [ "$(fs_owner "$recovery_state")" = root ] && [ "$(fs_mode "$recovery_state")" = 600 ] ||
+    die "protected recovery state is missing or unsafe"
+  [ -f "$checksums_path" ] && [ "$(fs_owner "$checksums_path")" = root ] || die "pinned release checksums are missing from recovery material"
+  verify_named_asset install.sh "${workdir}/recovery-install.sh"
+  . "$recovery_state"
+  [ "${recoveryVersion:-}" = 1 ] || die "unsupported upgrade recovery state version"
+  case "${posture:-}" in "$POSTURE_REMOTE"|"$POSTURE_FULL") posture_class=$posture ;; *) die "recovery posture evidence is invalid" ;; esac
+  for _flag in "${wasActive:-}" "${upgradeMcp:-}" "${rollbackHadBaseline:-}" "${rollbackHadLegacy:-}" \
+    "${rollbackHadAdminUpgrade:-}" "${rollbackHadPollinatorAccount:-}" "${rollbackHadPostureFile:-}" \
+    "${rollbackGreenhouseStateCaptured:-}" "${rollbackHadGreenhouseWrapper:-}" "${rollbackHadGreenhouseTag:-}"; do
+    case "$_flag" in 0|1) ;; *) die "recovery state contains an invalid flag" ;; esac
+  done
+  expected_image=${expectedImage:-}
+  rollback_greenhouse_image_id=${rollbackGreenhouseImageId:-}
+  was_active=$wasActive
+  upgrade_mcp=$upgradeMcp
+  rollback_had_baseline=$rollbackHadBaseline
+  rollback_had_legacy=$rollbackHadLegacy
+  rollback_had_admin_upgrade=$rollbackHadAdminUpgrade
+  rollback_had_pollinator_account=$rollbackHadPollinatorAccount
+  rollback_had_posture_file=$rollbackHadPostureFile
+  rollback_greenhouse_state_captured=$rollbackGreenhouseStateCaptured
+  rollback_had_greenhouse_wrapper=$rollbackHadGreenhouseWrapper
+  rollback_had_greenhouse_tag=$rollbackHadGreenhouseTag
+  governed_upgrade_started=1
+  governed_upgrade_rolled_back=0
+  rollback_failed=0
+  upgrade_failed_msg="interrupted ${posture_class} upgrade"
+  if [ "$posture_class" = "$POSTURE_FULL" ]; then
+    _stem_passwd=$(getent passwd "$STEM_USER") || die "cannot resolve the Stem principal for interrupted-upgrade recovery"
+    _stem_uid=$(printf '%s\n' "$_stem_passwd" | cut -d: -f3)
+    case "$_stem_uid" in ''|*[!0-9]*) die "Stem UID is invalid during interrupted-upgrade recovery" ;; esac
+    tendril_uid=$_stem_uid
+    pollinator_user=${pollinatorUser:-}
+    case "$pollinator_user" in ''|*[!a-zA-Z0-9_.-]*) die "Pollinator identity is invalid in upgrade recovery state" ;; esac
+    resolve_pollinator
+    if [ "$upgrade_mcp" -eq 1 ]; then
+      mcp_dest="${pollinator_home}/.local/bin/tendril-mcp"
+    fi
+    if [ "$rollback_had_greenhouse_tag" -eq 1 ]; then
+      case "$rollback_greenhouse_image_id" in sha256:*) is_hex64 "${rollback_greenhouse_image_id#sha256:}" || die "Greenhouse rollback identity is invalid" ;; *) die "Greenhouse rollback identity is invalid" ;; esac
+    fi
+  fi
+  rollback_upgrade
+  if [ "$rollback_failed" -eq 1 ]; then
+    die "interrupted upgrade recovery failed; protected recovery material remains at ${workdir}/rollback"
+  fi
+  printf 'Interrupted upgrade recovered to its prior service and executable state.\n'
+  cleanup
 }
 
 die_effective() {
@@ -2480,11 +2834,14 @@ classify_upgrade_service_layout() {
     return 0
   fi
   if fs_exists "$LEGACY_UNIT_PATH"; then
-    render_legacy_tendril_unit "${workdir}/legacy_expected.service"
-    if cmp -s "$LEGACY_UNIT_PATH" "${workdir}/legacy_expected.service"; then
+    _legacy_expected=$(mktemp "${TMPDIR:-/tmp}/opentendril-legacy-unit.XXXXXX") || die "cannot create a temporary legacy-unit comparison"
+    render_legacy_tendril_unit "$_legacy_expected"
+    if cmp -s "$LEGACY_UNIT_PATH" "$_legacy_expected"; then
+      rm -f "$_legacy_expected"
       legacy_migration=1
       return 0
     fi
+    rm -f "$_legacy_expected"
     die "cannot upgrade: ${LEGACY_UNIT_PATH} is present but is not a known OpenTendril legacy unit. Ambiguous or modified administrator state fails closed before mutation."
   fi
   die "cannot upgrade: neither ${UNIT_PATH} nor ${LEGACY_UNIT_PATH} exists. This does not appear to be a governed host."
@@ -2602,6 +2959,9 @@ install_governed_upgrade() {
   rollback_failed=0
   rollback_had_baseline=0
   rollback_had_legacy=0
+  rollback_had_admin_upgrade=0
+  rollback_had_pollinator_account=0
+  rollback_had_posture_file=0
   rollback_greenhouse_state_captured=0
   legacy_migration=0
   admin_override=0
@@ -2619,6 +2979,7 @@ install_governed_upgrade() {
   resolve_pollinator
   require_pollinator_separated_from_stem
   inspect_pollinator_privilege_readonly
+  refuse_pending_upgrade
 
   mcp_dest="${pollinator_home}/.local/bin/tendril-mcp"
   if fs_exists "$mcp_dest"; then
@@ -2628,10 +2989,10 @@ install_governed_upgrade() {
   fi
 
   archive="${ARCHIVE_PREFIX}-${os}-${arch}.tar.gz"
-  prepare_workdir governed_upgrade_cleanup
   classify_upgrade_service_layout
   validate_effective_service
   verify_existing_tendril_rootless_docker
+  prepare_upgrade_workdir
 
   obtain_verified_archive
   extract_member tendril
@@ -2641,9 +3002,12 @@ install_governed_upgrade() {
     staged_mcp_version=$(verify_binary_version "${workdir}/tendril-mcp" tendril-mcp)
   fi
   pin_governed_release
+  obtain_upgrade_entrypoint
   obtain_verified_greenhouse_archive
 
-  mkdir -p "${workdir}/rollback" || die "failed to create rollback directory"
+  capture_upgrade_administration_state
+  capture_pollinator_account_state
+  capture_full_posture_state
   cp -a "$STEM_BIN" "${workdir}/rollback/tendril" || die "failed to capture the protected Stem binary for rollback"
   if [ "$upgrade_mcp" -eq 1 ]; then
     cp -a "$mcp_dest" "${workdir}/rollback/tendril-mcp" || die "failed to capture tendril-mcp for rollback"
@@ -2662,7 +3026,9 @@ install_governed_upgrade() {
     was_active=1
   fi
 
+  posture_class=$POSTURE_FULL
   governed_upgrade_started=1
+  write_upgrade_journal
   load_verified_greenhouse_image
   if [ "$was_active" -eq 1 ]; then
     systemctl stop tendril.service </dev/null || rollback_and_die "failed to stop tendril.service"
@@ -2689,6 +3055,8 @@ install_governed_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
+    verify_stem_readiness || rollback_and_die "Stem application readiness/connectivity check failed after restart"
+    verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else
     if systemctl is-active --quiet tendril.service; then
       rollback_and_die "inactive Stem was started during upgrade"
@@ -2696,7 +3064,11 @@ install_governed_upgrade() {
   fi
 
   install_greenhouse_wrapper
+  write_full_posture_file || rollback_and_die "failed to record the full deployment posture"
+  record_pollinator_account
+  install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
 
+  clear_upgrade_journal || rollback_and_die "failed to clear the completed upgrade transaction marker"
   governed_upgrade_finished=1
 
   printf '\n'
@@ -2742,6 +3114,13 @@ main() {
   if [ "$want_help" -eq 1 ]; then
     usage
     exit 0
+  fi
+  if [ -n "$recovery_transaction_path" ]; then
+    [ "$governed" -eq 0 ] && [ "$governed_upgrade" -eq 0 ] && [ "$governed_remote_git" -eq 0 ] &&
+      [ "$governed_remote_git_upgrade" -eq 0 ] && [ -z "$pollinator_user" ] && [ -z "$version" ] ||
+      die "--recover-upgrade cannot be combined with install or posture options"
+    recover_pending_upgrade "$recovery_transaction_path"
+    return
   fi
   _posture_modes=0
   if [ "$governed" -eq 1 ]; then

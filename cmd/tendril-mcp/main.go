@@ -23,7 +23,17 @@ type bridgeOptions struct {
 }
 
 func main() {
+	if err := recoverClientUpgradeOnLaunch(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(os.Args) == 1 || (len(os.Args) > 1 && os.Args[1] != "upgrade" && os.Args[1] != "--version") {
+		startReleaseObservation(context.Background())
+	}
 	if err := runCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if errors.Is(err, errUpgradeDeclined) {
+			return
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -55,6 +65,12 @@ func runCommand(ctx context.Context, args []string, in io.Reader, out, errOut io
 		}
 		return runDiagnose(ctx, options, out)
 	}
+	if len(args) > 0 && args[0] == "upgrade" {
+		if len(args) != 1 {
+			return errors.New("usage: tendril-mcp upgrade")
+		}
+		return runMCPUpgrade(ctx, in, out, errOut)
+	}
 	options, err := parseSelector(args)
 	if err != nil {
 		return err
@@ -71,6 +87,7 @@ func printUsage(out io.Writer) {
 	fmt.Fprintln(out, "  tendril-mcp connection use <name>")
 	fmt.Fprintln(out, "  tendril-mcp connection remove <name>")
 	fmt.Fprintln(out, "  tendril-mcp diagnose [--connection <name> | -c <name>]")
+	fmt.Fprintln(out, "  tendril-mcp upgrade")
 	fmt.Fprintln(out, "  tendril-mcp --version")
 }
 
@@ -243,6 +260,7 @@ func runDiagnose(ctx context.Context, options bridgeOptions, out io.Writer) erro
 	configPath := pollinatorconfig.ConfigFile()
 	fmt.Fprintf(out, "tendril-mcp version: %s\n", buildinfo.Version)
 	fmt.Fprintf(out, "config file: %s\n", configPath)
+	printCachedReleaseObservation(out)
 
 	selection, err := loadSelectedConnection(options)
 	if err != nil {

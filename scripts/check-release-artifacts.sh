@@ -37,7 +37,7 @@ platform_archives = [
     "opentendril-darwin-arm64.tar.gz",
 ]
 greenhouse_name = "opentendril-greenhouse-linux-amd64.tar.gz"
-checksum_names = ["install.sh", *platform_archives, greenhouse_name]
+checksum_names = ["install.sh", "tendril-upgrade.sh", *platform_archives, greenhouse_name]
 asset_names = ["checksums.txt", *checksum_names]
 
 entries = list(dist.iterdir())
@@ -51,7 +51,7 @@ print("PASS exact release staging asset set")
 checksum_path = dist / "checksums.txt"
 checksum_lines = checksum_path.read_text(encoding="ascii").splitlines()
 if len(checksum_lines) != len(checksum_names):
-    fail("checksums.txt must contain exactly one entry for each of six payload assets")
+    fail("checksums.txt must contain exactly one entry for each of seven payload assets")
 
 checksums = {}
 for line in checksum_lines:
@@ -63,7 +63,7 @@ for line in checksum_lines:
         fail("checksums.txt contains an unexpected or duplicate asset entry")
     checksums[name] = digest
 if set(checksums) != set(checksum_names):
-    fail("checksums.txt does not name exactly the six payload assets")
+    fail("checksums.txt does not name exactly the seven payload assets")
 
 for name in checksum_names:
     hasher = hashlib.sha256()
@@ -73,7 +73,7 @@ for name in checksum_names:
     digest = hasher.hexdigest()
     if digest != checksums[name]:
         fail("SHA-256 verification failed for " + name)
-print("PASS all six payload checksums, including exactly one Greenhouse entry")
+print("PASS all seven payload checksums, including installer, upgrade entrypoint, and Greenhouse archive")
 
 archive_path = dist / greenhouse_name
 expected_tag = "opentendril-greenhouse:" + version

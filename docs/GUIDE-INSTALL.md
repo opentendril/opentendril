@@ -261,6 +261,14 @@ Pin the governed installer to the release declared in
 `checksums.txt`, verify `install.sh` against that checksum file, then invoke it
 with `--governed`. Do not pipe it into `sudo sh`.
 
+Governed installs and upgrades also verify and install the root-controlled
+`/usr/local/sbin/tendril` administrative entrypoint. After configuration and
+service start, use `sudo tendril upgrade` for a confirmed stable-release
+upgrade. The entrypoint proves the recorded `remote-git` or `full` posture and
+effective service identity, discovers a newer stable release, and invokes the
+existing pinned installer procedure. It does not upgrade a local,
+single-principal installation.
+
 The stages below remain the detailed/manual reference for the same boundary,
 including configuration, Git connection, Pollinator credentials, and service
 start.
@@ -1462,6 +1470,35 @@ If any of those properties cannot be proven, upgrade fails closed and names
 the missing property. Passing this preflight does not advertise the host OS
 as a fresh governed-install platform.
 
+For an installed native upgrade entrypoint, use:
+
+```bash
+sudo tendril upgrade
+```
+
+It reports the installed Stem version, latest known stable version, and
+deployment posture. A newer release requires typing `upgrade` at the terminal.
+The selected release's `install.sh` is downloaded and checked against that
+release's SHA-256 manifest before the existing posture-specific installer path
+runs. Release discovery failure, a current version, a downgrade, or a declined
+confirmation does not replace deployment files. Active service readiness is
+checked over the existing local Stem socket after restart. Existing
+configuration, credentials, grants, Substrates, workspaces, administrator
+drop-ins, and Greenhouse state are retained.
+On a full governed host with an existing MCP client, the installer also runs
+that client's diagnostic as the recorded Pollinator account after restart;
+failed connectivity, TLS identity, or authentication verification triggers
+recovery.
+
+The installer records a protected transaction under
+`/var/lib/opentendril-upgrade` before deployment mutation. Ordinary failure
+restores the previous binaries, service files, posture evidence, optional
+Greenhouse tag, and prior active/inactive service state. If the process is
+interrupted, the next `sudo tendril upgrade` verifies the retained recovery
+installer and rolls the transaction back before discovering another release.
+If recovery itself fails, the entrypoint leaves the protected transaction
+available and refuses a new upgrade.
+
 It then verifies the pinned release, reconciles the release-owned
 `tendril.service` baseline at `/usr/local/lib/systemd/system/tendril.service`,
 validates the resulting effective service again, replaces the protected Stem
@@ -1515,6 +1552,56 @@ sudo -u tendril -i tendril hardiness
 
 No installer daemon, package manager, or background updater is part of this
 path.
+
+### One-time bootstrap from v0.5.4
+
+The first release containing native upgrade support must be installed once
+through the already verified installer; the v0.5.4 installation cannot run the
+new command before that bootstrap. Download `install.sh` and `checksums.txt`
+from the same release, verify the installer, then run the existing governed
+upgrade with the Pollinator account that already owns `tendril-mcp`:
+
+```bash
+RELEASE="vX.Y.Z" # Replace with the published bootstrap release tag.
+POLLINATOR_USER="alice" # Replace with the existing ordinary account.
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL -o install.sh \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/install.sh"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL -o checksums.txt \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/checksums.txt"
+awk '$2 == "install.sh" { count++; entry=$0 } END { if (count != 1) exit 1; print entry }' checksums.txt | sha256sum -c -
+sudo sh install.sh --governed-upgrade --pollinator-user "${POLLINATOR_USER}" --version "${RELEASE}"
+```
+
+This records the existing full posture and Pollinator identity, installs the
+root-controlled `sudo tendril upgrade` entrypoint, and upgrades an existing
+Pollinator-owned MCP executable if present. It does not run `tendril init`,
+reissue credentials, rewrite grants, or reinitialize persistent state. The
+remote-git bootstrap uses the same verified release installer with
+`--governed-remote-git-upgrade` and no Pollinator account.
+
+An independently managed v0.5.4 MCP client can bootstrap the same release's
+verified platform archive without Stem-host access or elevation. Verify the
+archive checksum, extract only `tendril-mcp`, and atomically replace the
+user-owned `~/.local/bin/tendril-mcp`; leave the Pollinator configuration,
+credential files, and trust anchors in place. Subsequent client upgrades use:
+
+```bash
+tendril-mcp upgrade
+```
+
+The client reports installed/latest stable versions and requires typing
+`upgrade`. Before replacement it verifies the pinned archive and runs the
+existing diagnostics plus read-only MCP initialization and `tools/list` checks.
+The previous executable is retained for recovery. Existing MCP sessions are
+not terminated; restart them to use the new executable. Release discovery and
+its private cache are non-blocking and contain release metadata only.
+
+The existing private Botanist lifecycle view reports the Stem's installed
+version, latest observed stable version, discovery state, and last successful
+check. Stem discovery begins asynchronously at startup and repeats daily. MCP
+discovery uses the user's private cache, refreshes no more than daily, and
+retries a failed check after an hour. This is observation only; it exposes no
+installation action or new public endpoint.
 
 ---
 

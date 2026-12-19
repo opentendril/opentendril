@@ -84,6 +84,7 @@ write_checksums() {
     cd "${dist}"
     sha256sum \
       install.sh \
+      tendril-upgrade.sh \
       opentendril-linux-amd64.tar.gz \
       opentendril-linux-arm64.tar.gz \
       opentendril-darwin-amd64.tar.gz \
@@ -97,6 +98,7 @@ reset_fixture() {
   rm -rf "${dist}"
   mkdir -p "${dist}"
   printf 'fixture installer\n' > "${dist}/install.sh"
+  printf '#!/bin/sh\nexit 0\n' > "${dist}/tendril-upgrade.sh"
   for archive in \
     opentendril-linux-amd64.tar.gz \
     opentendril-linux-arm64.tar.gz \

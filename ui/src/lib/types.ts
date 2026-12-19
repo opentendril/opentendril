@@ -389,6 +389,16 @@ export interface LifecycleInventory {
   fruit: FruitInventoryItem[] | null;
   runWorkspaces: LifecycleRunWorkspace[] | null;
   delegatedWorkspaces: LifecycleDelegatedWorkspace[] | null;
+  release?: ReleaseObservation;
+}
+
+export interface ReleaseObservation {
+  installedVersion: string;
+  availableVersion?: string;
+  state: "unknown" | "available" | "current" | "stale" | "unavailable" | string;
+  checkedAt?: string;
+  lastSuccessfulCheck?: string;
+  diagnostic?: string;
 }
 
 // GET /v1/delegation/pending returns a JSON array of these records.

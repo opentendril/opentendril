@@ -563,6 +563,7 @@ export const useStem = create<StemStore>()((set, get) => {
           fruit: inventory.fruit ?? null,
           runWorkspaces: inventory.runWorkspaces ?? null,
           delegatedWorkspaces: inventory.delegatedWorkspaces ?? null,
+          release: inventory.release,
         },
         lifecycleStatus: "ready",
         lifecycleError: null,

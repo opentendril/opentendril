@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
+	"github.com/opentendril/opentendril/internal/release"
 )
 
 type lifecycleObserverStub struct {
@@ -99,5 +101,34 @@ func TestLifecycleHandlerNilObserverIsUnavailable(t *testing.T) {
 	NewLifecycleHandler(nil).Handle(rec, httptest.NewRequest(http.MethodGet, "/v1/lifecycle", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+}
+
+type releaseObservationStub struct{ observation release.Observation }
+
+func (s releaseObservationStub) Snapshot() release.Observation { return s.observation }
+
+func TestLifecycleHandlerIncludesPrivateReleaseObservation(t *testing.T) {
+	want := release.Observation{
+		InstalledVersion:    "0.5.4",
+		AvailableVersion:    "0.5.5",
+		State:               "available",
+		LastSuccessfulCheck: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+	}
+	rec := httptest.NewRecorder()
+	NewLifecycleHandler(&lifecycleObserverStub{}).
+		WithReleaseObserver(releaseObservationStub{observation: want}).
+		Handle(rec, httptest.NewRequest(http.MethodGet, "/v1/lifecycle", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Release release.Observation `json:"release"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Release.InstalledVersion != want.InstalledVersion || response.Release.AvailableVersion != want.AvailableVersion || response.Release.State != want.State {
+		t.Fatalf("release observation = %+v, want %+v", response.Release, want)
 	}
 }

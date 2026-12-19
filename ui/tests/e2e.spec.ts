@@ -3352,6 +3352,26 @@ test.describe("Workbench information architecture", () => {
 });
 
 test.describe("lifecycle inventory", () => {
+  test("shows read-only release availability without installation controls", async ({ page }) => {
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.release = {
+      installedVersion: "0.5.4",
+      availableVersion: "0.5.5",
+      state: "available",
+      checkedAt: "2026-12-19T00:00:00Z",
+      lastSuccessfulCheck: "2026-12-19T00:00:00Z",
+    };
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    await completeOnboarding(page, testApiKey);
+    await page.getByTestId("lifecycle-toggle").click();
+
+    const release = page.getByTestId("release-availability");
+    await expect(release).toContainText("0.5.4");
+    await expect(release).toContainText("0.5.5");
+    await expect(release).toContainText("available");
+    await expect(release.getByRole("button")).toHaveCount(0);
+  });
+
   test("shows unavailable evidence separately from an observed empty source", async ({ page }) => {
     const lifecycle = emptyLifecycleInventory();
     lifecycle.sources = [

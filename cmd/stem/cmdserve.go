@@ -31,6 +31,8 @@ import (
 	"github.com/opentendril/opentendril/cmd/stem/internal/telemetry"
 	"github.com/opentendril/opentendril/cmd/stem/internal/terrarium"
 	"github.com/opentendril/opentendril/cmd/stem/internal/triggers"
+	"github.com/opentendril/opentendril/internal/buildinfo"
+	"github.com/opentendril/opentendril/internal/release"
 )
 
 type ChatCompletionRequest struct {
@@ -81,6 +83,11 @@ func runServeCmd(ctx context.Context, args []string) {
 	if postureErr != nil {
 		log.Fatalf("deployment posture is ambiguous: %v", postureErr)
 	}
+
+	// Release discovery is deterministic observation. Start it asynchronously
+	// so a GitHub outage cannot delay Stem readiness.
+	releaseObserver := release.NewObserver(buildinfo.Version, nil)
+	releaseObserver.Start(ctx)
 
 	// Ensure hormonal triggers directory exists (Slice 1 requirement)
 	triggersDir := getTriggersDir()
@@ -234,20 +241,21 @@ func runServeCmd(ctx context.Context, args []string) {
 	}
 
 	deps := serveDependencies{
-		APIKey:         apiKey,
-		Authority:      stemAuthority,
-		StemSigner:     stemSigner,
-		Networked:      networked,
-		DelegationGate: delegationGate,
-		EventBus:       bus,
-		Sessions:       sessions,
-		History:        history,
-		CoreService:    coreSvc,
-		HealthMonitor:  healthMonitor,
-		TendrilDir:     tendrilDir,
-		MeshServer:     meshServer,
-		PendingStore:   pendingStore,
-		AdminKey:       adminKey,
+		APIKey:          apiKey,
+		Authority:       stemAuthority,
+		StemSigner:      stemSigner,
+		Networked:       networked,
+		DelegationGate:  delegationGate,
+		EventBus:        bus,
+		Sessions:        sessions,
+		History:         history,
+		CoreService:     coreSvc,
+		HealthMonitor:   healthMonitor,
+		TendrilDir:      tendrilDir,
+		MeshServer:      meshServer,
+		PendingStore:    pendingStore,
+		AdminKey:        adminKey,
+		ReleaseObserver: releaseObserver,
 	}
 	mux := buildServeMux(deps)
 	var remoteListener net.Listener
@@ -1079,20 +1087,21 @@ func buildServeCore(sessions *session.Manager, tendrilDir string, history *histo
 }
 
 type serveDependencies struct {
-	APIKey         string
-	Authority      *core.Authority
-	StemSigner     *core.StemSigner
-	Networked      bool
-	DelegationGate *receptors.DelegationGate
-	EventBus       *eventbus.Bus
-	Sessions       *session.Manager
-	History        *historydb.Store
-	CoreService    *core.Service
-	HealthMonitor  *healthmon.Monitor
-	TendrilDir     string
-	MeshServer     *mesh.Server
-	PendingStore   *core.PendingConfirmationStore
-	AdminKey       string
+	APIKey          string
+	Authority       *core.Authority
+	StemSigner      *core.StemSigner
+	Networked       bool
+	DelegationGate  *receptors.DelegationGate
+	EventBus        *eventbus.Bus
+	Sessions        *session.Manager
+	History         *historydb.Store
+	CoreService     *core.Service
+	HealthMonitor   *healthmon.Monitor
+	TendrilDir      string
+	MeshServer      *mesh.Server
+	PendingStore    *core.PendingConfirmationStore
+	AdminKey        string
+	ReleaseObserver interface{ Snapshot() release.Observation }
 }
 
 // buildRemoteServeMux projects only the Pollinator-facing public routes. It
@@ -1202,7 +1211,7 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 
 	// Lifecycle inventory is a Botanist-only read. It is absent from the
 	// public mux, governed capabilities, and MCP.
-	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService)
+	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService).WithReleaseObserver(deps.ReleaseObserver)
 	registerBotanistRoute(mux, deps, "GET /v1/lifecycle", lifecycleHandler.Handle)
 
 	// Genome REST API (adapter, slice 1).

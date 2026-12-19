@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
+	"github.com/opentendril/opentendril/internal/release"
 )
 
 type lifecycleObserver interface {
@@ -15,12 +16,22 @@ type lifecycleObserver interface {
 // LifecycleHandler is the private Botanist adapter for the read-only
 // lifecycle inventory. It does not classify evidence or mutate lifecycle state.
 type LifecycleHandler struct {
-	observer lifecycleObserver
+	observer        lifecycleObserver
+	releaseObserver interface{ Snapshot() release.Observation }
 }
 
 // NewLifecycleHandler creates the inventory adapter over a Core view.
 func NewLifecycleHandler(observer lifecycleObserver) *LifecycleHandler {
 	return &LifecycleHandler{observer: observer}
+}
+
+// WithReleaseObserver includes the Stem's read-only release observation in the
+// existing Botanist lifecycle view. It does not add an installation route.
+func (h *LifecycleHandler) WithReleaseObserver(observer interface{ Snapshot() release.Observation }) *LifecycleHandler {
+	if h != nil {
+		h.releaseObserver = observer
+	}
+	return h
 }
 
 // Handle returns the Core LifecycleInventory contract unchanged.
@@ -42,5 +53,13 @@ func (h *LifecycleHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "lifecycle inventory unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, inventory)
+	response := struct {
+		core.LifecycleInventory
+		Release *release.Observation `json:"release,omitempty"`
+	}{LifecycleInventory: inventory}
+	if h.releaseObserver != nil {
+		observation := h.releaseObserver.Snapshot()
+		response.Release = &observation
+	}
+	writeJSON(w, http.StatusOK, response)
 }

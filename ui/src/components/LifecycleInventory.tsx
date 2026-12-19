@@ -191,12 +191,32 @@ export function LifecycleInventory() {
               Lifecycle inventory is unavailable. {error}
             </p>
           ) : (
-            sections.map((section) => (
-              <section key={section.source} aria-label={section.title}>
-                <h2>{section.title}</h2>
-                <SectionRows source={section.source} inventory={inventory} />
+            <>
+              <section aria-label="Release availability" data-testid="release-availability">
+                <h2>Release availability</h2>
+                {inventory?.release ? (
+                  <article className="lifecycle-row">
+                    <dl className="lifecycle-facts">
+                      <Fact label="Installed" value={inventory.release.installedVersion || "unreported"} />
+                      <Fact label="Latest stable" value={inventory.release.availableVersion || "unavailable"} />
+                      <Fact label="Discovery" value={inventory.release.state} />
+                      <Fact label="Last successful check" value={inventory.release.lastSuccessfulCheck || "never"} />
+                      {inventory.release.diagnostic ? <Fact label="Diagnostic" value={inventory.release.diagnostic} /> : null}
+                    </dl>
+                  </article>
+                ) : (
+                  <p className="lifecycle-unavailable" role="status">
+                    Release availability is not reported by this Stem.
+                  </p>
+                )}
               </section>
-            ))
+              {sections.map((section) => (
+                <section key={section.source} aria-label={section.title}>
+                  <h2>{section.title}</h2>
+                  <SectionRows source={section.source} inventory={inventory} />
+                </section>
+              ))}
+            </>
           )}
         </div>
       ) : null}
