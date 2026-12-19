@@ -136,7 +136,29 @@ setup_shims() {
   real_sha256="$(type -P sha256sum)"
 
   ln -sfn "$(type -P mkdir)" "${SHIM_DIR}/mkdir"
-  ln -sfn "$(type -P mktemp)" "${SHIM_DIR}/mktemp"
+  real_mktemp="$(type -P mktemp)"
+  write_exec "${SHIM_DIR}/mktemp" <<EOF
+#!/bin/sh
+if [ -f "${SHIM_DIR}/hostpath.lib" ]; then
+  . "${SHIM_DIR}/hostpath.lib"
+fi
+case "\$1" in
+  /var/tmp/opentendril-upgrade-ready.XXXXXX)
+    exec "${real_mktemp}" "${TMP_DIR}/opentendril-upgrade-ready.XXXXXX"
+    ;;
+  /var/tmp/opentendril-upgrade-helper.XXXXXX)
+    exec "${real_mktemp}" "${TMP_DIR}/opentendril-upgrade-helper.XXXXXX"
+    ;;
+esac
+if [ "\$1" = -d ]; then
+  case "\$2" in
+    /var/lib/opentendril-upgrade/transaction.*)
+      exec "${real_mktemp}" -d "\$(hostpath "\$2")"
+      ;;
+  esac
+fi
+exec "${real_mktemp}" "\$@"
+EOF
   ln -sfn "$(type -P chmod)" "${SHIM_DIR}/chmod"
   ln -sfn "$(type -P rm)" "${SHIM_DIR}/rm"
   ln -sfn "$(type -P cat)" "${SHIM_DIR}/cat"
@@ -176,7 +198,7 @@ while [ \$# -gt 0 ]; do
       out=\${1#--output=}
       shift
       ;;
-    --proto)
+    --proto|--proto-redir|--max-redirs|--connect-timeout|--max-time)
       shift 2
       ;;
     --proto=*|-fsSL|-f|-s|-S|-L|--tlsv1.2)
@@ -344,7 +366,7 @@ EOF
 setup_governed_release_fixture() {
   local release_version=$1
   local staging="${ROOT}/greenhouse-staging"
-  local platform_hash greenhouse_hash installer_hash expected_image_version expected_image_revision expected_image_tag
+  local platform_hash greenhouse_hash installer_hash upgrade_entrypoint_hash expected_image_version expected_image_revision expected_image_tag
   mkdir -p "${staging}"
   expected_image_version=${FIXTURE_IMAGE_VERSION:-${release_version}}
   expected_image_revision=${FIXTURE_IMAGE_REVISION:-${FIXTURE_REVISION}}
@@ -376,12 +398,16 @@ EOF
   fi
   cp "${installer}" "${FIXTURE_DIR}/install.sh"
   installer_hash="$(file_hash "${FIXTURE_DIR}/install.sh")"
+  cp "${repo_root}/scripts/tendril-upgrade.sh" "${FIXTURE_DIR}/tendril-upgrade.sh"
+  chmod 0755 "${FIXTURE_DIR}/tendril-upgrade.sh"
+  upgrade_entrypoint_hash="$(file_hash "${FIXTURE_DIR}/tendril-upgrade.sh")"
   if [ "${FIXTURE_MISSING_GREENHOUSE_CHECKSUM:-0}" -eq 1 ]; then
     cat >"${FIXTURE_DIR}/checksums.txt" <<EOF
 ${platform_hash}  opentendril-linux-amd64.tar.gz
 ${platform_hash}  opentendril-linux-arm64.tar.gz
 ${platform_hash}  opentendril-darwin-amd64.tar.gz
 ${platform_hash}  opentendril-darwin-arm64.tar.gz
+${upgrade_entrypoint_hash}  tendril-upgrade.sh
 ${installer_hash}  install.sh
 EOF
   else
@@ -391,6 +417,7 @@ ${platform_hash}  opentendril-linux-arm64.tar.gz
 ${platform_hash}  opentendril-darwin-amd64.tar.gz
 ${platform_hash}  opentendril-darwin-arm64.tar.gz
 ${greenhouse_hash}  opentendril-greenhouse-linux-amd64.tar.gz
+${upgrade_entrypoint_hash}  tendril-upgrade.sh
 ${installer_hash}  install.sh
 EOF
   fi
@@ -412,6 +439,7 @@ new_case() {
   stderr_file="${ROOT}/stderr"
   events_file="${ROOT}/events"
   mkdir -p "${HOME_DIR}" "${TMP_DIR}" "${SHIM_DIR}" "${FIXTURE_DIR}"
+  chmod 0700 "${TMP_DIR}"
   : >"${events_file}"
   printf 'SENTINEL-BASHRC\n' >"${HOME_DIR}/.bashrc"
   UNAME_S=Linux
@@ -1038,6 +1066,7 @@ setup_governed_host() {
     "${ROOT}/state/masked" \
     "${ROOT}/meta/owners"
   chmod 0755 "${HOSTFS}/usr" "${HOSTFS}/usr/local" "${HOSTFS}/usr/local/sbin"
+  chmod 0755 "${HOSTFS}/var" "${HOSTFS}/var/lib" "${HOSTFS}/run"
   printf '0\n' >"${ROOT}/euid"
   printf '6.8.0-generic\n' >"${HOSTFS}/proc/sys/kernel/osrelease"
   printf 'nf_tables 217088 0 - Live 0x0000000000000000\n' >"${HOSTFS}/proc/modules"
@@ -1084,7 +1113,7 @@ new_governed_case() {
 }
 
 setup_governed_shims() {
-  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python
+  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python real_sleep
   setup_shims
   real_stat="$(type -P stat)"
   real_mkdir="$(type -P mkdir)"
@@ -1098,6 +1127,8 @@ setup_governed_shims() {
   real_ls="$(type -P ls)"
   real_mv="$(type -P mv)"
   real_python="$(type -P python3)"
+  real_sleep="$(type -P sleep)"
+  ln -sf "$(type -P mkfifo)" "${SHIM_DIR}/mkfifo"
   ln -sf "$(type -P true)" "${SHIM_DIR}/true"
   ln -sf "$(type -P false)" "${SHIM_DIR}/false"
 
@@ -1372,6 +1403,7 @@ EOF
   write_exec "${SHIM_DIR}/cp" <<EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
+INSTALLER_SOURCE="${installer}"
 logcmd cp "\$*"
 first_file=""
 for a in "\$@"; do
@@ -1396,7 +1428,13 @@ args=""
 for a in "\$@"; do
   case "\$a" in
     -*) args="\$args \$a" ;;
-    *) args="\$args \$(hostpath "\$a")" ;;
+    *)
+      if [ "\$a" = "\$INSTALLER_SOURCE" ]; then
+        args="\$args \$a"
+      else
+        args="\$args \$(hostpath "\$a")"
+      fi
+      ;;
   esac
 done
 # shellcheck disable=SC2086
@@ -1472,6 +1510,91 @@ EOF
   write_exec "${SHIM_DIR}/curl" <<EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
+socket_mode=0
+for arg in "\$@"; do
+  if [ "\$arg" = --unix-socket ]; then socket_mode=1; fi
+done
+if [ "\$socket_mode" -eq 1 ]; then
+  url=""
+  out=""
+  body=""
+  while [ \$# -gt 0 ]; do
+    case "\$1" in
+      --unix-socket|-o|--output|--data|--data-binary|--request|-X|--header|-H|--write-out|-w|--connect-timeout|--max-time|--proto)
+        option=\$1
+        case "\$option" in -o|--output) out=\$2 ;; --data|--data-binary) body=\$2 ;; esac
+        shift 2
+        ;;
+      --output=*) out=\${1#--output=}; shift ;;
+      --proto=*|-s|-S|--silent|--show-error|--fail) shift ;;
+      *) case "\$1" in -* ) shift ;; *) url=\$1; shift ;; esac ;;
+    esac
+  done
+  case "\$url" in
+    http://localhost/v1/lifecycle/work-admission)
+      action=open
+      case "\$body" in *'"close"'*) action=close ;; esac
+      printf 'CMD work-admission %s\n' "\$action" >> "${events_file}"
+      owner_token=\${body#*'"ownerToken":"'}
+      owner_token=\${owner_token%%'"'*}
+      case "\$owner_token" in
+        ''|*[!0-9a-f]* )
+          response='{"error":"invalid owner token","state":"open","activeWork":0}'
+          status_code=400
+          if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+          printf '%s' "\$status_code"
+          exit 0
+          ;;
+      esac
+      if [ "\${#owner_token}" -ne 64 ]; then
+        response='{"error":"invalid owner token","state":"open","activeWork":0}'
+        status_code=400
+        if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+        printf '%s' "\$status_code"
+        exit 0
+      fi
+      if [ "\$action" = close ] && [ -f "${ROOT}/state/active-work" ]; then
+        response='{"error":"active work prevents upgrade","state":"open","activeWork":1}'
+        status_code=409
+      elif [ "\$action" = close ] && [ -f "${ROOT}/state/work-admission-owner" ]; then
+        response='{"error":"Stem work admission is already closed","state":"closed","activeWork":0}'
+        status_code=409
+      else
+        if [ "\$action" = close ]; then
+          : > "${ROOT}/state/work-admission-closed"
+          printf '%s\n' "\$owner_token" > "${ROOT}/state/work-admission-owner"
+          response='{"state":"closed","activeWork":0}'
+          status_code=200
+        else
+          if [ -f "${ROOT}/state/work-admission-owner" ] && [ "\$(cat "${ROOT}/state/work-admission-owner")" = "\$owner_token" ]; then
+            rm -f "${ROOT}/state/work-admission-closed" "${ROOT}/state/work-admission-owner"
+            response='{"state":"open","activeWork":0}'
+            status_code=200
+          else
+            if [ -f "${ROOT}/state/work-admission-owner" ]; then
+              response='{"error":"Stem work admission is owned by another maintenance operation","state":"closed","activeWork":0}'
+            else
+              response='{"error":"Stem work admission is not closed by this operation","state":"open","activeWork":0}'
+            fi
+            status_code=409
+          fi
+        fi
+      fi
+      if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+      printf '%s' "\$status_code"
+      exit 0
+      ;;
+    *)
+      printf 'CMD curl Stem-readiness %s\n' "\$*" >> "${events_file}"
+      if [ -f "${ROOT}/fail-readiness" ]; then
+        printf '503'
+        exit 1
+      fi
+      printf '200'
+      exit 0
+      ;;
+  esac
+fi
 out=""
 url=""
 while [ \$# -gt 0 ]; do
@@ -1556,6 +1679,9 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd python3 "\$*"
+if [ "\$2" = /run/opentendril-upgrade.lock ]; then
+  set -- "\$1" "${HOSTFS}/run/opentendril-upgrade.lock" "\$3"
+fi
 exec "${real_python}" "\$@"
 EOF
 
@@ -1711,6 +1837,9 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd sleep "\$*"
+if [ "\$1" = 0.1 ]; then
+  exec "${real_sleep}" "\$@"
+fi
 if [ -f "${ROOT}/state/apt-lock-docker-drift-waiting" ] \
   && [ ! -f "${ROOT}/state/apt-lock-docker-drift-injected" ]; then
   ${real_mkdir} -p "${ROOT}/state/pkg"
@@ -2333,6 +2462,23 @@ if [ "\$1" = -c ]; then
 fi
 exit 0
 EOF
+
+  write_exec "${SHIM_DIR}/runuser" <<EOF
+#!/bin/sh
+. "${SHIM_DIR}/hostpath.lib"
+logcmd runuser "\$*"
+case " \$* " in
+  *"tendril-mcp diagnose "*)
+    if [ -f "${ROOT}/state/fail-pollinator-diagnose" ]; then
+      printf 'runuser shim: simulated Pollinator MCP diagnostic failure\\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+printf 'runuser shim: unexpected invocation\\n' >&2
+exit 1
+EOF
 }
 
 capture_sudo_policy_snapshot() {
@@ -2657,12 +2803,15 @@ seed_durable_stem_state() {
     "${HOSTFS}/home/tendril/.tendril/substrates/myrepo" \
     "${HOSTFS}/home/tendril/.tendril/workspaces" \
     "${HOSTFS}/home/tendril/.tendril/run-workspaces" \
-    "${ROOT}/meta/owners"
+    "${ROOT}/meta/owners" \
+    "${ROOT}/meta/groups"
   printf 'SENTINEL-ENV\n' >"${HOSTFS}/home/tendril/.env"
   printf 'SENTINEL-DOT\n' >"${HOSTFS}/home/tendril/.tendril/marker"
   printf 'SENTINEL-KEY\n' >"${HOSTFS}/home/tendril/.tendril/app.pem"
   printf 'SENTINEL-GRANT\n' >"${HOSTFS}/home/tendril/.tendril/grants.yaml"
   printf 'SENTINEL-CRED\n' >"${HOSTFS}/home/tendril/.tendril/credentials"
+  printf '%064d\n' 1 >"${HOSTFS}/home/tendril/.tendril/api-key"
+  chmod 0600 "${HOSTFS}/home/tendril/.tendril/api-key"
   printf 'SENTINEL-SUB\n' >"${HOSTFS}/home/tendril/substrates.yaml"
   printf 'SENTINEL-REPO\n' >"${HOSTFS}/home/tendril/.tendril/substrates/myrepo/HEAD"
   printf 'SENTINEL-WS\n' >"${HOSTFS}/home/tendril/.tendril/workspaces/ws1"
@@ -2670,6 +2819,8 @@ seed_durable_stem_state() {
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.env"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.tendril"
+  printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.tendril%api-key"
+  printf 'tendril\n' >"${ROOT}/meta/groups/%home%tendril%.tendril%api-key"
 }
 
 assert_durable_untouched() {
@@ -2832,6 +2983,42 @@ prepare_remote_upgrade_host() {
   printf 'SENTINEL-GITCONFIG\n' >"${HOSTFS}/home/tendril/.gitconfig"
   chmod 0600 "${HOSTFS}/home/tendril/.gitconfig"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.gitconfig"
+}
+
+hold_upgrade_transaction_lock() {
+  local lock_path="${HOSTFS}/run/opentendril-upgrade.lock"
+  local ready_path="${ROOT}/upgrade-lock-ready"
+  mkdir -p "${HOSTFS}/run"
+  python3 - "${lock_path}" "${ready_path}" <<'PY' &
+import fcntl
+import os
+import sys
+import time
+
+lock = open(sys.argv[1], "a+")
+os.chmod(sys.argv[1], 0o600)
+fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+with open(sys.argv[2], "w", encoding="ascii") as ready:
+    ready.write("locked")
+    ready.flush()
+while True:
+    time.sleep(1)
+PY
+  upgrade_lock_holder_pid=$!
+  for _attempt in $(seq 1 100); do
+    [ -s "${ready_path}" ] && return 0
+    kill -0 "${upgrade_lock_holder_pid}" 2>/dev/null || return 1
+    sleep 0.01
+  done
+  return 1
+}
+
+release_upgrade_transaction_lock() {
+  if [ -n "${upgrade_lock_holder_pid:-}" ]; then
+    kill "${upgrade_lock_holder_pid}" 2>/dev/null || true
+    wait "${upgrade_lock_holder_pid}" 2>/dev/null || true
+    upgrade_lock_holder_pid=""
+  fi
 }
 
 seed_greenhouse_rollback_state() {
@@ -3466,6 +3653,24 @@ assert_governed_success_core() {
   fi
   if grep -q 'LOCAL / SINGLE-PRINCIPAL' "${stdout_file}"; then
     fail "${name}: governed success described as LOCAL"
+    return 1
+  fi
+  local admin_entrypoint="${HOSTFS}/usr/local/sbin/tendril"
+  local posture_file="${HOSTFS}/home/tendril/.tendril/deployment-posture"
+  local pollinator_record="${HOSTFS}/etc/opentendril/pollinator-account"
+  if [ ! -f "${admin_entrypoint}" ] || [ "$(stat -c '%a' "${admin_entrypoint}")" != 755 ] \
+    || [ "$(cat "${ROOT}/meta/owners/%usr%local%sbin%tendril" 2>/dev/null || true)" != root ] \
+    || [ "$(cat "${ROOT}/meta/groups/%usr%local%sbin%tendril" 2>/dev/null || true)" != root ] \
+    || ! cmp -s "${admin_entrypoint}" "${FIXTURE_DIR}/tendril-upgrade.sh"; then
+    fail "${name}: native upgrade entrypoint is not the verified root-controlled artifact"
+    return 1
+  fi
+  if [ ! -f "${posture_file}" ] || [ "$(cat "${posture_file}")" != full ] \
+    || [ "$(stat -c '%a' "${posture_file}")" != 600 ] \
+    || [ ! -f "${pollinator_record}" ] || [ "$(cat "${pollinator_record}")" != alice ] \
+    || [ "$(stat -c '%a' "${pollinator_record}")" != 600 ] \
+    || [ "$(cat "${ROOT}/meta/owners/%etc%opentendril%pollinator-account" 2>/dev/null || true)" != root ]; then
+    fail "${name}: protected full-posture or Pollinator-account evidence is invalid"
     return 1
   fi
   if ! assert_no_sudo_policy_mutation "${name}"; then
@@ -4244,6 +4449,7 @@ fi
 new_governed_case
 prepare_upgrade_host
 place_old_mcp alice
+touch "${ROOT}/state/active/tendril.service"
 run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
 if [ "${status}" -eq 0 ] \
   && grep -q 'mcp-payload' "${HOSTFS}/home/alice/.local/bin/tendril-mcp" \
@@ -4254,8 +4460,29 @@ if [ "${status}" -eq 0 ] \
   else
     fail "MCP replacement uses the named Pollinator owner" "events=$(tr '\n' ' ' <"${events_file}")"
   fi
+  if events_match '^CMD runuser -u alice -- env -i HOME=/home/alice USER=alice LOGNAME=alice PATH=/usr/bin:/bin /home/alice/.local/bin/tendril-mcp diagnose$'; then
+    pass "governed upgrade verifies Pollinator MCP connectivity and authentication after restart"
+  else
+    fail "governed upgrade verifies Pollinator MCP connectivity and authentication after restart" "events=$(tr '\n' ' ' <"${events_file}")"
+  fi
 else
   fail "MCP present is upgraded at the named Pollinator path" "stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+place_old_mcp alice
+touch "${ROOT}/state/active/tendril.service"
+touch "${ROOT}/state/fail-pollinator-diagnose"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Pollinator MCP connectivity or authentication verification failed' "${stderr_file}" \
+  && grep -q 'tendril old' "${HOSTFS}/home/tendril/.local/bin/tendril" \
+  && grep -q 'tendril-mcp old' "${HOSTFS}/home/alice/.local/bin/tendril-mcp" \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "Pollinator MCP diagnostic failure restores both prior executables and the active Stem"
+else
+  fail "Pollinator MCP diagnostic failure restores both prior executables and the active Stem" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -4451,12 +4678,67 @@ prepare_upgrade_host
 touch "${ROOT}/state/active/tendril.service"
 run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
 if [ "${status}" -eq 0 ] \
+  && events_match '^CMD work-admission close$' \
   && events_match '^CMD systemctl stop tendril.service' \
   && events_match '^CMD systemctl start tendril.service' \
+  && events_match '^CMD work-admission open$' \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
   && [ -f "${ROOT}/state/active/tendril.service" ]; then
-  pass "active Stem is restarted and verified active"
+  pass "active Stem admission is closed through shutdown and restored after restart"
 else
-  fail "active Stem is restarted and verified active" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fail "active Stem admission is closed through shutdown and restored after restart" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/active-work"
+old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "active work refuses upgrade and restores normal admission before shutdown"
+else
+  fail "active work refuses upgrade and restores normal admission before shutdown" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service"
+printf '%064d\n' 0 >"${ROOT}/state/work-admission-owner"
+touch "${ROOT}/state/work-admission-closed"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade or Stem work admission could not be quiesced' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ -f "${ROOT}/state/work-admission-closed" ] \
+  && [ "$(cat "${ROOT}/state/work-admission-owner")" = "$(printf '%064d' 0)" ]; then
+  pass "failed competing close cannot reopen another maintenance operation's admission gate"
+else
+  fail "failed competing close cannot reopen another maintenance operation's admission gate" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+hold_upgrade_transaction_lock
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+release_upgrade_transaction_lock
+if [ "${status}" -ne 0 ] \
+  && grep -q 'another Stem upgrade transaction is already active' "${stderr_file}" \
+  && ! events_match '^CMD work-admission ' \
+  && ! events_match '^CMD systemctl stop tendril.service'; then
+  pass "full governed installer upgrade shares the Stem transaction lock"
+else
+  fail "full governed installer upgrade shares the Stem transaction lock" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -4622,13 +4904,19 @@ prepare_upgrade_host
 touch "${ROOT}/state/fail-install-tendril"
 touch "${ROOT}/state/fail-rollback-cp"
 run_governed_upgrade_installer --pollinator-user alice
+recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
+recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
 if [ "${status}" -ne 0 ] \
   && grep -q 'failed to replace the protected Stem binary' "${stderr_file}" \
   && grep -q 'rollback failed' "${stderr_file}" \
-  && ! grep -q 'governed upgrade completed' "${stdout_file}"; then
-  pass "rollback failure reporting"
+  && ! grep -q 'governed upgrade completed' "${stdout_file}" \
+  && [ -n "${recovery_transaction}" ] \
+  && [[ "${recovery_transaction}" == "${HOSTFS}/var/lib/opentendril-upgrade/transaction."* ]] \
+  && [ -f "${recovery_transaction}/recovery-install.sh" ] \
+  && [ "$(stat -c '%a' "${recovery_transaction}/recovery-install.sh")" = 600 ]; then
+  pass "rollback failure retains its active marker and protected recovery installer"
 else
-  fail "rollback failure reporting" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}") stdout=$(tr '\n' ' ' <"${stdout_file}")"
+  fail "rollback failure retains protected recovery material" "status=${status} marker=${recovery_transaction:-missing} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -5420,6 +5708,7 @@ assert_remote_git_success() {
   local stem="${HOSTFS}/home/tendril/.local/bin/tendril"
   local unit="${HOSTFS}/usr/local/lib/systemd/system/tendril.service"
   local posture="${HOSTFS}/home/tendril/.tendril/deployment-posture"
+  local admin_entrypoint="${HOSTFS}/usr/local/sbin/tendril"
   local gitconfig="${HOSTFS}/home/tendril/.gitconfig"
   local hooks="${HOSTFS}/home/tendril/.config/opentendril/git-hooks"
   local template="${HOSTFS}/home/tendril/.config/opentendril/git-template"
@@ -5437,6 +5726,13 @@ assert_remote_git_success() {
   fi
   if [ ! -f "${posture}" ] || [ "$(cat "${posture}")" != "remote-git" ] || [ "$(stat -c '%a' "${posture}")" != 600 ]; then
     fail "${name}: posture file" "posture=$(cat "${posture}" 2>/dev/null || echo missing)"
+    return 1
+  fi
+  if [ ! -f "${admin_entrypoint}" ] || [ "$(stat -c '%a' "${admin_entrypoint}")" != 755 ] \
+    || [ "$(cat "${ROOT}/meta/owners/%usr%local%sbin%tendril" 2>/dev/null || true)" != root ] \
+    || [ "$(cat "${ROOT}/meta/groups/%usr%local%sbin%tendril" 2>/dev/null || true)" != root ] \
+    || ! cmp -s "${admin_entrypoint}" "${FIXTURE_DIR}/tendril-upgrade.sh"; then
+    fail "${name}: native upgrade entrypoint is not the verified root-controlled artifact"
     return 1
   fi
   if [ ! -f "${unit}" ] \
@@ -5606,6 +5902,38 @@ if [ "${status}" -eq 0 ] \
   pass "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client"
 else
   fail "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/active-work"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_remote_git_upgrade_installer --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "remote-git active work refuses upgrade and restores admission before shutdown"
+else
+  fail "remote-git active work refuses upgrade and restores admission before shutdown" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+hold_upgrade_transaction_lock
+run_remote_git_upgrade_installer --version v0.3.0
+release_upgrade_transaction_lock
+if [ "${status}" -ne 0 ] \
+  && grep -q 'another Stem upgrade transaction is already active' "${stderr_file}" \
+  && ! events_match '^CMD work-admission ' \
+  && ! events_match '^CMD systemctl stop tendril.service'; then
+  pass "remote-git installer upgrade shares the Stem transaction lock"
+else
+  fail "remote-git installer upgrade shares the Stem transaction lock" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case

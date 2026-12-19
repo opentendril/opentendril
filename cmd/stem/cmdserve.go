@@ -31,6 +31,8 @@ import (
 	"github.com/opentendril/opentendril/cmd/stem/internal/telemetry"
 	"github.com/opentendril/opentendril/cmd/stem/internal/terrarium"
 	"github.com/opentendril/opentendril/cmd/stem/internal/triggers"
+	"github.com/opentendril/opentendril/internal/buildinfo"
+	"github.com/opentendril/opentendril/internal/release"
 )
 
 type ChatCompletionRequest struct {
@@ -81,6 +83,11 @@ func runServeCmd(ctx context.Context, args []string) {
 	if postureErr != nil {
 		log.Fatalf("deployment posture is ambiguous: %v", postureErr)
 	}
+
+	// Release discovery is deterministic observation. Start it asynchronously
+	// so a GitHub outage cannot delay Stem readiness.
+	releaseObserver := release.NewObserver(buildinfo.Version, nil)
+	releaseObserver.Start(ctx)
 
 	// Ensure hormonal triggers directory exists (Slice 1 requirement)
 	triggersDir := getTriggersDir()
@@ -217,6 +224,8 @@ func runServeCmd(ctx context.Context, args []string) {
 	// sequence, and sprout/run capabilities; the REST, MCP, and CLI surfaces
 	// are adapters that route through this one service.
 	coreSvc := buildServeCore(sessions, tendrilDir, history, bus).WithDeploymentPosture(deploymentPosture)
+	workAdmission := core.NewWorkAdmission()
+	coreSvc.WithWorkAdmission(workAdmission)
 	if err := reconcileServeSeedWork(ctx, coreSvc, history); err != nil {
 		log.Fatalf("❌ Failed to reconcile orphaned Seed continuation state: %v", err)
 	}
@@ -234,20 +243,22 @@ func runServeCmd(ctx context.Context, args []string) {
 	}
 
 	deps := serveDependencies{
-		APIKey:         apiKey,
-		Authority:      stemAuthority,
-		StemSigner:     stemSigner,
-		Networked:      networked,
-		DelegationGate: delegationGate,
-		EventBus:       bus,
-		Sessions:       sessions,
-		History:        history,
-		CoreService:    coreSvc,
-		HealthMonitor:  healthMonitor,
-		TendrilDir:     tendrilDir,
-		MeshServer:     meshServer,
-		PendingStore:   pendingStore,
-		AdminKey:       adminKey,
+		APIKey:          apiKey,
+		Authority:       stemAuthority,
+		StemSigner:      stemSigner,
+		Networked:       networked,
+		DelegationGate:  delegationGate,
+		EventBus:        bus,
+		Sessions:        sessions,
+		History:         history,
+		CoreService:     coreSvc,
+		HealthMonitor:   healthMonitor,
+		TendrilDir:      tendrilDir,
+		MeshServer:      meshServer,
+		PendingStore:    pendingStore,
+		AdminKey:        adminKey,
+		ReleaseObserver: releaseObserver,
+		WorkAdmission:   workAdmission,
 	}
 	mux := buildServeMux(deps)
 	var remoteListener net.Listener
@@ -1079,20 +1090,22 @@ func buildServeCore(sessions *session.Manager, tendrilDir string, history *histo
 }
 
 type serveDependencies struct {
-	APIKey         string
-	Authority      *core.Authority
-	StemSigner     *core.StemSigner
-	Networked      bool
-	DelegationGate *receptors.DelegationGate
-	EventBus       *eventbus.Bus
-	Sessions       *session.Manager
-	History        *historydb.Store
-	CoreService    *core.Service
-	HealthMonitor  *healthmon.Monitor
-	TendrilDir     string
-	MeshServer     *mesh.Server
-	PendingStore   *core.PendingConfirmationStore
-	AdminKey       string
+	APIKey          string
+	Authority       *core.Authority
+	StemSigner      *core.StemSigner
+	Networked       bool
+	DelegationGate  *receptors.DelegationGate
+	EventBus        *eventbus.Bus
+	Sessions        *session.Manager
+	History         *historydb.Store
+	CoreService     *core.Service
+	HealthMonitor   *healthmon.Monitor
+	TendrilDir      string
+	MeshServer      *mesh.Server
+	PendingStore    *core.PendingConfirmationStore
+	AdminKey        string
+	ReleaseObserver interface{ Snapshot() release.Observation }
+	WorkAdmission   *core.WorkAdmission
 }
 
 // buildRemoteServeMux projects only the Pollinator-facing public routes. It
@@ -1202,8 +1215,14 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 
 	// Lifecycle inventory is a Botanist-only read. It is absent from the
 	// public mux, governed capabilities, and MCP.
-	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService)
+	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService).
+		WithReleaseObserver(deps.ReleaseObserver).
+		WithWorkAdmission(deps.WorkAdmission)
 	registerBotanistRoute(mux, deps, "GET /v1/lifecycle", lifecycleHandler.Handle)
+	// Installation quiescence is a Botanist API-key control, not delegated
+	// command authority. Keep it outside Core capabilities and the Pollinator
+	// projection; only the root-owned installer entrypoint uses this route.
+	mux.HandleFunc("POST /v1/lifecycle/work-admission", withAPIKeyAuth(deps.AdminKey, lifecycleHandler.HandleWorkAdmission))
 
 	// Genome REST API (adapter, slice 1).
 	genomeHandler := receptors.NewGenomeHandler(deps.CoreService)

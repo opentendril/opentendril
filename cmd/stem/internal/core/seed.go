@@ -471,6 +471,15 @@ func (s *Service) prepareResolvedSeed(ctx context.Context, spec SeedSpec, idempo
 // another Phytomer, Substrate, Pollen, or spec fails closed. It is not a
 // governed command.
 func (s *Service) GrowPreparedSeed(ctx context.Context, growth SeedGrowth) (SeedGrowResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return SeedGrowResult{}, err
+	}
+	defer lease.release()
+	return s.growPreparedSeed(ctx, growth)
+}
+
+func (s *Service) growPreparedSeed(ctx context.Context, growth SeedGrowth) (SeedGrowResult, error) {
 	if err := s.refuseRemoteGitExecution(CapSeedGrow); err != nil {
 		return SeedGrowResult{}, err
 	}
@@ -675,6 +684,11 @@ func (s *Service) OpenPreparedSeed(ctx context.Context, growth SeedGrowth) (Seed
 // that prepared envelope. Bounds are clamped to Stem-owned caps here, so a
 // caller can only ever narrow — never widen — what a grant already permits.
 func (s *Service) SeedGrow(ctx context.Context, in SeedGrowInput) (SeedGrowResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return SeedGrowResult{}, err
+	}
+	defer lease.release()
 	if err := s.refuseRemoteGitExecution(CapSeedGrow); err != nil {
 		return SeedGrowResult{}, err
 	}
@@ -682,20 +696,20 @@ func (s *Service) SeedGrow(ctx context.Context, in SeedGrowInput) (SeedGrowResul
 		return SeedGrowResult{}, fmt.Errorf("seed.grow is not wired: construct the Core with WithSeed(SeedOperations{Run: …})")
 	}
 	if in.Detached {
-		return s.growDetachedSeed(ctx, in)
+		return s.growDetachedSeed(ctx, in, lease)
 	}
 	growth, err := s.PrepareSeed(ctx, in)
 	if err != nil {
 		return SeedGrowResult{}, err
 	}
-	return s.GrowPreparedSeed(ctx, growth)
+	return s.growPreparedSeed(ctx, growth)
 }
 
 // growDetachedSeed serializes detached opens in this Service and checks the
 // durable identity before it creates a Phytomer. HistoryDB's unique index is
 // still the cross-process backstop; an insert loser resolves the winning row
 // and never starts its own execution.
-func (s *Service) growDetachedSeed(ctx context.Context, in SeedGrowInput) (SeedGrowResult, error) {
+func (s *Service) growDetachedSeed(ctx context.Context, in SeedGrowInput, lease *workLease) (SeedGrowResult, error) {
 	s.seedOpenMu.Lock()
 	defer s.seedOpenMu.Unlock()
 
@@ -728,7 +742,7 @@ func (s *Service) growDetachedSeed(ctx context.Context, in SeedGrowInput) (SeedG
 	if err != nil {
 		return SeedGrowResult{}, err
 	}
-	result, err := s.startDetachedSeed(ctx, growth)
+	result, err := s.startDetachedSeed(ctx, growth, lease)
 	if err == nil {
 		return result, nil
 	}
@@ -759,7 +773,7 @@ func (s *Service) growDetachedSeed(ctx context.Context, in SeedGrowInput) (SeedG
 			if err := s.adoptDurableSeedOpening(growth, winner); err != nil {
 				return SeedGrowResult{}, fmt.Errorf("adopt durably accepted detached Seed opening: %w", err)
 			}
-			return s.launchDetachedSeed(ctx, growth, winner), nil
+			return s.launchDetachedSeed(ctx, growth, winner, lease), nil
 		}
 		if winner.PhytomerID != growth.phytomerID {
 			if cleanupErr := s.discardPreparedSeed(growth); cleanupErr != nil {
@@ -857,23 +871,25 @@ func replaySeedOpening(opening SeedOpening, requestDigest string) (SeedGrowResul
 // background GrowPreparedSeed, and returns the active handle only after
 // opening has been recorded. Request cancellation after that opening must
 // not cancel the accepted growth.
-func (s *Service) startDetachedSeed(ctx context.Context, growth SeedGrowth) (SeedGrowResult, error) {
+func (s *Service) startDetachedSeed(ctx context.Context, growth SeedGrowth, lease *workLease) (SeedGrowResult, error) {
 	dispatch, err := s.OpenPreparedSeed(ctx, growth)
 	if err != nil {
 		return SeedGrowResult{}, err
 	}
 	return s.launchDetachedSeed(ctx, growth, SeedOpening{
 		Handle: dispatch.Handle, PhytomerID: dispatch.PhytomerID, Status: dispatch.Status,
-	}), nil
+	}, lease), nil
 }
 
-func (s *Service) launchDetachedSeed(ctx context.Context, growth SeedGrowth, opening SeedOpening) SeedGrowResult {
+func (s *Service) launchDetachedSeed(ctx context.Context, growth SeedGrowth, opening SeedOpening, lease *workLease) SeedGrowResult {
 	bgCtx := context.Background()
 	if ctx != nil {
 		bgCtx = context.WithoutCancel(ctx)
 	}
+	lease.retain()
 	go func() {
-		if _, growErr := s.GrowPreparedSeed(bgCtx, growth); errors.Is(growErr, ErrSeedAccountingIncomplete) {
+		defer lease.release()
+		if _, growErr := s.growPreparedSeed(bgCtx, growth); errors.Is(growErr, ErrSeedAccountingIncomplete) {
 			// finalizeOpenedSeed already quarantined and reported.
 			return
 		}

@@ -114,6 +114,11 @@ func (s *Service) WithStoma(operations StomaOperations) *Service {
 // StomaPass validates the request and runs the bounded command to
 // completion via the injected execution port.
 func (s *Service) StomaPass(ctx context.Context, in StomaPassInput) (StomaPassResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return StomaPassResult{}, err
+	}
+	defer lease.release()
 	if err := s.refuseRemoteGitExecution(CapStomaPass); err != nil {
 		return StomaPassResult{}, err
 	}

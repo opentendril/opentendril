@@ -49,18 +49,20 @@ func newLocalSocketMux(t *testing.T) http.Handler {
 		Authorizer: core.NewDelegationAuthorizer(nil).WithPendingStore(pending, time.Hour),
 		Bus:        bus,
 	}
+	workAdmission := core.NewWorkAdmission()
 	return buildServeMux(serveDependencies{
 		APIKey:         localSocketTestBotanistKey,
 		AdminKey:       localSocketTestBotanistKey,
 		DelegationGate: gate,
 		EventBus:       bus,
 		Sessions:       sessions,
-		CoreService:    core.NewService(sessions),
+		CoreService:    core.NewService(sessions).WithWorkAdmission(workAdmission),
 		HealthMonitor:  healthmon.New(bus, time.Hour),
 		TendrilDir:     dir,
 		MeshServer:     mesh.NewServer(dir),
 		PendingStore:   pending,
 		Networked:      false,
+		WorkAdmission:  workAdmission,
 	})
 }
 
@@ -90,6 +92,64 @@ func getUnix(t *testing.T, socketPath, path, bearer string) *http.Response {
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	return resp
+}
+
+func postUnix(t *testing.T, socketPath, path, bearer, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, "http://localhost"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := unixHTTPClient(socketPath).Do(req)
+	if err != nil {
+		t.Fatalf("unix POST %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+func TestWorkAdmissionControlIsBotanistOnlyOnStemSocket(t *testing.T) {
+	path := testUnixSocketPath(t)
+	sock, err := openLocalSocket(path)
+	if err != nil {
+		t.Fatalf("open socket: %v", err)
+	}
+	sock.server = &http.Server{Handler: newLocalSocketMux(t)}
+	go serveLocalSocket(sock)
+	t.Cleanup(func() { _ = sock.Close() })
+
+	denied := postUnix(t, path, "/v1/lifecycle/work-admission", "pollinator-bearer", `{"action":"close"}`)
+	if denied.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("Pollinator work-admission status = %d, want 401", denied.StatusCode)
+	}
+
+	closed := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"close","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	if closed.StatusCode != http.StatusOK {
+		t.Fatalf("Botanist close status = %d, want 200", closed.StatusCode)
+	}
+	var response struct {
+		State      string `json:"state"`
+		ActiveWork int    `json:"activeWork"`
+	}
+	if err := json.NewDecoder(closed.Body).Decode(&response); err != nil {
+		t.Fatalf("decode close response: %v", err)
+	}
+	if response.State != "closed" || response.ActiveWork != 0 {
+		t.Fatalf("Botanist close response = %+v, want closed with no active work", response)
+	}
+
+	wrongOwner := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"open","ownerToken":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
+	if wrongOwner.StatusCode != http.StatusConflict {
+		t.Fatalf("competing Botanist open status = %d, want 409", wrongOwner.StatusCode)
+	}
+	opened := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"open","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	if opened.StatusCode != http.StatusOK {
+		t.Fatalf("Botanist open status = %d, want 200", opened.StatusCode)
+	}
 }
 
 func startTCPHandler(t *testing.T, mux http.Handler) string {

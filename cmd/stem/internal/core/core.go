@@ -229,6 +229,7 @@ type Service struct {
 	// deploymentPosture is set by the composing surface from the Stem control
 	// plane. It is never read from an arbitrary Substrate checkout.
 	deploymentPosture string
+	workAdmission     *WorkAdmission
 
 	seedPersist    SeedPersistence
 	observation    PhytomerObservationSource
