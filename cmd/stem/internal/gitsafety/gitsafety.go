@@ -65,7 +65,7 @@ func Insert(args, safety []string) []string {
 	for index+1 < len(args) && args[index] == "-c" {
 		index += 2
 	}
-	out := make([]string, 0, len(args)+len(safety))
+	var out []string
 	out = append(out, args[:index]...)
 	out = append(out, safety...)
 	out = append(out, args[index:]...)
