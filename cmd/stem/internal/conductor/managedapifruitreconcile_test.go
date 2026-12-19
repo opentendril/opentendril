@@ -148,6 +148,14 @@ func (f *reconcileFruitFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respondJSON(w, map[string]any{
 				"errors": []map[string]any{{"message": "upstream-secret-content"}},
 			})
+		case "http-error":
+			requestID := f.requestID
+			if requestID == "" {
+				requestID = fmt.Sprintf("req-%d", f.graphQLCalls)
+			}
+			w.Header().Set("X-GitHub-Request-Id", requestID)
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "GitHub temporarily unavailable"})
 		case "partial":
 			respondJSON(w, map[string]any{"data": map[string]any{}})
 		default:
@@ -323,6 +331,7 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 		requestID         string
 		wantRequestID     string
 		wantStatusCode    int
+		wantFailureKind   string
 		wantMutations     int
 		wantReads         bool
 		wantRefReads      int
@@ -345,9 +354,21 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 			wantDefaultBranch: reconcileMainOID,
 		},
 		{
+			name:              "GraphQL rejection with base state is classified without retry",
+			mutations:         []reconcileMutation{{response: "error", state: "base"}},
+			wantErr:           apiFruitOutcomeMutationRejected,
+			wantOutcome:       apiFruitOutcomeMutationRejected,
+			wantRequestID:     "req-1",
+			wantStatusCode:    http.StatusOK,
+			wantFailureKind:   githubMutationGraphQLError,
+			wantMutations:     1,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
 			name: "base remains, permit one identical evidence-gated retry",
 			mutations: []reconcileMutation{
-				{response: "error", state: "base"},
+				{response: "http-error", state: "base"},
 				{response: "success", state: "exact"},
 			},
 			wantOID:           reconcileFruitOID,
@@ -412,7 +433,7 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 		{
 			name: "second ambiguous mutation is reconciled without a third mutation",
 			mutations: []reconcileMutation{
-				{response: "error", state: "base"},
+				{response: "http-error", state: "base"},
 				{response: "lost", state: "exact"},
 			},
 			wantOID:           reconcileFruitOID,
@@ -423,8 +444,8 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 		{
 			name: "second ambiguous mutation remains unproven and stops",
 			mutations: []reconcileMutation{
-				{response: "error", state: "base"},
-				{response: "error", state: "base"},
+				{response: "http-error", state: "base"},
+				{response: "http-error", state: "base"},
 			},
 			wantErr:           "final mutation",
 			wantOutcome:       apiFruitOutcomeRetryExhausted,
@@ -527,6 +548,9 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 					}
 					if tc.wantStatusCode != 0 && failure.StatusCode != tc.wantStatusCode {
 						t.Fatalf("publication HTTP status = %d, want %d", failure.StatusCode, tc.wantStatusCode)
+					}
+					if tc.wantFailureKind != "" && failure.GitHubFailureKind != tc.wantFailureKind {
+						t.Fatalf("GitHub failure kind = %q, want %q", failure.GitHubFailureKind, tc.wantFailureKind)
 					}
 				}
 			}
@@ -665,5 +689,72 @@ func TestGithubRequestIDIsBoundedAndSafe(t *testing.T) {
 	}
 	if got := safeGitHubRequestID(strings.Repeat("a", 129)); got != "" {
 		t.Fatalf("oversized request ID was retained: %q", got)
+	}
+}
+
+func TestSafeGitHubErrorDetailRetainsActionableTextAndRedactsSecrets(t *testing.T) {
+	const installationToken = "ghs_installation-secret"
+	got := safeGitHubErrorDetail("Resource not accessible by integration; Authorization: Bearer "+installationToken+"; see https://github.com/private/repo", installationToken)
+	if !strings.Contains(got, "Resource not accessible by integration") {
+		t.Fatalf("sanitized detail = %q, want actionable GitHub message", got)
+	}
+	for _, forbidden := range []string{installationToken, "Authorization:", "Bearer", "https://github.com/private/repo"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("sanitized detail leaked %q: %q", forbidden, got)
+		}
+	}
+	if got := safeGitHubErrorDetail("upstream-secret-content", installationToken); got != "" {
+		t.Fatalf("task-like upstream detail = %q, want omitted", got)
+	}
+}
+
+func TestAmbiguousGitHubMutationClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *githubMutationError
+		want bool
+	}{
+		{
+			name: "transport failure after write",
+			err: &githubMutationError{Kind: githubMutationTransport, githubRequestMetadata: githubRequestMetadata{
+				RequestWritten: true,
+			}},
+			want: true,
+		},
+		{
+			name: "response body read failed after success status",
+			err: &githubMutationError{Kind: githubMutationTransport, githubRequestMetadata: githubRequestMetadata{
+				RequestWritten: true, ResponseReceived: true, StatusCode: http.StatusOK,
+			}},
+			want: true,
+		},
+		{
+			name: "GraphQL rejection",
+			err: &githubMutationError{Kind: githubMutationGraphQLError, githubRequestMetadata: githubRequestMetadata{
+				RequestWritten: true, ResponseReceived: true, StatusCode: http.StatusOK,
+			}},
+			want: false,
+		},
+		{
+			name: "explicit forbidden status despite body read failure",
+			err: &githubMutationError{Kind: githubMutationTransport, githubRequestMetadata: githubRequestMetadata{
+				RequestWritten: true, ResponseReceived: true, StatusCode: http.StatusForbidden,
+			}},
+			want: false,
+		},
+		{
+			name: "server error response",
+			err: &githubMutationError{Kind: githubMutationHTTP, githubRequestMetadata: githubRequestMetadata{
+				RequestWritten: true, ResponseReceived: true, StatusCode: http.StatusInternalServerError,
+			}},
+			want: true,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := ambiguousGitHubMutation(testCase.err); got != testCase.want {
+				t.Fatalf("ambiguousGitHubMutation() = %t, want %t", got, testCase.want)
+			}
+		})
 	}
 }

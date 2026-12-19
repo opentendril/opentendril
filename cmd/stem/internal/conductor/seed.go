@@ -503,7 +503,7 @@ func seedPublicationFailure(result SeedRunResult, phase, outcome string, retrySa
 func seedPublicationFailureFromError(result SeedRunResult, err error) (SeedRunResult, error) {
 	var publicationErr *apiFruitPublicationFailure
 	if errors.As(err, &publicationErr) {
-		return seedPublicationFailure(result, publicationErr.Phase, publicationErr.Outcome, publicationErr.RetrySafe, publicationErr.RequestID, publicationErr.Message)
+		return seedPublicationFailure(result, publicationErr.Phase, publicationErr.Outcome, publicationErr.RetrySafe, publicationErr.RequestID, publicationErr.diagnosticMessage())
 	}
 	return seedPublicationFailure(result, "publication", "publication-failed", false, "", "Seed Fruit publication could not be completed")
 }
