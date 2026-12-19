@@ -148,6 +148,9 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	if err := validateBranchName(defaultBranch); err != nil {
 		return core.ReleasePreparationResult{}, fmt.Errorf("the resolved remote default branch is invalid: %w", err)
 	}
+	if defaultBranch != "main" {
+		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires the canonical publication branch main (resolved remote default branch is %q)", defaultBranch)
+	}
 	if spec.Branch != "" && spec.Branch != defaultBranch {
 		return core.ReleasePreparationResult{}, fmt.Errorf("release Substrate branch must match the resolved remote default branch")
 	}

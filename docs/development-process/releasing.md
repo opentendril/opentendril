@@ -79,10 +79,12 @@ instead of relying on an older installed Stem.
 
 The synchronous, Botanist-invoked Sequence uses an isolated RunWorkspace from
 fetched `main`, the canonical release helper and `make check-all`. It creates
-a signed preparation commit, pushes its unique branch, and opens a Draft PR
-only after the checks pass. The result reports the target version, base
-commit, branch, commit, PR URL, checks, elapsed time and zero inference calls.
-It does not modify the source checkout, execute a Sprout, merge, tag or publish.
+a signed preparation commit, pushes its unique branch, and may create a Draft
+PR only after the checks pass. It never merges a pull request or publishes a
+release; publication remains an explicit maintainer action. The result reports
+the target version, base commit, branch, commit, PR URL, checks, elapsed time
+and zero inference calls. It does not modify the source checkout, execute a
+Sprout or tag.
 If a delivery step fails, inspect the reported branch and commit before retrying.
 
 ### Manual preparation fallback
