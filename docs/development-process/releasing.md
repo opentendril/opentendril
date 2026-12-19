@@ -56,6 +56,39 @@ release publication.
 
 ## Preparing a release
 
+The `release-preparation` Sequence is the automated preparation path. From a
+clean OpenTendril checkout with a writable configured Substrate (named `core`
+by default), local signed-commit identity and a GitHub App or PAT for Draft PR
+delivery, run:
+
+```bash
+tendril sequence grow release-preparation
+```
+
+It defaults to the next patch version. To choose a different increment or
+configured Substrate alias, use `--bump minor`, `--bump major`, or
+`--substrate <alias>`. No explicit version number is required. The Substrate
+must resolve to the canonical OpenTendril HTTPS origin and its remote default
+branch must be `main`. Local signature verification, Go, Make and Docker must
+be available for the existing checks.
+
+For the first release using this capability, build the Stem from synchronized
+`main` with `make stem`, then run
+`./cmd/stem/tendril sequence grow release-preparation` from the repository root
+instead of relying on an older installed Stem.
+
+The synchronous, Botanist-invoked Sequence uses an isolated RunWorkspace from
+fetched `main`, the canonical release helper and `make check-all`. It creates
+a signed preparation commit, pushes its unique branch, and opens a Draft PR
+only after the checks pass. The result reports the target version, base
+commit, branch, commit, PR URL, checks, elapsed time and zero inference calls.
+It does not modify the source checkout, execute a Sprout, merge, tag or publish.
+If a delivery step fails, inspect the reported branch and commit before retrying.
+
+### Manual preparation fallback
+
+The existing manual path remains available:
+
 1. Start from synchronized `main`:
 
    ```bash
@@ -113,8 +146,7 @@ release publication.
    git push -u origin HEAD
    ```
 
-   Do not push directly to `main`. Do not automate pull request creation or
-   merge.
+   Do not push directly to `main` or automate merge.
 
 9. Wait for the normal required checks and maintainer review.
 

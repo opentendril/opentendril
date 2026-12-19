@@ -33,6 +33,12 @@ type SequenceRunInput struct {
 	Model string `json:"model,omitempty"`
 	// BaseURL optionally overrides the LLM base URL for the run.
 	BaseURL string `json:"baseURL,omitempty"`
+	// Bump optionally selects patch, minor or major for release preparation.
+	Bump string `json:"bump,omitempty"`
+	// Substrate optionally selects a configured alias for release preparation.
+	Substrate string `json:"substrate,omitempty"`
+	// Manual is set by synchronous operator adapters, never decoded from JSON.
+	Manual bool `json:"-"`
 }
 
 // SequenceStepOutcome is the final state of one step after a run.
@@ -44,10 +50,25 @@ type SequenceStepOutcome struct {
 
 // SequenceRunResult summarizes a finished (or halted) sequence run.
 type SequenceRunResult struct {
-	Name      string                `json:"name"`
-	Substrate string                `json:"substrate,omitempty"`
-	Branch    string                `json:"branch,omitempty"`
-	Steps     []SequenceStepOutcome `json:"steps"`
+	Name      string                    `json:"name"`
+	Substrate string                    `json:"substrate,omitempty"`
+	Branch    string                    `json:"branch,omitempty"`
+	Steps     []SequenceStepOutcome     `json:"steps"`
+	Release   *ReleasePreparationResult `json:"release,omitempty"`
+}
+
+// ReleasePreparationResult is evidence from a single deterministic release run.
+// It reports only completed checks and observed Git identities.
+type ReleasePreparationResult struct {
+	Version        string   `json:"version,omitempty"`
+	BaseCommit     string   `json:"baseCommit,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	Commit         string   `json:"commit,omitempty"`
+	PRURL          string   `json:"prUrl,omitempty"`
+	ChangedPaths   []string `json:"changedPaths,omitempty"`
+	Checks         []string `json:"checks,omitempty"`
+	ElapsedMS      int64    `json:"elapsedMs"`
+	InferenceCalls int      `json:"inferenceCalls"`
 }
 
 // SequenceOperations is the injection port for sequence operations whose
@@ -95,6 +116,9 @@ func (s *Service) SequenceList(ctx context.Context) ([]string, error) {
 // states, so adapters can render a summary alongside the error exactly as the
 // legacy surfaces did.
 func (s *Service) SequenceRun(ctx context.Context, in SequenceRunInput) (SequenceRunResult, error) {
+	if PollenFromContext(ctx) != "" {
+		return SequenceRunResult{}, fmt.Errorf("sequence.grow is an operator-only capability")
+	}
 	lease, err := s.admitWork()
 	if err != nil {
 		return SequenceRunResult{}, err
@@ -133,12 +157,15 @@ func (s *Service) sequenceCapabilities() []Capability {
 				"provider":   stringProp("Optional LLM provider override for this run."),
 				"model":      stringProp("Optional LLM model override for this run."),
 				"baseURL":    stringProp("Optional LLM base URL override for this run."),
+				"bump":       stringProp("Release-preparation bump: patch (default), minor, or major."),
+				"substrate":  stringProp("Optional configured OpenTendril Substrate alias for release preparation."),
 			}, []string{"pathOrName"}),
 			Invoke: func(ctx context.Context, input map[string]any) (any, error) {
 				var in SequenceRunInput
 				if err := decodeInput(input, &in); err != nil {
 					return nil, err
 				}
+				in.Manual = true
 				result, err := s.SequenceRun(ctx, in)
 				if err != nil {
 					return nil, err

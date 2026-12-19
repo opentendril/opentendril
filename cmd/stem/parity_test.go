@@ -975,6 +975,7 @@ func (m *mockCore) Capabilities() []core.Capability {
 				if err := decodeMockInput(input, &in); err != nil {
 					return nil, err
 				}
+				in.Manual = true
 				return m.SequenceRun(ctx, in)
 			},
 		},
@@ -2263,7 +2264,7 @@ func TestBehavioralParity_MeshTraits(t *testing.T) {
 // fallback), and the CLI dispatch path must each decode an equivalent request
 // into the identical typed input and invoke Core.SequenceRun exactly once.
 func TestBehavioralParity_SequenceRun(t *testing.T) {
-	want := core.SequenceRunInput{PathOrName: "deploy", Provider: "local"}
+	want := core.SequenceRunInput{PathOrName: "deploy", Provider: "local", Manual: true}
 
 	mock, mux, mcp := newMockParityFixture(t)
 	server := httptest.NewServer(mux)
@@ -2324,7 +2325,7 @@ func TestBehavioralParity_SequenceRun(t *testing.T) {
 		t.Fatalf("MCP runSequence alias failed: %s", aliasResp)
 	}
 	// The alias never carried provider overrides; it maps to a bare run.
-	assertOneRunCall(t, "MCP alias", core.SequenceRunInput{PathOrName: "deploy"})
+	assertOneRunCall(t, "MCP alias", core.SequenceRunInput{PathOrName: "deploy", Manual: true})
 
 	// --- CLI --------------------------------------------------------------------
 	mock.reset()
@@ -2346,6 +2347,37 @@ func TestBehavioralParity_SequenceRun(t *testing.T) {
 		t.Fatalf("CLI sequence.grow: Core.Invoke: %v", err)
 	}
 	assertOneRunCall(t, "CLI", want)
+
+	// Release options must also make it through every synchronous adapter.
+	releaseWant := core.SequenceRunInput{PathOrName: "release-preparation", Bump: "minor", Substrate: "self", Manual: true}
+	mock.reset()
+	releaseResp, err := http.Post(server.URL+"/v1/sequences/grow", "application/json",
+		bytes.NewBufferString(`{"pathOrName":"release-preparation","bump":"minor","substrate":"self"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseResp.Body.Close()
+	if releaseResp.StatusCode >= 300 {
+		t.Fatalf("release REST status = %d", releaseResp.StatusCode)
+	}
+	assertOneRunCall(t, "release REST", releaseWant)
+	for _, name := range []string{"sequenceGrow", "runSequence"} {
+		mock.reset()
+		response := mcp.ProcessMCPMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":{"pathOrName":"release-preparation","bump":"minor","substrate":"self"}}}`, name)))
+		if err := json.Unmarshal(response, &parsed); err != nil || parsed.Error != nil || parsed.Result.IsError {
+			t.Fatalf("release MCP %s failed: %s", name, response)
+		}
+		assertOneRunCall(t, "release MCP "+name, releaseWant)
+	}
+	mock.reset()
+	releaseInput, detach, err := parseSequenceArgs(command.capability, []string{"release-preparation", "--bump", "minor", "--substrate", "self"})
+	if err != nil || detach {
+		t.Fatalf("release CLI parsing: %v, detach=%v", err, detach)
+	}
+	if _, err := mock.Invoke(ctx, command.capability, releaseInput); err != nil {
+		t.Fatal(err)
+	}
+	assertOneRunCall(t, "release CLI", releaseWant)
 
 	// --- List, quickly: REST and CLI dispatch reach SequenceList ---------------
 	mock.reset()

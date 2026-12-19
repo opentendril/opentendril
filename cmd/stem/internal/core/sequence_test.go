@@ -158,3 +158,26 @@ func TestSequenceCapabilitiesInRegistry(t *testing.T) {
 		t.Fatalf("Invoke(sequence.grow) = %T, want core.SequenceRunResult", result)
 	}
 }
+
+func TestReleaseSequenceCoreOperatorBoundary(t *testing.T) {
+	calls := 0
+	svc := newSequenceService(t, core.SequenceOperations{
+		Run: func(_ context.Context, in core.SequenceRunInput) (core.SequenceRunResult, error) {
+			calls++
+			if !in.Manual || in.Bump != "minor" || in.Substrate != "self" {
+				t.Errorf("unexpected manual release input: %+v", in)
+			}
+			return core.SequenceRunResult{}, nil
+		},
+	})
+	input := map[string]any{"pathOrName": "release-preparation", "bump": "minor", "substrate": "self"}
+	if _, err := svc.Invoke(core.WithPollen(context.Background(), "pollinator"), core.CapSequenceGrow, input); err == nil {
+		t.Fatal("Pollinator was not refused")
+	}
+	if _, err := svc.Invoke(context.Background(), core.CapSequenceGrow, input); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("port calls = %d", calls)
+	}
+}

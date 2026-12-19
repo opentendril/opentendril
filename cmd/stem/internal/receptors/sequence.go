@@ -86,6 +86,7 @@ func (h *SequenceHandler) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Manual = true
 	result, err := h.core.SequenceRun(r.Context(), req)
 	if err != nil {
 		writeCoreErr(w, err)
