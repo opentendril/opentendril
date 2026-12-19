@@ -42,9 +42,11 @@ The commands have these meanings:
 - `check` validates `VERSION` against authoritative remote release history and
   validates all governed documentation pins.
 - `intended-tag` prints `v` plus the current `VERSION`.
-- `publication-state <source-sha>` verifies that the source is current remote
-  `main` and reports whether publication is `first-publication` or the exact
-  source-match `safe-retry` state.
+- `publication-state <source-sha> [resolved-branch]` verifies that the source
+  is current on the canonical publication branch and reports whether
+  publication is `first-publication` or the exact source-match `safe-retry`
+  state. The optional resolved branch must match that canonical branch; existing
+  workflow calls may omit it.
 
 The helper also supports `intended-tag` and `publication-state` for the
 publication workflow. Authoritative published-history checks use the remote
@@ -148,8 +150,8 @@ The existing manual path remains available:
    git push -u origin HEAD
    ```
 
-   Do not push directly to the repository's resolved default branch. Do not automate pull request creation or
-   merge except through the fixed, Botanist-invoked `release-preparation` Sequence.
+   Do not push directly to the repository's resolved default branch. Do not
+   automate pull request creation or merge. All merges remain Botanist-controlled.
 
 9. Wait for the normal required checks and maintainer review.
 

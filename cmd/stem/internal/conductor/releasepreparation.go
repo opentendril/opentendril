@@ -148,9 +148,6 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	if err := validateBranchName(defaultBranch); err != nil {
 		return core.ReleasePreparationResult{}, fmt.Errorf("the resolved remote default branch is invalid: %w", err)
 	}
-	if defaultBranch != "main" {
-		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires the canonical publication branch main (resolved remote default branch is %q)", defaultBranch)
-	}
 	if spec.Branch != "" && spec.Branch != defaultBranch {
 		return core.ReleasePreparationResult{}, fmt.Errorf("release Substrate branch must match the resolved remote default branch")
 	}
@@ -304,7 +301,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 		if err != nil || value != target {
 			return fmt.Errorf("canonical release-version check failed: %v", err)
 		}
-		state, err := helper("publication-state", base)
+		state, err := helper("publication-state", base, defaultBranch)
 		if err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
 			return fmt.Errorf("release baseline or remote default branch no longer authorizes first publication: %v", err)
 		}
@@ -355,7 +352,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 	}
 	result.Checks = append(result.Checks, "signed commit and exact committed release diff")
 	// Recheck remote evidence immediately before remote mutation.
-	if state, err := helper("publication-state", base); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
+	if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
 		return result, fmt.Errorf("release baseline changed before push: %v", err)
 	}
 	if operations.defaultBranch(ctx, credential, url) != defaultBranch {
@@ -376,7 +373,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 		return result, fmt.Errorf("exact pushed release commit was not confirmed: %v", err)
 	}
 	next("draft-pr")
-	if state, err := helper("publication-state", base); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
+	if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
 		return result, fmt.Errorf("release baseline changed before Draft PR: %v", err)
 	}
 	if ctx.Err() != nil {

@@ -28,7 +28,7 @@
 #   scripts/release-version.sh bump <patch|minor|major>
 #   scripts/release-version.sh check
 #   scripts/release-version.sh intended-tag
-#   scripts/release-version.sh publication-state <source-sha>
+#   scripts/release-version.sh publication-state <source-sha> [resolved-branch]
 #
 # publication-state classifies first-publication vs safe-retry against
 # authoritative remote main and remote tags. It does not create, move,
@@ -43,7 +43,7 @@ Usage:
   scripts/release-version.sh bump <patch|minor|major>
   scripts/release-version.sh check
   scripts/release-version.sh intended-tag
-  scripts/release-version.sh publication-state <source-sha>
+  scripts/release-version.sh publication-state <source-sha> [resolved-branch]
 EOF
 }
 
@@ -190,27 +190,34 @@ published_baseline() {
   printf '%s\n' "${latest}"
 }
 
-# Commit currently named by remote refs/heads/main. Fail closed if the query
-# fails, the ref is missing, or more than one SHA is reported.
+# Canonical publication branch for OpenTendril releases.
+canonical_publication_branch() {
+  printf '%s\n' main
+}
+
+# Commit currently named by the canonical publication branch. Fail closed if
+# the query fails, the ref is missing, or more than one SHA is reported.
 remote_main_sha() {
-  local remote="$1"
+  local remote="$1" branch
   local listing sha="" ref_col sha_col
 
+  branch="$(canonical_publication_branch)"
+
   listing="$(mktemp)"
-  run_git_ls_remote "${listing}" "${remote}" "current main" "${remote}" "refs/heads/main"
+  run_git_ls_remote "${listing}" "${remote}" "current ${branch}" "${remote}" "refs/heads/${branch}"
 
   while IFS=$'\t' read -r sha_col ref_col; do
-    [ "${ref_col}" = "refs/heads/main" ] || continue
+    [ "${ref_col}" = "refs/heads/${branch}" ] || continue
     if [ -n "${sha}" ]; then
       rm -f "${listing}"
-      die "remote ${remote} reported multiple SHAs for refs/heads/main"
+      die "remote ${remote} reported multiple SHAs for refs/heads/${branch}"
     fi
     sha="${sha_col}"
   done <"${listing}"
   rm -f "${listing}"
 
-  [ -n "${sha}" ] || die "failed to resolve current main on ${remote}"
-  is_full_sha "${sha}" || die "remote main SHA is not a full commit: ${sha}"
+  [ -n "${sha}" ] || die "failed to resolve current ${branch} on ${remote}"
+  is_full_sha "${sha}" || die "remote ${branch} SHA is not a full commit: ${sha}"
   printf '%s\n' "$(normalize_sha "${sha}")"
 }
 
@@ -425,9 +432,13 @@ cmd_intended_tag() {
 # Classify publication against remote main and the intended remote tag.
 # stdout is GitHub Actions output lines. Local tags are not authority.
 cmd_publication_state() {
-  local source current remote main_sha tag tag_commit published state
+  local source current remote main_sha tag tag_commit published state canonical_branch
 
-  [ "$#" -eq 1 ] || die "publication-state requires exactly one source commit SHA"
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || die "publication-state requires a source commit SHA and an optional resolved branch"
+  canonical_branch="$(canonical_publication_branch)"
+  if [ "$#" -eq 2 ] && [ "${2}" != "${canonical_branch}" ]; then
+    die "resolved branch ${2} is not the canonical publication branch ${canonical_branch}"
+  fi
   is_full_sha "${1}" || die "source commit must be a full 40-character SHA-1 (got: ${1:-<missing>})"
   source="$(normalize_sha "${1}")"
 
@@ -437,7 +448,7 @@ cmd_publication_state() {
   main_sha="$(remote_main_sha "${remote}")"
 
   if [ "${main_sha}" != "${source}" ]; then
-    die "publication source ${source} is not current remote main ${main_sha}; refusing to publish a stale commit"
+    die "publication source ${source} is not current remote ${canonical_branch} ${main_sha}; refusing to publish a stale commit"
   fi
 
   tag_commit="$(remote_tag_commit "${remote}" "${tag}")"
@@ -487,7 +498,7 @@ main() {
       ;;
     publication-state)
       [ "$#" -eq 1 ] || die "publication-state requires exactly one source commit SHA"
-      cmd_publication_state "$1"
+      cmd_publication_state "$@"
       ;;
     -h | --help | help | "")
       usage
