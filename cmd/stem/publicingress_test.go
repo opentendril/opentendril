@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +32,9 @@ func TestDefaultPublicIngressLimits(t *testing.T) {
 	if limits.ordinaryBodyBytes != 4<<20 {
 		t.Errorf("ordinaryBodyBytes = %d, want 4 MiB", limits.ordinaryBodyBytes)
 	}
+	if limits.gitApplyMCPBodyBytes != receptors.MaxGitApplyRequestBodyBytes {
+		t.Errorf("gitApplyMCPBodyBytes = %d, want %d", limits.gitApplyMCPBodyBytes, receptors.MaxGitApplyRequestBodyBytes)
+	}
 	if limits.mintBodyBytes != 16<<10 {
 		t.Errorf("mintBodyBytes = %d, want 16 KiB", limits.mintBodyBytes)
 	}
@@ -53,16 +58,16 @@ func TestDefaultPublicIngressLimits(t *testing.T) {
 	}
 }
 
-func TestPublicIngressBodyLimitIsExpandedOnlyForGitApply(t *testing.T) {
+func TestPublicIngressOuterBodyLimitIsExpandedOnlyForMCPPost(t *testing.T) {
 	limits := defaultPublicIngressLimits()
-	if receptors.MaxGitApplyRequestBodyBytes <= limits.ordinaryBodyBytes {
-		t.Fatalf("git.apply body bound = %d, must exceed ordinary 4 MiB bound %d", receptors.MaxGitApplyRequestBodyBytes, limits.ordinaryBodyBytes)
+	if limits.gitApplyMCPBodyBytes <= limits.ordinaryBodyBytes {
+		t.Fatalf("gitApplyMCPBodyBytes = %d, must exceed ordinary 4 MiB bound %d", limits.gitApplyMCPBodyBytes, limits.ordinaryBodyBytes)
 	}
 	ingress := newPublicIngress(limits, nil)
 	var handled atomic.Int32
 	handler := ingress.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			http.Error(w, "bounded body read failed", http.StatusBadRequest)
+			http.Error(w, "bounded body read failed", http.StatusRequestEntityTooLarge)
 			return
 		}
 		handled.Add(1)
@@ -76,9 +81,11 @@ func TestPublicIngressBodyLimitIsExpandedOnlyForGitApply(t *testing.T) {
 		body   string
 		status int
 	}{
-		{name: "ordinary route retains 4 MiB bound", method: http.MethodPost, path: "/v1/git/status", body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
-		{name: "git.apply path with wrong method retains ordinary bound", method: http.MethodPut, path: publicGitApplyPath, body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
-		{name: "git.apply receives larger bounded envelope", method: http.MethodPost, path: publicGitApplyPath, body: largeButAllowed, status: http.StatusNoContent},
+		{name: "ordinary route retains 4 MiB bound", method: http.MethodPost, path: "/v1/seeds/grow", body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
+		{name: "removed git.apply path retains ordinary bound", method: http.MethodPost, path: "/v1/git/apply", body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
+		{name: "ordinary git status route retains 4 MiB bound", method: http.MethodPost, path: "/v1/git/status", body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
+		{name: "MCP path with wrong method retains ordinary bound", method: http.MethodPut, path: publicMCPPath, body: largeButAllowed, status: http.StatusRequestEntityTooLarge},
+		{name: "MCP POST receives larger bounded outer ceiling", method: http.MethodPost, path: publicMCPPath, body: largeButAllowed, status: http.StatusNoContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
@@ -90,26 +97,285 @@ func TestPublicIngressBodyLimitIsExpandedOnlyForGitApply(t *testing.T) {
 		})
 	}
 	if handled.Load() != 1 {
-		t.Fatalf("downstream handler received %d requests, want only the bounded git.apply request", handled.Load())
+		t.Fatalf("downstream handler received %d requests, want only the bounded MCP POST request", handled.Load())
 	}
 }
 
-func TestPublicIngressRejectsOversizedGitApplyTransportBody(t *testing.T) {
+func TestPublicIngressRejectsOversizedMCPOuterTransportBody(t *testing.T) {
 	ingress := newPublicIngress(defaultPublicIngressLimits(), nil)
 	var handled atomic.Int32
-	handler := ingress.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := ingress.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		handled.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	body := strings.Repeat("x", receptors.MaxGitApplyRequestBodyBytes+1)
-	request := httptest.NewRequest(http.MethodPost, publicGitApplyPath, strings.NewReader(body))
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized git.apply transport status = %d, want 413", response.Code)
+	for _, chunked := range []bool{false, true} {
+		name := "known-length"
+		if chunked {
+			name = "chunked"
+		}
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, publicMCPPath, strings.NewReader(body))
+			if chunked {
+				request.ContentLength = -1
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("oversized MCP outer transport status = %d, want 413", response.Code)
+			}
+		})
 	}
 	if handled.Load() != 0 {
-		t.Fatal("oversized git.apply transport body reached the downstream handler")
+		t.Fatal("oversized MCP outer transport body completed downstream")
+	}
+}
+
+func TestIsAllowedExpandedGitApplyMCPEnvelope(t *testing.T) {
+	writeTemp := func(t *testing.T, data []byte) *os.File {
+		t.Helper()
+		file, err := os.CreateTemp(t.TempDir(), "envelope-*")
+		if err != nil {
+			t.Fatalf("create temp file: %v", err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		if _, err := file.Write(data); err != nil {
+			t.Fatalf("write temp file: %v", err)
+		}
+		return file
+	}
+
+	splitPadding := func(prefixLen int, runeBytes string) []byte {
+		padLen := (32 << 10) - prefixLen
+		if padLen < 0 {
+			t.Fatalf("prefix too long: %d", prefixLen)
+		}
+		return []byte(`{"method":"tools/call","params":{"name":"gitApply","arguments":{"substrate":"demo","patch":"` + strings.Repeat("a", padLen) + runeBytes + `"}}}`)
+	}
+
+	deepObject := strings.Repeat(`{"a":`, maxExpandedMCPJSONDepth) + `1` + strings.Repeat(`}`, maxExpandedMCPJSONDepth)
+	var keyFlood strings.Builder
+	keyFlood.WriteString(`{"method":"tools/call","params":{"name":"gitApply","arguments":{`)
+	for i := 0; i <= maxExpandedMCPJSONKeys; i++ {
+		if i > 0 {
+			keyFlood.WriteByte(',')
+		}
+		keyFlood.WriteString(`"k`)
+		keyFlood.WriteString(strings.Repeat("x", i/100))
+		keyFlood.WriteString(string(rune('0' + (i % 10))))
+		keyFlood.WriteString(string(rune('a' + ((i / 10) % 26))))
+		keyFlood.WriteString(`":1`)
+	}
+	keyFlood.WriteString(`}}}`)
+
+	prefixLen := len(`{"method":"tools/call","params":{"name":"gitApply","arguments":{"substrate":"demo","patch":"`)
+	cases := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{name: "exact gitApply", data: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gitApply","arguments":{"substrate":"demo","expectedHead":"0123","patch":"diff"}}}`), want: true},
+		{name: "exact git.apply", data: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"git.apply","arguments":{"substrate":"demo","expectedHead":"0123","patch":"diff"}}}`), want: true},
+		{name: "trailing whitespace allowed", data: []byte(`{"method":"tools/call","params":{"name":"gitApply","arguments":{}}}   ` + "\n\t"), want: true},
+		{name: "split 2-byte UTF-8 rune across 32 KiB boundary", data: splitPadding(prefixLen+1, "\u00e9"), want: true},
+		{name: "split 3-byte UTF-8 rune across 32 KiB boundary", data: splitPadding(prefixLen+1, "\u20ac"), want: true},
+		{name: "split 4-byte UTF-8 rune across 32 KiB boundary", data: splitPadding(prefixLen+2, "\U0001f331"), want: true},
+		{name: "literal valid U+FFFD allowed", data: []byte("{\"method\":\"tools/call\",\"params\":{\"name\":\"gitApply\",\"arguments\":{\"patch\":\"\xef\xbf\xbd\"}}}"), want: true},
+		{name: "invalid UTF-8 byte rejected", data: []byte("{\"method\":\"tools/call\",\"params\":{\"name\":\"gitApply\",\"arguments\":{\"patch\":\"\xff\"}}}"), want: false},
+		{name: "truncated UTF-8 at EOF rejected", data: []byte{0x7b, 0xe2, 0x82}, want: false},
+		{name: "duplicate root method key", data: []byte(`{"method":"tools/call","method":"tools/call","params":{"name":"gitApply"}}`), want: false},
+		{name: "duplicate root method different value", data: []byte(`{"method":"tools/call","method":"tools/list","params":{"name":"gitApply"}}`), want: false},
+		{name: "duplicate params name key", data: []byte(`{"method":"tools/call","params":{"name":"gitApply","name":"sproutGrow"}}`), want: false},
+		{name: "duplicate nested arguments key", data: []byte(`{"method":"tools/call","params":{"name":"gitApply","arguments":{"substrate":"demo","substrate":"other"}}}`), want: false},
+		{name: "case-folded method key", data: []byte(`{"Method":"tools/call","params":{"name":"gitApply"}}`), want: false},
+		{name: "case-folded params key", data: []byte(`{"method":"tools/call","Params":{"name":"gitApply"}}`), want: false},
+		{name: "case-folded name key", data: []byte(`{"method":"tools/call","params":{"Name":"gitApply"}}`), want: false},
+		{name: "case-folded tool gitapply", data: []byte(`{"method":"tools/call","params":{"name":"gitapply"}}`), want: false},
+		{name: "case-folded tool GitApply", data: []byte(`{"method":"tools/call","params":{"name":"GitApply"}}`), want: false},
+		{name: "case-folded tool GIT.APPLY", data: []byte(`{"method":"tools/call","params":{"name":"GIT.APPLY"}}`), want: false},
+		{name: "other tool name", data: []byte(`{"method":"tools/call","params":{"name":"sproutGrow"}}`), want: false},
+		{name: "missing method", data: []byte(`{"params":{"name":"gitApply"}}`), want: false},
+		{name: "non-string method", data: []byte(`{"method":["tools/call"],"params":{"name":"gitApply"}}`), want: false},
+		{name: "non-object params", data: []byte(`{"method":"tools/call","params":"gitApply"}`), want: false},
+		{name: "missing name", data: []byte(`{"method":"tools/call","params":{"arguments":{}}}`), want: false},
+		{name: "non-string name", data: []byte(`{"method":"tools/call","params":{"name":{"gitApply":true}}}`), want: false},
+		{name: "trailing JSON object", data: []byte(`{"method":"tools/call","params":{"name":"gitApply"}}{}`), want: false},
+		{name: "deep nesting beyond limit", data: []byte(`{"method":"tools/call","params":{"name":"gitApply","arguments":` + deepObject + `}}`), want: false},
+		{name: "key flood beyond limit", data: []byte(keyFlood.String()), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := writeTemp(t, tc.data)
+			if got := isAllowedExpandedGitApplyMCPEnvelope(file); got != tc.want {
+				t.Fatalf("isAllowedExpandedGitApplyMCPEnvelope = %v, want %v", got, tc.want)
+			}
+			if tc.want {
+				offset, err := file.Seek(0, io.SeekCurrent)
+				if err != nil || offset != 0 {
+					t.Fatalf("file offset after allowed check = %d, err=%v; want 0", offset, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPublicIngressExpandedMCPAuthCapacityAndTempCleanup(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	fixture := newRemoteMuxTestFixture(t, "", nil)
+	signer := fixture.signer
+	token, err := signer.MintAccessToken("claude", time.Minute, core.AccessTokenScope{})
+	if err != nil {
+		t.Fatalf("mint access token: %v", err)
+	}
+	limits := defaultPublicIngressLimits()
+	limits.maxRequests = 4
+	limits.maxAuthenticatedAdmissions = 1
+	ingress := newPublicIngress(limits, nil)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1", ingress.authenticate(signer, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Hold") == "1" {
+			entered <- struct{}{}
+			<-release
+		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	handler := ingress.wrap(mux)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	assertNoTempFiles := func(t *testing.T) {
+		t.Helper()
+		entries, readErr := os.ReadDir(tempDir)
+		if readErr != nil {
+			t.Fatalf("read TMPDIR: %v", readErr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("leaked %d temporary file(s) in TMPDIR", len(entries))
+		}
+	}
+
+	smallBody := `{"method":"tools/call","params":{"name":"sproutGrow","arguments":{}}}`
+	expandedValid := `{"method":"tools/call","params":{"name":"gitApply","arguments":{"pad":"` + strings.Repeat("a", int(limits.ordinaryBodyBytes)) + `"}}}`
+	expandedDenied := `{"method":"tools/call","params":{"name":"sproutGrow","arguments":{"pad":"` + strings.Repeat("a", int(limits.ordinaryBodyBytes)) + `"}}}`
+
+	// Unauthenticated requests at < 4 MiB and in (4 MiB, MaxGitApplyRequestBodyBytes] must read 0 bytes and create 0 temp files.
+	for _, tc := range []struct {
+		name   string
+		bearer string
+		body   string
+	}{
+		{name: "missing bearer small", bearer: "", body: smallBody},
+		{name: "forged token expanded", bearer: "Bearer forged-access-token", body: expandedValid},
+		{name: "durable root expanded", bearer: "Bearer " + fixture.root, body: expandedValid},
+		{name: "botanist key expanded", bearer: "Bearer botanist-key", body: expandedValid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := newPublicIngressTestBody(tc.body)
+			req := httptest.NewRequest(http.MethodPost, publicMCPPath, body)
+			req.ContentLength = int64(len(tc.body))
+			if tc.bearer != "" {
+				req.Header.Set("Authorization", tc.bearer)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", rec.Code)
+			}
+			if body.reads.Load() != 0 {
+				t.Fatalf("unauthenticated request read body %d time(s)", body.reads.Load())
+			}
+			assertNoTempFiles(t)
+		})
+	}
+
+	// Unauthenticated known-length > MaxGitApplyRequestBodyBytes returns 413 with 0 body reads.
+	overBody := newPublicIngressTestBody(strings.Repeat("x", receptors.MaxGitApplyRequestBodyBytes+1))
+	overReq := httptest.NewRequest(http.MethodPost, publicMCPPath, overBody)
+	overReq.ContentLength = int64(receptors.MaxGitApplyRequestBodyBytes + 1)
+	overRec := httptest.NewRecorder()
+	handler.ServeHTTP(overRec, overReq)
+	if overRec.Code != http.StatusRequestEntityTooLarge || overBody.reads.Load() != 0 {
+		t.Fatalf("unauthenticated > max known-length status/reads = %d/%d, want 413/0", overRec.Code, overBody.reads.Load())
+	}
+	assertNoTempFiles(t)
+
+	// Hold the single authenticated admission slot and assert 503 with 0 body reads and 0 temp files.
+	holdReq := httptest.NewRequest(http.MethodPost, publicMCPPath, strings.NewReader(smallBody))
+	holdReq.Header.Set("Authorization", "Bearer "+token)
+	holdReq.Header.Set("X-Hold", "1")
+	holdDone := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(httptest.NewRecorder(), holdReq)
+		close(holdDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("hold request did not acquire admission")
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "full admission small", body: smallBody},
+		{name: "full admission expanded", body: expandedValid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := newPublicIngressTestBody(tc.body)
+			req := httptest.NewRequest(http.MethodPost, publicMCPPath, body)
+			req.ContentLength = int64(len(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+			if body.reads.Load() != 0 {
+				t.Fatalf("capacity rejection read body %d time(s)", body.reads.Load())
+			}
+			assertNoTempFiles(t)
+		})
+	}
+	close(release)
+	<-holdDone
+
+	// Chunked accepted and rejected requests in (4 MiB, MaxGitApplyRequestBodyBytes] must clean up temp files.
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{name: "chunked accepted expanded gitApply", body: expandedValid, status: http.StatusNoContent},
+		{name: "chunked rejected expanded sproutGrow", body: expandedDenied, status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, publicMCPPath, bytes.NewReader([]byte(tc.body)))
+			req.ContentLength = -1
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			assertNoTempFiles(t)
+		})
 	}
 }
 
@@ -489,6 +755,7 @@ func TestPublicMintRateBurstAndRefillAreDeterministic(t *testing.T) {
 func TestPublicBodyLimitsRejectOversizeAndAllowConfiguredBoundary(t *testing.T) {
 	limits := defaultPublicIngressLimits()
 	limits.ordinaryBodyBytes = 4
+	limits.gitApplyMCPBodyBytes = limits.ordinaryBodyBytes
 	limits.mintBodyBytes = 3
 	ingress := newPublicIngress(limits, nil)
 	var ordinaryCalls, mintCalls atomic.Int32
@@ -540,6 +807,7 @@ func TestPublicBodyLimitsRejectOversizeAndAllowConfiguredBoundary(t *testing.T) 
 func TestPublicChunkedBodyLimitUsesBoundedReader(t *testing.T) {
 	limits := defaultPublicIngressLimits()
 	limits.ordinaryBodyBytes = 4
+	limits.gitApplyMCPBodyBytes = limits.ordinaryBodyBytes
 	ingress := newPublicIngress(limits, nil)
 	var coreCalls atomic.Int32
 	mux := http.NewServeMux()
