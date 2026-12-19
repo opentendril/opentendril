@@ -42,9 +42,11 @@ The commands have these meanings:
 - `check` validates `VERSION` against authoritative remote release history and
   validates all governed documentation pins.
 - `intended-tag` prints `v` plus the current `VERSION`.
-- `publication-state <source-sha>` verifies that the source is current remote
-  `main` and reports whether publication is `first-publication` or the exact
-  source-match `safe-retry` state.
+- `publication-state <source-sha> [resolved-branch]` verifies that the source
+  is current on the canonical publication branch and reports whether
+  publication is `first-publication` or the exact source-match `safe-retry`
+  state. The optional resolved branch must match that canonical branch; existing
+  workflow calls may omit it.
 
 The helper also supports `intended-tag` and `publication-state` for the
 publication workflow. Authoritative published-history checks use the remote
@@ -55,6 +57,41 @@ Pushing a preparation branch for its normal pull request is separate from
 release publication.
 
 ## Preparing a release
+
+The `release-preparation` Sequence is the automated preparation path. From a
+clean OpenTendril checkout with a writable configured Substrate (named `core`
+by default), local signed-commit identity and a GitHub App or PAT for Draft PR
+delivery, run:
+
+```bash
+tendril sequence grow release-preparation
+```
+
+It defaults to the next patch version. To choose a different increment or
+configured Substrate alias, use `--bump minor`, `--bump major`, or
+`--substrate <alias>`. No explicit version number is required. The Substrate
+must resolve to the canonical OpenTendril HTTPS origin and its remote default
+branch must be `main`. Local signature verification, Go, Make and Docker must
+be available for the existing checks.
+
+For the first release using this capability, build the Stem from synchronized
+`main` with `make stem`, then run
+`./cmd/stem/tendril sequence grow release-preparation` from the repository root
+instead of relying on an older installed Stem.
+
+The synchronous, Botanist-invoked Sequence uses an isolated RunWorkspace from
+fetched `main`, the canonical release helper and `make check-all`. It creates
+a signed preparation commit, pushes its unique branch, and may create a Draft
+PR only after the checks pass. It never merges a pull request or publishes a
+release; publication remains an explicit maintainer action. The result reports
+the target version, base commit, branch, commit, PR URL, checks, elapsed time
+and zero inference calls. It does not modify the source checkout, execute a
+Sprout or tag.
+If a delivery step fails, inspect the reported branch and commit before retrying.
+
+### Manual preparation fallback
+
+The existing manual path remains available:
 
 1. Start from synchronized `main`:
 
@@ -113,8 +150,8 @@ release publication.
    git push -u origin HEAD
    ```
 
-   Do not push directly to `main`. Do not automate pull request creation or
-   merge.
+   Do not push directly to the repository's resolved default branch. Do not
+   automate pull request creation or merge. All merges remain Botanist-controlled.
 
 9. Wait for the normal required checks and maintainer review.
 

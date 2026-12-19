@@ -420,6 +420,13 @@ manages inbound trait proposals from mesh peers.
 
 List defined Sequences or grow (execute) one.
 
+The fixed `release-preparation` Sequence is synchronous and Botanist-invoked.
+`sequence.grow` accepts optional `bump` (patch by default, minor, major) and
+`substrate` (configured OpenTendril Substrate alias) for this Sequence only.
+It performs deterministic release preparation and produces a signed commit
+and Draft PR, not a release. See the
+[release operator procedure](docs/development-process/releasing.md).
+
 ### Sprout
 
 Grow a Sprout - emerge an ephemeral worker to execute a Transcript.

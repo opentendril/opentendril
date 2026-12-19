@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentendril/opentendril/cmd/stem/internal/core"
 	"gopkg.in/yaml.v3"
 )
 
@@ -26,19 +27,21 @@ const (
 
 // Sequence describes a DAG workflow stored as YAML.
 type Sequence struct {
-	Name             string         `yaml:"name"`
-	System           bool           `yaml:"system,omitempty"`
-	Substrate        string         `yaml:"substrate"`
-	Branch           string         `yaml:"branch"`
-	ConcurrencyLimit int            `yaml:"concurrencyLimit"`
-	OnFailure        string         `yaml:"onFailure"`
-	MaxRetries       int            `yaml:"maxRetries"`
-	Steps            []SequenceStep `yaml:"steps"`
+	Name             string                         `yaml:"name"`
+	System           bool                           `yaml:"system,omitempty"`
+	Substrate        string                         `yaml:"substrate"`
+	Branch           string                         `yaml:"branch"`
+	ConcurrencyLimit int                            `yaml:"concurrencyLimit"`
+	OnFailure        string                         `yaml:"onFailure"`
+	MaxRetries       int                            `yaml:"maxRetries"`
+	Steps            []SequenceStep                 `yaml:"steps"`
+	Release          *core.ReleasePreparationResult `yaml:"-"`
 }
 
 // SequenceStep describes one executable node in a sequence.
 type SequenceStep struct {
 	ID              string   `yaml:"id"`
+	Action          string   `yaml:"action,omitempty"`
 	Status          string   `yaml:"status"`
 	DependsOn       []string `yaml:"dependsOn,omitempty"`
 	DependsOnLegacy []string `yaml:"depends_on,omitempty"`

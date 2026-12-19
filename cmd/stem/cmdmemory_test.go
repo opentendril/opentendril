@@ -389,7 +389,11 @@ func TestCurrentSubstrateRootFromNestedDirectory(t *testing.T) {
 		}
 	}()
 
-	repoRoot := strings.TrimSpace(runGitForTest(t, ".", "rev-parse", "--show-toplevel"))
+	// The Docker test profile may mount a linked RunWorkspace without its
+	// host Git metadata. Exercise root traversal in an independent fixture.
+	fixture := t.TempDir()
+	runGitForTest(t, fixture, "init")
+	repoRoot := strings.TrimSpace(runGitForTest(t, fixture, "rev-parse", "--show-toplevel"))
 
 	if err := os.Chdir(repoRoot); err != nil {
 		t.Fatalf("chdir repoRoot: %v", err)
@@ -398,6 +402,9 @@ func TestCurrentSubstrateRootFromNestedDirectory(t *testing.T) {
 	repoNameFromTopLevel := currentRepositoryName()
 
 	nestedDir := filepath.Join(repoRoot, "cmd", "stem")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chdir(nestedDir); err != nil {
 		t.Fatalf("chdir nestedDir: %v", err)
 	}
