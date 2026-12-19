@@ -2,6 +2,7 @@ package receptors
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -93,15 +94,24 @@ func (h *LifecycleHandler) HandleWorkAdmission(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var request struct {
-		Action string `json:"action"`
+		Action     string `json:"action"`
+		OwnerToken string `json:"ownerToken"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, "invalid work admission request", http.StatusBadRequest)
 		return
 	}
+	if len(request.OwnerToken) != 64 {
+		http.Error(w, "ownerToken must be a 256-bit hexadecimal value", http.StatusBadRequest)
+		return
+	}
+	if _, err := hex.DecodeString(request.OwnerToken); err != nil {
+		http.Error(w, "ownerToken must be a 256-bit hexadecimal value", http.StatusBadRequest)
+		return
+	}
 	switch request.Action {
 	case "close":
-		active, err := h.workAdmission.CloseForUpgrade()
+		active, err := h.workAdmission.CloseForUpgrade(request.OwnerToken)
 		if err != nil {
 			state := h.workAdmission.Snapshot()
 			writeJSON(w, http.StatusConflict, struct {
@@ -112,7 +122,13 @@ func (h *LifecycleHandler) HandleWorkAdmission(w http.ResponseWriter, r *http.Re
 		}
 		writeJSON(w, http.StatusOK, core.WorkAdmissionSnapshot{State: "closed", ActiveWork: active})
 	case "open":
-		h.workAdmission.Resume()
+		if err := h.workAdmission.Resume(request.OwnerToken); err != nil {
+			writeJSON(w, http.StatusConflict, struct {
+				Error string `json:"error"`
+				core.WorkAdmissionSnapshot
+			}{Error: err.Error(), WorkAdmissionSnapshot: h.workAdmission.Snapshot()})
+			return
+		}
 		writeJSON(w, http.StatusOK, h.workAdmission.Snapshot())
 	default:
 		http.Error(w, "action must be close or open", http.StatusBadRequest)

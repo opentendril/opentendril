@@ -1562,19 +1562,36 @@ path.
 
 The first release containing native upgrade support must be installed once
 through the already verified installer; the v0.5.4 installation cannot run the
-new command before that bootstrap. Download `install.sh` and `checksums.txt`
-from the same release, verify the installer, then run the existing governed
-upgrade with the Pollinator account that already owns `tendril-mcp`:
+new command or close Core work admission before that bootstrap. Schedule a
+maintenance window, notify Pollinators, stop new requests, and wait until all
+active Sprouts and other delegated work have settled. Do not rely on stopping
+systemd to drain work: it terminates the v0.5.4 Stem process. Stop the service
+and verify that it is inactive before replacing its executable. The installer
+will preserve that inactive state, so explicitly start and check the service
+after a successful bootstrap.
+
+Download `install.sh` and `checksums.txt` from the same published release,
+verify the installer, then run the existing governed upgrade with the
+Pollinator account that already owns `tendril-mcp`:
 
 ```bash
-RELEASE="vX.Y.Z" # Replace with the published bootstrap release tag.
+set -euo pipefail
+RELEASE="v0.5.5" # Set this to the published release containing native upgrade support.
 POLLINATOR_USER="alice" # Replace with the existing ordinary account.
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL -o install.sh \
   "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/install.sh"
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL -o checksums.txt \
   "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/checksums.txt"
 awk '$2 == "install.sh" { count++; entry=$0 } END { if (count != 1) exit 1; print entry }' checksums.txt | sha256sum -c -
+sudo systemctl stop tendril.service
+if sudo systemctl is-active --quiet tendril.service; then
+  echo 'tendril.service is still active; aborting bootstrap' >&2
+  exit 1
+fi
 sudo sh install.sh --governed-upgrade --pollinator-user "${POLLINATOR_USER}" --version "${RELEASE}"
+sudo systemctl start tendril.service
+sudo systemctl is-active --quiet tendril.service
+curl -fsS http://127.0.0.1:8080/health
 ```
 
 This records the existing full posture and Pollinator identity, installs the
@@ -1583,6 +1600,13 @@ Pollinator-owned MCP executable if present. It does not run `tendril init`,
 reissue credentials, rewrite grants, or reinitialize persistent state. The
 remote-git bootstrap uses the same verified release installer with
 `--governed-remote-git-upgrade` and no Pollinator account.
+
+If the upgrade command fails, keep the service stopped while reviewing its
+rollback diagnostics and protected recovery material. Resolve or recover the
+upgrade before starting the service; do not rerun `tendril init`. When the
+maintenance window ends, confirm the Stem is active and healthy and resume
+Pollinator traffic. Later releases can use `sudo tendril upgrade`, whose
+transaction closes and owns work admission before stopping the service.
 
 An independently managed v0.5.4 MCP client can bootstrap the same release's
 verified platform archive without Stem-host access or elevation. Verify the

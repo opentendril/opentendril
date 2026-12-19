@@ -17,18 +17,6 @@ fail() {
   exit 1
 }
 
-upgrade_lock_helper=
-upgrade_lock_ready=
-release_upgrade_ramet() {
-  if [ -n "$upgrade_lock_helper" ]; then
-    kill "$upgrade_lock_helper" 2>/dev/null || true
-    wait "$upgrade_lock_helper" 2>/dev/null || true
-  fi
-  if [ -n "$upgrade_lock_ready" ]; then
-    rm -f "$upgrade_lock_ready"
-  fi
-}
-
 usage() {
   printf 'Usage: sudo tendril upgrade\n' >&2
   exit 2
@@ -51,64 +39,6 @@ done
 [ "$(stat -c '%U:%G:%a' "$ADMIN_PATH" 2>/dev/null || true)" = root:root:755 ] ||
   fail "${ADMIN_PATH} must be a root-owned regular executable with mode 0755"
 [ -f "$ADMIN_PATH" ] || fail "${ADMIN_PATH} is not a regular file"
-
-command -v python3 >/dev/null 2>&1 || fail 'python3 is required for the upgrade transaction guard'
-upgrade_lock_ready=$(mktemp /run/opentendril-upgrade-ready.XXXXXX) || fail 'cannot create the upgrade transaction readiness record'
-trap 'release_upgrade_ramet' EXIT
-trap 'exit 1' HUP INT TERM
-python3 - "$upgrade_lock_ready" <<'PY' &
-import fcntl
-import os
-import signal
-import stat
-import sys
-
-lock_path = "/run/opentendril-upgrade.lock"
-ready_path = sys.argv[1]
-def report(status):
-    with open(ready_path, "w", encoding="ascii") as ready:
-        ready.write(status)
-        ready.flush()
-        os.fsync(ready.fileno())
-
-try:
-    runtime = os.stat("/run", follow_symlinks=False)
-    if not stat.S_ISDIR(runtime.st_mode) or runtime.st_uid != 0 or runtime.st_mode & 0o022:
-        raise RuntimeError("/run is not a root-controlled directory")
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    lock_info = os.fstat(descriptor)
-    if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != 0 or lock_info.st_mode & 0o077:
-        raise RuntimeError("upgrade transaction record is not a private root-owned file")
-    fcntl.lockf(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    os.ftruncate(descriptor, 0)
-    os.write(descriptor, (str(os.getpid()) + "\n").encode())
-    os.fsync(descriptor)
-    report(str(os.getpid()))
-    while True:
-        signal.pause()
-except BlockingIOError:
-    report("busy")
-    print("tendril upgrade: another upgrade transaction is already active", file=sys.stderr)
-    sys.exit(1)
-except Exception as error:
-    report("error")
-    print("tendril upgrade: cannot establish the private upgrade transaction guard: " + str(error), file=sys.stderr)
-    sys.exit(1)
-PY
-upgrade_lock_helper=$!
-lock_wait=0
-while [ ! -s "$upgrade_lock_ready" ]; do
-  kill -0 "$upgrade_lock_helper" 2>/dev/null || fail 'upgrade transaction guard did not start'
-  [ "$lock_wait" -lt 50 ] || fail 'timed out establishing the upgrade transaction guard'
-  sleep 0.1
-  lock_wait=$((lock_wait + 1))
-done
-lock_state=$(cat "$upgrade_lock_ready") || fail 'cannot read the upgrade transaction guard identity'
-case "$lock_state" in
-  "$upgrade_lock_helper") ;;
-  busy) fail 'another upgrade transaction is already active' ;;
-  *) fail 'upgrade transaction guard identity is invalid' ;;
-esac
 
 if [ -e "$UPGRADE_ACTIVE_MARKER" ] || [ -L "$UPGRADE_ACTIVE_MARKER" ]; then
   [ ! -L "$UPGRADE_ACTIVE_MARKER" ] && [ "$(stat -c '%U:%G:%a' "$UPGRADE_ACTIVE_MARKER")" = root:root:600 ] ||

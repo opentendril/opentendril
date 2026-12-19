@@ -405,8 +405,9 @@ func TestHostExecutionGateStateDistinguishesUnsetFromFalse(t *testing.T) {
 // cannot write them; a control plane inside a repository can be written.
 
 func TestControlPlaneOutsideRepositoryIsOK(t *testing.T) {
-	root := cleanTempRoot(t)
-	finding := controlPlaneReachabilityFinding(filepath.Join(root, ".tendril"))
+	// Use a stable non-checkout path instead of t.TempDir: some build
+	// environments place their temporary root beneath another Git checkout.
+	finding := controlPlaneReachabilityFinding(filepath.Join(string(os.PathSeparator), "var", "tmp", "opentendril-control-plane-fixture", ".tendril"))
 	if finding.Severity != "ok" {
 		t.Fatalf("severity = %q, want ok (detail: %s)", finding.Severity, finding.Detail)
 	}

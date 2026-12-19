@@ -142,6 +142,14 @@ setup_shims() {
 if [ -f "${SHIM_DIR}/hostpath.lib" ]; then
   . "${SHIM_DIR}/hostpath.lib"
 fi
+case "\$1" in
+  /var/tmp/opentendril-upgrade-ready.XXXXXX)
+    exec "${real_mktemp}" "${TMP_DIR}/opentendril-upgrade-ready.XXXXXX"
+    ;;
+  /var/tmp/opentendril-upgrade-helper.XXXXXX)
+    exec "${real_mktemp}" "${TMP_DIR}/opentendril-upgrade-helper.XXXXXX"
+    ;;
+esac
 if [ "\$1" = -d ]; then
   case "\$2" in
     /var/lib/opentendril-upgrade/transaction.*)
@@ -431,6 +439,7 @@ new_case() {
   stderr_file="${ROOT}/stderr"
   events_file="${ROOT}/events"
   mkdir -p "${HOME_DIR}" "${TMP_DIR}" "${SHIM_DIR}" "${FIXTURE_DIR}"
+  chmod 0700 "${TMP_DIR}"
   : >"${events_file}"
   printf 'SENTINEL-BASHRC\n' >"${HOME_DIR}/.bashrc"
   UNAME_S=Linux
@@ -1057,7 +1066,7 @@ setup_governed_host() {
     "${ROOT}/state/masked" \
     "${ROOT}/meta/owners"
   chmod 0755 "${HOSTFS}/usr" "${HOSTFS}/usr/local" "${HOSTFS}/usr/local/sbin"
-  chmod 0755 "${HOSTFS}/var" "${HOSTFS}/var/lib"
+  chmod 0755 "${HOSTFS}/var" "${HOSTFS}/var/lib" "${HOSTFS}/run"
   printf '0\n' >"${ROOT}/euid"
   printf '6.8.0-generic\n' >"${HOSTFS}/proc/sys/kernel/osrelease"
   printf 'nf_tables 217088 0 - Live 0x0000000000000000\n' >"${HOSTFS}/proc/modules"
@@ -1118,6 +1127,7 @@ setup_governed_shims() {
   real_ls="$(type -P ls)"
   real_mv="$(type -P mv)"
   real_python="$(type -P python3)"
+  ln -sf "$(type -P mkfifo)" "${SHIM_DIR}/mkfifo"
   ln -sf "$(type -P true)" "${SHIM_DIR}/true"
   ln -sf "$(type -P false)" "${SHIM_DIR}/false"
 
@@ -1524,18 +1534,50 @@ if [ "\$socket_mode" -eq 1 ]; then
       action=open
       case "\$body" in *'"close"'*) action=close ;; esac
       printf 'CMD work-admission %s\n' "\$action" >> "${events_file}"
+      owner_token=\${body#*'"ownerToken":"'}
+      owner_token=\${owner_token%%'"'*}
+      case "\$owner_token" in
+        ''|*[!0-9a-f]* )
+          response='{"error":"invalid owner token","state":"open","activeWork":0}'
+          status_code=400
+          if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+          printf '%s' "\$status_code"
+          exit 0
+          ;;
+      esac
+      if [ "\${#owner_token}" -ne 64 ]; then
+        response='{"error":"invalid owner token","state":"open","activeWork":0}'
+        status_code=400
+        if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+        printf '%s' "\$status_code"
+        exit 0
+      fi
       if [ "\$action" = close ] && [ -f "${ROOT}/state/active-work" ]; then
         response='{"error":"active work prevents upgrade","state":"open","activeWork":1}'
+        status_code=409
+      elif [ "\$action" = close ] && [ -f "${ROOT}/state/work-admission-owner" ]; then
+        response='{"error":"Stem work admission is already closed","state":"closed","activeWork":0}'
         status_code=409
       else
         if [ "\$action" = close ]; then
           : > "${ROOT}/state/work-admission-closed"
+          printf '%s\n' "\$owner_token" > "${ROOT}/state/work-admission-owner"
           response='{"state":"closed","activeWork":0}'
+          status_code=200
         else
-          rm -f "${ROOT}/state/work-admission-closed"
-          response='{"state":"open","activeWork":0}'
+          if [ -f "${ROOT}/state/work-admission-owner" ] && [ "\$(cat "${ROOT}/state/work-admission-owner")" = "\$owner_token" ]; then
+            rm -f "${ROOT}/state/work-admission-closed" "${ROOT}/state/work-admission-owner"
+            response='{"state":"open","activeWork":0}'
+            status_code=200
+          else
+            if [ -f "${ROOT}/state/work-admission-owner" ]; then
+              response='{"error":"Stem work admission is owned by another maintenance operation","state":"closed","activeWork":0}'
+            else
+              response='{"error":"Stem work admission is not closed by this operation","state":"open","activeWork":0}'
+            fi
+            status_code=409
+          fi
         fi
-        status_code=200
       fi
       if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
       printf '%s' "\$status_code"
@@ -1636,6 +1678,9 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd python3 "\$*"
+if [ "\$2" = /run/opentendril-upgrade.lock ]; then
+  set -- "\$1" "${HOSTFS}/run/opentendril-upgrade.lock" "\$3"
+fi
 exec "${real_python}" "\$@"
 EOF
 
@@ -2934,6 +2979,42 @@ prepare_remote_upgrade_host() {
   printf 'SENTINEL-GITCONFIG\n' >"${HOSTFS}/home/tendril/.gitconfig"
   chmod 0600 "${HOSTFS}/home/tendril/.gitconfig"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.gitconfig"
+}
+
+hold_upgrade_transaction_lock() {
+  local lock_path="${HOSTFS}/run/opentendril-upgrade.lock"
+  local ready_path="${ROOT}/upgrade-lock-ready"
+  mkdir -p "${HOSTFS}/run"
+  python3 - "${lock_path}" "${ready_path}" <<'PY' &
+import fcntl
+import os
+import sys
+import time
+
+lock = open(sys.argv[1], "a+")
+os.chmod(sys.argv[1], 0o600)
+fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+with open(sys.argv[2], "w", encoding="ascii") as ready:
+    ready.write("locked")
+    ready.flush()
+while True:
+    time.sleep(1)
+PY
+  upgrade_lock_holder_pid=$!
+  for _attempt in $(seq 1 100); do
+    [ -s "${ready_path}" ] && return 0
+    kill -0 "${upgrade_lock_holder_pid}" 2>/dev/null || return 1
+    sleep 0.01
+  done
+  return 1
+}
+
+release_upgrade_transaction_lock() {
+  if [ -n "${upgrade_lock_holder_pid:-}" ]; then
+    kill "${upgrade_lock_holder_pid}" 2>/dev/null || true
+    wait "${upgrade_lock_holder_pid}" 2>/dev/null || true
+    upgrade_lock_holder_pid=""
+  fi
 }
 
 seed_greenhouse_rollback_state() {
@@ -4626,6 +4707,38 @@ fi
 
 new_governed_case
 prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service"
+printf '%064d\n' 0 >"${ROOT}/state/work-admission-owner"
+touch "${ROOT}/state/work-admission-closed"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade or Stem work admission could not be quiesced' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ -f "${ROOT}/state/work-admission-closed" ] \
+  && [ "$(cat "${ROOT}/state/work-admission-owner")" = "$(printf '%064d' 0)" ]; then
+  pass "failed competing close cannot reopen another maintenance operation's admission gate"
+else
+  fail "failed competing close cannot reopen another maintenance operation's admission gate" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+hold_upgrade_transaction_lock
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+release_upgrade_transaction_lock
+if [ "${status}" -ne 0 ] \
+  && grep -q 'another Stem upgrade transaction is already active' "${stderr_file}" \
+  && ! events_match '^CMD work-admission ' \
+  && ! events_match '^CMD systemctl stop tendril.service'; then
+  pass "full governed installer upgrade shares the Stem transaction lock"
+else
+  fail "full governed installer upgrade shares the Stem transaction lock" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
 run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
 if [ "${status}" -eq 0 ] \
   && ! events_match '^CMD systemctl start tendril.service' \
@@ -5803,6 +5916,20 @@ if [ "${status}" -ne 0 ] \
   pass "remote-git active work refuses upgrade and restores admission before shutdown"
 else
   fail "remote-git active work refuses upgrade and restores admission before shutdown" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+hold_upgrade_transaction_lock
+run_remote_git_upgrade_installer --version v0.3.0
+release_upgrade_transaction_lock
+if [ "${status}" -ne 0 ] \
+  && grep -q 'another Stem upgrade transaction is already active' "${stderr_file}" \
+  && ! events_match '^CMD work-admission ' \
+  && ! events_match '^CMD systemctl stop tendril.service'; then
+  pass "remote-git installer upgrade shares the Stem transaction lock"
+else
+  fail "remote-git installer upgrade shares the Stem transaction lock" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case

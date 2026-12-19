@@ -127,7 +127,7 @@ func TestWorkAdmissionControlIsBotanistOnlyOnStemSocket(t *testing.T) {
 		t.Fatalf("Pollinator work-admission status = %d, want 401", denied.StatusCode)
 	}
 
-	closed := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"close"}`)
+	closed := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"close","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 	if closed.StatusCode != http.StatusOK {
 		t.Fatalf("Botanist close status = %d, want 200", closed.StatusCode)
 	}
@@ -142,7 +142,11 @@ func TestWorkAdmissionControlIsBotanistOnlyOnStemSocket(t *testing.T) {
 		t.Fatalf("Botanist close response = %+v, want closed with no active work", response)
 	}
 
-	opened := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"open"}`)
+	wrongOwner := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"open","ownerToken":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
+	if wrongOwner.StatusCode != http.StatusConflict {
+		t.Fatalf("competing Botanist open status = %d, want 409", wrongOwner.StatusCode)
+	}
+	opened := postUnix(t, path, "/v1/lifecycle/work-admission", localSocketTestBotanistKey, `{"action":"open","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 	if opened.StatusCode != http.StatusOK {
 		t.Fatalf("Botanist open status = %d, want 200", opened.StatusCode)
 	}

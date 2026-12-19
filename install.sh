@@ -59,6 +59,7 @@ ADMIN_UPGRADE_PATH="/usr/local/sbin/tendril"
 POLLINATOR_ACCOUNT_PATH="/etc/opentendril/pollinator-account"
 UPGRADE_STATE_DIR="/var/lib/opentendril-upgrade"
 UPGRADE_ACTIVE_MARKER="${UPGRADE_STATE_DIR}/active"
+UPGRADE_LOCK_PATH="/run/opentendril-upgrade.lock"
 GREENHOUSE_CONTAINER="opentendril-greenhouse"
 GREENHOUSE_SOCKET="/var/lib/opentendril-transport/stem.sock"
 STEM_API_KEY_FILE="${STEM_HOME}/.tendril/api-key"
@@ -74,6 +75,7 @@ governed_remote_git_upgrade=0
 recovery_transaction_path=""
 pollinator_user=""
 workdir=""
+stem_work_admission_token=""
 staged_tendril_version=""
 staged_mcp_version=""
 docker_units_guarded=0
@@ -96,6 +98,10 @@ request_stem_work_admission() {
   _action=$1
   case "$_action" in close|open) ;; *) return 2 ;; esac
   [ -n "${workdir:-}" ] || return 1
+  if [ -z "${stem_work_admission_token:-}" ]; then
+    stem_work_admission_token=$(python3 -c 'import secrets; print(secrets.token_hex(32))') || return 1
+  fi
+  printf '%s\n' "$stem_work_admission_token" | grep -Eq '^[0-9a-f]{64}$' || return 1
   [ ! -L "$STEM_API_KEY_FILE" ] && fs_is_file "$STEM_API_KEY_FILE" &&
     [ "$(fs_owner "$STEM_API_KEY_FILE")" = "$STEM_USER" ] &&
     [ "$(fs_group "$STEM_API_KEY_FILE")" = "$STEM_USER" ] &&
@@ -116,7 +122,7 @@ request_stem_work_admission() {
     --connect-timeout 2 --max-time 5 --silent --show-error \
     --request POST --header "@${_header_file}" \
     --header 'Content-Type: application/json' \
-    --data "{\"action\":\"${_action}\"}" \
+    --data "{\"action\":\"${_action}\",\"ownerToken\":\"${stem_work_admission_token}\"}" \
     --output "$_response_file" --write-out '%{http_code}' \
     http://localhost/v1/lifecycle/work-admission) || return 1
   python3 - "$_action" "$_status" "$_response_file" <<'PY'
@@ -133,6 +139,8 @@ except Exception as error:
 
 expected = "closed" if action == "close" else "open"
 if status != "200":
+    if action == "open" and status == "409" and response.get("state") == "open":
+        raise SystemExit(0)
     print(response.get("error", "Stem returned HTTP " + status), file=sys.stderr)
     raise SystemExit(1)
 if response.get("state") != expected:
@@ -144,6 +152,110 @@ if action == "close" and response.get("activeWork") != 0:
 PY
 }
 
+upgrade_lock_helper=""
+upgrade_lock_ready=""
+upgrade_lock_control=""
+upgrade_lock_helper_source=""
+
+release_upgrade_transaction_lock() {
+  if [ -n "${upgrade_lock_helper:-}" ]; then
+    exec 9>&-
+    wait "$upgrade_lock_helper" 2>/dev/null || true
+    upgrade_lock_helper=""
+  fi
+  if [ -n "${upgrade_lock_ready:-}" ]; then
+    rm -f "$upgrade_lock_ready"
+    upgrade_lock_ready=""
+  fi
+  if [ -n "${upgrade_lock_control:-}" ]; then
+    rm -f "$upgrade_lock_control"
+    upgrade_lock_control=""
+  fi
+  if [ -n "${upgrade_lock_helper_source:-}" ]; then
+    rm -f "$upgrade_lock_helper_source"
+    upgrade_lock_helper_source=""
+  fi
+}
+
+acquire_upgrade_transaction_lock() {
+  require_cmd python3
+  require_cmd mktemp
+  require_cmd mkfifo
+  upgrade_lock_ready=$(mktemp /var/tmp/opentendril-upgrade-ready.XXXXXX) || die "cannot create the upgrade transaction readiness record"
+  trap 'release_upgrade_transaction_lock' EXIT
+  trap 'release_upgrade_transaction_lock; exit 1' HUP INT TERM
+  chmod 0600 "$upgrade_lock_ready" || die "cannot protect the upgrade transaction readiness record"
+  upgrade_lock_helper_source=$(mktemp /var/tmp/opentendril-upgrade-helper.XXXXXX) || die "cannot create the upgrade transaction helper"
+  upgrade_lock_control="${upgrade_lock_helper_source}.fifo"
+  cat >"$upgrade_lock_helper_source" <<'PY'
+import fcntl
+import os
+import stat
+import sys
+
+lock_path, ready_path = sys.argv[1:]
+
+def report(status):
+    descriptor = os.open(ready_path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise RuntimeError("upgrade transaction readiness record is not private")
+        os.write(descriptor, status.encode("ascii"))
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+try:
+    temporary = os.stat(os.path.dirname(ready_path), follow_symlinks=False)
+    temporary_mode = stat.S_IMODE(temporary.st_mode)
+    if not stat.S_ISDIR(temporary.st_mode) or temporary.st_uid != os.geteuid():
+        raise RuntimeError("temporary directory is not controlled by the effective administrator")
+    if temporary_mode & 0o022 and not (temporary.st_uid == 0 and temporary_mode & stat.S_ISVTX):
+        raise RuntimeError("temporary directory is writable without sticky-directory protection")
+    runtime = os.stat(os.path.dirname(lock_path), follow_symlinks=False)
+    if not stat.S_ISDIR(runtime.st_mode) or runtime.st_uid != os.geteuid() or runtime.st_mode & 0o022:
+        raise RuntimeError("runtime directory is not controlled by the effective administrator")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    lock_info = os.fstat(descriptor)
+    if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.geteuid() or lock_info.st_mode & 0o077:
+        raise RuntimeError("upgrade transaction lock is not a private administrator-owned file")
+    fcntl.lockf(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.ftruncate(descriptor, 0)
+    os.write(descriptor, (str(os.getpid()) + "\n").encode())
+    os.fsync(descriptor)
+    report(str(os.getpid()))
+    while os.read(0, 1):
+        pass
+except BlockingIOError:
+    report("busy")
+    print("install.sh: another Stem upgrade transaction is already active", file=sys.stderr)
+    sys.exit(1)
+except Exception as error:
+    report("error")
+    print("install.sh: cannot establish the shared upgrade transaction guard: " + str(error), file=sys.stderr)
+    sys.exit(1)
+PY
+  chmod 0600 "$upgrade_lock_helper_source" || die "cannot protect the upgrade transaction helper"
+  mkfifo "$upgrade_lock_control" || die "cannot create the upgrade transaction control pipe"
+  chmod 0600 "$upgrade_lock_control" || die "cannot protect the upgrade transaction control pipe"
+  python3 "$upgrade_lock_helper_source" "$UPGRADE_LOCK_PATH" "$upgrade_lock_ready" <"$upgrade_lock_control" &
+  upgrade_lock_helper=$!
+  exec 9>"$upgrade_lock_control"
+  _lock_wait=0
+  while [ ! -s "$upgrade_lock_ready" ]; do
+    [ "$_lock_wait" -lt 50 ] || die "timed out establishing the upgrade transaction guard"
+    sleep 0.1
+    _lock_wait=$((_lock_wait + 1))
+  done
+  _lock_state=$(cat "$upgrade_lock_ready") || die "cannot read the upgrade transaction guard identity"
+  case "$_lock_state" in
+    "$upgrade_lock_helper") ;;
+    busy) die "another Stem upgrade transaction is already active" ;;
+    *) die "upgrade transaction guard identity is invalid" ;;
+  esac
+}
+
 restore_stem_work_admission() {
   [ "${stem_work_admission_attempted:-0}" -eq 1 ] || return 0
   if systemctl is-active --quiet tendril.service; then
@@ -152,6 +264,7 @@ restore_stem_work_admission() {
     fi
   fi
   stem_work_admission_attempted=0
+  stem_work_admission_token=""
 }
 
 cleanup() {
@@ -705,8 +818,8 @@ prepare_workdir() {
 }
 
 prepare_upgrade_workdir() {
-  trap governed_upgrade_cleanup EXIT
-  trap 'governed_upgrade_cleanup; exit 1' INT HUP TERM
+  trap 'governed_upgrade_cleanup; release_upgrade_transaction_lock' EXIT
+  trap 'governed_upgrade_cleanup; release_upgrade_transaction_lock; exit 1' INT HUP TERM
   for _dir in /var /var/lib; do
     [ ! -L "$_dir" ] && fs_is_dir "$_dir" && [ "$(fs_owner "$_dir")" = root ] && [ "$(fs_group "$_dir")" = root ] ||
       die "upgrade transaction parent ${_dir} is not a root-controlled directory"
@@ -2372,6 +2485,7 @@ install_remote_git() {
 
 install_remote_git_upgrade() {
   require_governed_upgrade_platform
+  acquire_upgrade_transaction_lock
   if [ -n "$pollinator_user" ]; then
     die "--pollinator-user is not valid with the remote-git posture. Remote-git does not create or use a local Pollinator-hosting account."
   fi
@@ -2396,6 +2510,7 @@ install_remote_git_upgrade() {
   rollback_greenhouse_state_captured=0
   was_active=0
   stem_work_admission_attempted=0
+  stem_work_admission_token=""
   upgrade_mcp=0
   mcp_dest=""
   upgrade_failed_msg=""
@@ -2672,6 +2787,7 @@ rollback_and_die() {
 
 recover_pending_upgrade() {
   require_governed_root "upgrade recovery"
+  acquire_upgrade_transaction_lock
   case "$1" in "${UPGRADE_STATE_DIR}"/transaction.*) workdir=$1 ;; *) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
   fs_is_dir "$workdir" && [ "$(fs_owner "$workdir")" = root ] && [ "$(fs_group "$workdir")" = root ] && [ "$(fs_mode "$workdir")" = 700 ] ||
     die "recovery transaction directory is not root-owned mode 0700"
@@ -3013,6 +3129,7 @@ verify_existing_tendril_rootless_docker() {
 
 install_governed_upgrade() {
   require_governed_upgrade_platform
+  acquire_upgrade_transaction_lock
   require_cmd cat
   require_cmd stat
   require_cmd getent
@@ -3039,6 +3156,7 @@ install_governed_upgrade() {
   admin_override=0
   was_active=0
   stem_work_admission_attempted=0
+  stem_work_admission_token=""
   upgrade_mcp=0
   mcp_dest=""
   upgrade_failed_msg=""

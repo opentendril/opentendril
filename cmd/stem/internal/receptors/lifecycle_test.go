@@ -136,7 +136,7 @@ func TestLifecycleHandlerIncludesPrivateReleaseObservation(t *testing.T) {
 func TestLifecycleHandlerReportsAndControlsWorkAdmission(t *testing.T) {
 	gate := core.NewWorkAdmission()
 	handler := NewLifecycleHandler(&lifecycleObserverStub{}).WithWorkAdmission(gate)
-	closeRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"close"}`))
+	closeRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"close","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
 	closeResponse := httptest.NewRecorder()
 	handler.HandleWorkAdmission(closeResponse, closeRequest)
 	if closeResponse.Code != http.StatusOK {
@@ -149,11 +149,21 @@ func TestLifecycleHandlerReportsAndControlsWorkAdmission(t *testing.T) {
 	if closed.State != "closed" || closed.ActiveWork != 0 {
 		t.Fatalf("close response = %+v, want closed with no active work", closed)
 	}
-	if _, err := gate.CloseForUpgrade(); !errors.Is(err, core.ErrWorkAdmissionAlreadyClosed) {
+	if _, err := gate.CloseForUpgrade("second-owner"); !errors.Is(err, core.ErrWorkAdmissionAlreadyClosed) {
 		t.Fatalf("second close = %v, want already-closed error", err)
 	}
 
-	openRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"open"}`))
+	wrongOwnerRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"open","ownerToken":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`))
+	wrongOwnerResponse := httptest.NewRecorder()
+	handler.HandleWorkAdmission(wrongOwnerResponse, wrongOwnerRequest)
+	if wrongOwnerResponse.Code != http.StatusConflict {
+		t.Fatalf("competing open status = %d, want 409 (%s)", wrongOwnerResponse.Code, wrongOwnerResponse.Body.String())
+	}
+	if got := gate.Snapshot(); got.State != "closed" {
+		t.Fatalf("snapshot after competing open = %+v, want closed", got)
+	}
+
+	openRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"open","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
 	openResponse := httptest.NewRecorder()
 	handler.HandleWorkAdmission(openResponse, openRequest)
 	if openResponse.Code != http.StatusOK {
@@ -166,7 +176,17 @@ func TestLifecycleHandlerReportsAndControlsWorkAdmission(t *testing.T) {
 
 func TestLifecycleHandlerWorkAdmissionRejectsInvalidActions(t *testing.T) {
 	handler := NewLifecycleHandler(&lifecycleObserverStub{}).WithWorkAdmission(core.NewWorkAdmission())
-	request := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"install"}`))
+	request := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"install","ownerToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
+	response := httptest.NewRecorder()
+	handler.HandleWorkAdmission(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%s)", response.Code, response.Body.String())
+	}
+}
+
+func TestLifecycleHandlerWorkAdmissionRequiresOwnerToken(t *testing.T) {
+	handler := NewLifecycleHandler(&lifecycleObserverStub{}).WithWorkAdmission(core.NewWorkAdmission())
+	request := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"close"}`))
 	response := httptest.NewRecorder()
 	handler.HandleWorkAdmission(response, request)
 	if response.Code != http.StatusBadRequest {

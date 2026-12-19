@@ -15,6 +15,9 @@ var (
 	// ErrWorkAdmissionAlreadyClosed prevents a second maintenance caller from
 	// taking ownership of a gate already held for upgrade.
 	ErrWorkAdmissionAlreadyClosed = errors.New("Stem work admission is already closed")
+	// ErrWorkAdmissionOwnership means a maintenance operation did not own the
+	// currently closed work-admission gate.
+	ErrWorkAdmissionOwnership = errors.New("Stem work admission is owned by another maintenance operation")
 )
 
 // WorkAdmission is Stem-owned lifecycle state for long-running execution.
@@ -23,6 +26,7 @@ type WorkAdmission struct {
 	mu     sync.Mutex
 	closed bool
 	active int
+	owner  string
 }
 
 // WorkAdmissionSnapshot is the read-only state included in the Botanist
@@ -54,9 +58,12 @@ func (g *WorkAdmission) admit() (*workLease, error) {
 // count. If work exists, ordinary admission is restored atomically before the
 // refusal is returned. A successful zero-work check leaves admission closed
 // until Resume is called or this Stem process shuts down.
-func (g *WorkAdmission) CloseForUpgrade() (int, error) {
+func (g *WorkAdmission) CloseForUpgrade(owner string) (int, error) {
 	if g == nil {
 		return 0, errors.New("Stem work admission is not wired")
+	}
+	if owner == "" {
+		return 0, errors.New("Stem work admission owner token is empty")
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -64,22 +71,31 @@ func (g *WorkAdmission) CloseForUpgrade() (int, error) {
 		return g.active, ErrWorkAdmissionAlreadyClosed
 	}
 	g.closed = true
+	g.owner = owner
 	if g.active != 0 {
 		active := g.active
 		g.closed = false
+		g.owner = ""
 		return active, ErrWorkInProgress
 	}
 	return 0, nil
 }
 
-// Resume restores normal work admission after an aborted upgrade attempt.
-func (g *WorkAdmission) Resume() {
+// Resume restores normal work admission only for the maintenance operation
+// that closed it. A stale or competing cleanup must not reopen another
+// operation's gate.
+func (g *WorkAdmission) Resume(owner string) error {
 	if g == nil {
-		return
+		return errors.New("Stem work admission is not wired")
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed || owner == "" || g.owner != owner {
+		return ErrWorkAdmissionOwnership
+	}
 	g.closed = false
-	g.mu.Unlock()
+	g.owner = ""
+	return nil
 }
 
 // Snapshot returns the current admission state without changing it.
