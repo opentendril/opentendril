@@ -1113,7 +1113,7 @@ new_governed_case() {
 }
 
 setup_governed_shims() {
-  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python
+  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python real_sleep
   setup_shims
   real_stat="$(type -P stat)"
   real_mkdir="$(type -P mkdir)"
@@ -1127,6 +1127,7 @@ setup_governed_shims() {
   real_ls="$(type -P ls)"
   real_mv="$(type -P mv)"
   real_python="$(type -P python3)"
+  real_sleep="$(type -P sleep)"
   ln -sf "$(type -P mkfifo)" "${SHIM_DIR}/mkfifo"
   ln -sf "$(type -P true)" "${SHIM_DIR}/true"
   ln -sf "$(type -P false)" "${SHIM_DIR}/false"
@@ -1836,6 +1837,9 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd sleep "\$*"
+if [ "\$1" = 0.1 ]; then
+  exec "${real_sleep}" "\$@"
+fi
 if [ -f "${ROOT}/state/apt-lock-docker-drift-waiting" ] \
   && [ ! -f "${ROOT}/state/apt-lock-docker-drift-injected" ]; then
   ${real_mkdir} -p "${ROOT}/state/pkg"
