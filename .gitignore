@@ -106,6 +106,9 @@ substrates.yaml
 # were already tracked when it landed.
 !/.tendril/
 /.tendril/*
+!/.tendril/sequences/
+/.tendril/sequences/*
+!/.tendril/sequences/release-preparation.yaml
 !/.tendril/genome/
 
 # Fitness is measured state, not authored content, so it stays out.

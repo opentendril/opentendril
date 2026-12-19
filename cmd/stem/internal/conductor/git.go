@@ -819,6 +819,7 @@ type GitPRResult struct {
 	// Status is "created" for a newly opened pull request, or "exists" when an
 	// open pull request for the same head branch was already there.
 	Status string
+	Draft  bool
 	// Number is the pull request number.
 	Number int
 	// URL is the pull request's web address.
@@ -1078,6 +1079,7 @@ func RunGitPullRequest(ctx context.Context, execution GitPRExecution) (GitPRResu
 		}
 		return GitPRResult{
 			Status: "exists",
+			Draft:  open.Draft,
 			Number: open.Number,
 			URL:    open.HTMLURL,
 			Head:   head,
@@ -1102,6 +1104,7 @@ func RunGitPullRequest(ctx context.Context, execution GitPRExecution) (GitPRResu
 
 	return GitPRResult{
 		Status: "created",
+		Draft:  created.Draft,
 		Number: created.Number,
 		URL:    created.HTMLURL,
 		Head:   head,

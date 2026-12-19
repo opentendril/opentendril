@@ -244,6 +244,12 @@ func summarizeSequenceResult(result core.SequenceRunResult) string {
 	if strings.TrimSpace(result.Branch) != "" {
 		lines = append(lines, fmt.Sprintf("Branch: %s", result.Branch))
 	}
+	if release := result.Release; release != nil {
+		lines = append(lines, fmt.Sprintf("Release: %s | commit: %s | Draft PR: %s | elapsed: %d ms | inference calls: %d", release.Version, release.Commit, release.PRURL, release.ElapsedMS, release.InferenceCalls))
+		for _, check := range release.Checks {
+			lines = append(lines, "Passed: "+check)
+		}
+	}
 	lines = append(lines, "Steps:")
 	for _, step := range result.Steps {
 		line := fmt.Sprintf("- %s: %s", step.ID, step.Status)
@@ -817,7 +823,15 @@ func (h *MCPHandler) handleToolsCall(id interface{}, rawParams json.RawMessage) 
 			return h.formatError(id, -32603, "Internal error", "Core capability service is not configured.")
 		}
 
-		result, runErr := h.core.SequenceRun(context.Background(), core.SequenceRunInput{PathOrName: pathOrName})
+		bump, bumpOK := params.Arguments["bump"].(string)
+		if _, present := params.Arguments["bump"]; present && !bumpOK {
+			return h.formatError(id, -32602, "Invalid arguments", "The 'bump' parameter must be a string.")
+		}
+		substrate, substrateOK := params.Arguments["substrate"].(string)
+		if _, present := params.Arguments["substrate"]; present && !substrateOK {
+			return h.formatError(id, -32602, "Invalid arguments", "The 'substrate' parameter must be a string.")
+		}
+		result, runErr := h.core.SequenceRun(context.Background(), core.SequenceRunInput{PathOrName: pathOrName, Bump: bump, Substrate: substrate, Manual: true})
 		summary := summarizeSequenceResult(result)
 		if runErr != nil {
 			return h.formatResult(id, map[string]interface{}{

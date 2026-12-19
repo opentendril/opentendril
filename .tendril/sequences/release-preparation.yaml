@@ -1,0 +1,8 @@
+name: release-preparation
+substrate: core
+concurrencyLimit: 1
+onFailure: halt
+maxRetries: 0
+steps:
+  - id: prepare-release
+    action: prepare-release

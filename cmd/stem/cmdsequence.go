@@ -68,6 +68,10 @@ func runSequenceRunCmd(ctx context.Context, args []string) {
 	}
 
 	if detach {
+		if input["bump"] != nil || input["substrate"] != nil || conductor.IsReleaseSequenceName(pathOrName) {
+			fmt.Fprintln(os.Stderr, "Release preparation requires a synchronous operator invocation")
+			os.Exit(1)
+		}
 		provider, _ := input["provider"].(string)
 		model, _ := input["model"].(string)
 		baseURL, _ := input["baseURL"].(string)
@@ -335,13 +339,16 @@ func cliSequenceOperations(root string) core.SequenceOperations {
 		},
 		Run: func(ctx context.Context, in core.SequenceRunInput) (core.SequenceRunResult, error) {
 			seq, err := conductor.RunSequence(ctx, in.PathOrName, conductor.SequenceRunOptions{
-				Stdout:      os.Stdout,
-				Stderr:      os.Stderr,
-				Stdin:       os.Stdin,
-				Interactive: stdinIsTerminal(),
-				Provider:    in.Provider,
-				Model:       in.Model,
-				BaseURL:     in.BaseURL,
+				Stdout:           os.Stdout,
+				Stderr:           os.Stderr,
+				Stdin:            os.Stdin,
+				Interactive:      stdinIsTerminal(),
+				Provider:         in.Provider,
+				Model:            in.Model,
+				BaseURL:          in.BaseURL,
+				Bump:             in.Bump,
+				ReleaseSubstrate: in.Substrate,
+				Manual:           in.Manual,
 			})
 			return sequenceRunResultFromConductor(seq), err
 		},
@@ -362,13 +369,16 @@ func serveSequenceOperations(root string, bus *eventbus.Bus) core.SequenceOperat
 		},
 		Run: func(ctx context.Context, in core.SequenceRunInput) (core.SequenceRunResult, error) {
 			seq, err := conductor.RunSequence(ctx, in.PathOrName, conductor.SequenceRunOptions{
-				Stdout:      io.Discard,
-				Stderr:      os.Stderr,
-				Interactive: false,
-				Provider:    in.Provider,
-				Model:       in.Model,
-				BaseURL:     in.BaseURL,
-				EventBus:    bus,
+				Stdout:           io.Discard,
+				Stderr:           os.Stderr,
+				Interactive:      false,
+				Provider:         in.Provider,
+				Model:            in.Model,
+				BaseURL:          in.BaseURL,
+				Bump:             in.Bump,
+				ReleaseSubstrate: in.Substrate,
+				Manual:           in.Manual,
+				EventBus:         bus,
 			})
 			return sequenceRunResultFromConductor(seq), err
 		},
@@ -386,6 +396,7 @@ func sequenceRunResultFromConductor(seq *conductor.Sequence) core.SequenceRunRes
 		Name:      seq.Name,
 		Substrate: seq.Substrate,
 		Branch:    seq.Branch,
+		Release:   seq.Release,
 	}
 	for _, step := range seq.Steps {
 		result.Steps = append(result.Steps, core.SequenceStepOutcome{
@@ -472,6 +483,13 @@ func parseSequenceArgs(capName string, args []string) (map[string]any, bool, err
 			}
 			i++
 			input["baseURL"] = args[i]
+		case "--bump", "--substrate":
+			if i+1 >= len(args) {
+				return nil, false, fmt.Errorf("flag %s requires a value", args[i])
+			}
+			key := strings.TrimPrefix(args[i], "--")
+			i++
+			input[key] = args[i]
 		case "--detach", "-d":
 			detach = true
 		default:
@@ -493,7 +511,9 @@ func printSequenceUsage() {
 	fmt.Println("    --provider        LLM provider override (e.g. local)")
 	fmt.Println("    --model           LLM model override (e.g. llama3.2)")
 	fmt.Println("    --base-url        LLM base URL override (e.g. http://host:11434/v1)")
-	fmt.Println("    --detach, -d      Run in background (requires daemon)")
+	fmt.Println("    --bump           Release preparation: patch (default), minor, or major")
+	fmt.Println("    --substrate      Release preparation: configured Substrate alias")
+	fmt.Println("    --detach, -d      Run in background (requires daemon; not release preparation)")
 	fmt.Println("  list                List available sequence YAML files")
 	fmt.Println("  dynamic <prompt>    Bootstrap a meristem sequence that expands from a natural-language prompt")
 	fmt.Println("    --provider        LLM provider override")

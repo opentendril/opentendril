@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/opentendril/opentendril/cmd/stem/internal/core"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -39,6 +41,9 @@ type SequenceRunOptions struct {
 	ResumePollInterval time.Duration
 	CleanupGracePeriod time.Duration
 	EventBus           *eventbus.Bus
+	Manual             bool
+	Bump               string
+	ReleaseSubstrate   string
 }
 
 type sequenceRunner struct {
@@ -76,12 +81,34 @@ func RunSequence(ctx context.Context, sequencePath string, opts SequenceRunOptio
 	}
 
 	opts = normalizeSequenceRunOptions(opts)
+	release, err := validateReleaseSequence(seq, opts)
+	if err != nil {
+		return seq, err
+	}
+	if IsReleaseSequenceName(sequencePath) && !release {
+		return seq, fmt.Errorf("release preparation requires the fixed release action")
+	}
+	var releaseResult atomic.Pointer[core.ReleasePreparationResult]
+	if release {
+		opts.StepRunner = func(ctx context.Context, _ *Sequence, _ *SequenceStep, _ string) (string, error) {
+			result, err := prepareReleaseFn(ctx, seq.Substrate, opts)
+			releaseResult.Store(&result)
+			return "", err
+		}
+	}
 	runner, err := newSequenceRunner(resolvedPath, seq, opts)
 	if err != nil {
 		return seq, err
 	}
 
-	return runner.run(ctx)
+	result, runErr := runner.run(ctx)
+	if release {
+		result.Release = releaseResult.Load()
+		if result.Release != nil {
+			result.Branch = result.Release.Branch
+		}
+	}
+	return result, runErr
 }
 
 func normalizeSequenceRunOptions(opts SequenceRunOptions) SequenceRunOptions {
@@ -190,7 +217,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 	}
 
 	fmt.Fprintf(r.opts.Stdout, "▶ Sequence %s (%d steps, concurrency %d)\n", r.seq.Name, len(r.seq.Steps), r.seq.ConcurrencyLimit)
-	if err := SaveSequence(r.path, r.seq); err != nil {
+	if err := r.save(); err != nil {
 		return r.seq, err
 	}
 
@@ -236,7 +263,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 
 		if r.completed == len(r.seq.Steps) {
 			fmt.Fprintf(r.opts.Stdout, "✅ Sequence %s complete\n", r.seq.Name)
-			if err := SaveSequence(r.path, r.seq); err != nil {
+			if err := r.save(); err != nil {
 				return r.seq, err
 			}
 			r.publishSequenceEvent(eventbus.EventSequenceComplete, "", nil, map[string]interface{}{
@@ -289,7 +316,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 			r.publishStepFailure(result.stepID, result.err)
 
 			if errors.Is(result.err, ErrRequiresReview) {
-				if err := SaveSequence(r.path, r.seq); err != nil {
+				if err := r.save(); err != nil {
 					return r.seq, err
 				}
 				decision, pauseErr := r.handlePause(ctx, result.stepID, result.err, strings.ToLower(strings.TrimSpace(r.seq.OnFailure)))
@@ -299,7 +326,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 				switch decision {
 				case "retry":
 					step.Status = sequenceStatusPending
-					if err := SaveSequence(r.path, r.seq); err != nil {
+					if err := r.save(); err != nil {
 						return r.seq, err
 					}
 					r.ready = append(r.ready, result.stepID)
@@ -338,14 +365,14 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 				r.remainingDeps[result.stepID]++
 				r.dependents[debuggerStepID] = append(r.dependents[debuggerStepID], result.stepID)
 
-				if err := SaveSequence(r.path, r.seq); err != nil {
+				if err := r.save(); err != nil {
 					return r.seq, err
 				}
 				fmt.Fprintf(r.opts.Stdout, "↺ Sprouted recursive Debugger [%s] for failed verifier step [%s]\n", debuggerStepID, result.stepID)
 				continue
 			}
 
-			if err := SaveSequence(r.path, r.seq); err != nil {
+			if err := r.save(); err != nil {
 				return r.seq, err
 			}
 
@@ -365,7 +392,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 			case failureActionRetry:
 				r.retriesLeft[result.stepID]--
 				step.Status = sequenceStatusPending
-				if err := SaveSequence(r.path, r.seq); err != nil {
+				if err := r.save(); err != nil {
 					return r.seq, err
 				}
 				r.ready = append(r.ready, result.stepID)
@@ -382,7 +409,7 @@ func (r *sequenceRunner) run(ctx context.Context) (resultSeq *Sequence, runErr e
 				switch decision {
 				case "retry":
 					step.Status = sequenceStatusPending
-					if err := SaveSequence(r.path, r.seq); err != nil {
+					if err := r.save(); err != nil {
 						return r.seq, err
 					}
 					r.ready = append(r.ready, result.stepID)
@@ -535,7 +562,7 @@ func shouldBudRecursiveDebugger(step *SequenceStep) bool {
 	// Deterministic verifier/CI steps report pass/fail; they do not bud an LLM
 	// Debugger. A failed build/test is a CI result to surface, not a prompt to
 	// auto-edit the tree.
-	if len(step.Command) > 0 {
+	if len(step.Command) > 0 || step.Action != "" {
 		return false
 	}
 
@@ -1123,6 +1150,9 @@ func defaultSequenceStepRunnerWithBus(ctx context.Context, seq *Sequence, step *
 }
 
 func defaultSequenceStepRunnerWithOpts(ctx context.Context, seq *Sequence, step *SequenceStep, substratePath string, bus *eventbus.Bus, provider, model, baseURL string) (string, error) {
+	if step.Action != "" {
+		return "", fmt.Errorf("fixed Sequence action %q requires the validated operator release runner", step.Action)
+	}
 	// A step carrying an explicit command is a deterministic verifier/CI step:
 	// exec it directly in the toolchain terrarium (read-only, no LLM, no
 	// merge-back). Its exit code is the verdict.

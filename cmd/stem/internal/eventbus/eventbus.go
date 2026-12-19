@@ -26,6 +26,7 @@ const (
 	// closure that publishes this event.
 	EventHostExecutionActivated EventType = "host-execution-activated"
 	EventSequenceFailure        EventType = "sequence-failure"
+	EventSequenceProgress       EventType = "sequence-progress"
 	EventSequenceComplete       EventType = "sequence-complete"
 	// EventSequenceCleanupIncomplete is published when the sequence runner
 	// stops waiting for in-flight steps to finish cleaning up. It forms the
@@ -111,6 +112,7 @@ func AllEventTypes() []EventType {
 		EventTerrariumTimeout,
 		EventHostExecutionActivated,
 		EventSequenceFailure,
+		EventSequenceProgress,
 		EventSequenceComplete,
 		EventSequenceCleanupIncomplete,
 		EventStreamToken,
