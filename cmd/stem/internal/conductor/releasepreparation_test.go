@@ -3,14 +3,19 @@ package conductor
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
 )
@@ -123,6 +128,135 @@ func TestReleasePreparationRealBumpAndSignedDelivery(t *testing.T) {
 	}
 }
 
+func TestReleasePreparationAPISignedDelivery(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		signatureErr error
+		wantPR       bool
+	}{
+		{name: "verified signature", wantPR: true},
+		{name: "unverified signature", signatureErr: errors.New("GitHub did not verify the commit signature")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo, origin, credential := releaseFixture(t, "check-all:\n\t@true\n")
+			credential.CommitMode = CommitModeAPI
+			credential.Method = CredentialApp
+			ops, calls := fixtureReleaseOperations(t, origin)
+			ops.commit = func(context.Context, GitCommitExecution) (GitCommitResult, error) {
+				*calls = append(*calls, "commit")
+				return GitCommitResult{}, errors.New("local commit must not run in API mode")
+			}
+			ops.push = func(context.Context, GitPushExecution) (GitPushResult, error) {
+				*calls = append(*calls, "push")
+				return GitPushResult{}, errors.New("API publication must not be pushed again")
+			}
+			ops.publishAPI = func(ctx context.Context, workspace, branch, base string, _ AppCredential, additions []apiCommitFileAddition, deletions []apiCommitFileDeletion, message string) (string, error) {
+				*calls = append(*calls, "api")
+				if branch == "" || base == "" || message != "chore(release): prepare 0.5.5" || len(additions) != len(releasePaths) || len(deletions) != 0 {
+					t.Fatalf("unexpected API release intent: branch=%q base=%q additions=%d deletions=%d message=%q", branch, base, len(additions), len(deletions), message)
+				}
+				wantContents := map[string][]byte{
+					"VERSION":                     []byte("0.5.5\n"),
+					"README.md":                   []byte("title\nRELEASE=v0.5.5\nother line\n"),
+					"docs/GUIDE-INSTALL-QUICK.md": []byte("RELEASE=v0.5.5\nRELEASE=v0.5.5\n"),
+					"docs/GUIDE-INSTALL.md":       []byte("RELEASE=v0.5.5\nRELEASE=v0.5.5\nRELEASE=v0.5.5\nRELEASE=v0.5.5\n"),
+				}
+				for index, path := range releasePaths {
+					if additions[index].Path != path {
+						t.Fatalf("API addition %d path = %q, want %q", index, additions[index].Path, path)
+					}
+					content, err := base64.StdEncoding.DecodeString(additions[index].Contents)
+					if err != nil || !bytes.Equal(content, wantContents[path]) {
+						t.Fatalf("API addition %s content = %q, error = %v", path, content, err)
+					}
+				}
+				addArgs := append([]string{"add", "--"}, releasePaths...)
+				if _, err := runGitCommand(ctx, workspace, addArgs...); err != nil {
+					return "", err
+				}
+				if _, err := runGitCommand(ctx, workspace, "-c", "user.name=Release Test", "-c", "user.email=release@example.test", "commit", "-m", message); err != nil {
+					return "", err
+				}
+				if _, err := runGitCommand(ctx, workspace, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
+					return "", err
+				}
+				oid, err := runGitCommand(ctx, workspace, "rev-parse", "HEAD")
+				if err != nil {
+					return "", err
+				}
+				if _, err := runGitCommand(ctx, workspace, "reset", "--hard", base); err != nil {
+					return "", err
+				}
+				return oid, nil
+			}
+			ops.verifyGitHubSignature = func(_ context.Context, _ AppCredential, _ string, oid string) error {
+				*calls = append(*calls, "signature")
+				if oid == "" {
+					t.Fatal("signature verification received no commit OID")
+				}
+				return test.signatureErr
+			}
+			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{}, ops)
+			if test.wantPR {
+				if err != nil || result.PRURL == "" || !slices.Contains(result.Checks, "GitHub-verified commit signature and exact committed release diff") {
+					t.Fatalf("API release preparation result = %+v, error = %v", result, err)
+				}
+				if want := []string{"fetch", "api", "signature", "pr"}; !slices.Equal(*calls, want) {
+					t.Fatalf("API delivery order = %v, want %v", *calls, want)
+				}
+			} else {
+				if err == nil || result.Commit == "" || result.PRURL != "" {
+					t.Fatalf("unverified commit reached Draft PR: result=%+v error=%v", result, err)
+				}
+				if want := []string{"fetch", "api", "signature"}; !slices.Equal(*calls, want) {
+					t.Fatalf("API failure order = %v, want %v", *calls, want)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyGitHubCommitSignatureRequiresValidGitHubEvidence(t *testing.T) {
+	_, keyPath := genTestKeyPEM(t)
+	const oid = "0123456789abcdef0123456789abcdef01234567"
+	verified := true
+	reason := "valid"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/access_tokens") && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "ghs_test_installation_token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+		case r.URL.Path == githubFruitCommitPath("owner", "repo", oid) && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha": oid,
+				"commit": map[string]any{
+					"verification": map[string]any{"verified": verified, "reason": reason},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(RedirectGitHubAPIBaseURL(server.URL))
+	resetGitHubAppTokenCache()
+	t.Cleanup(resetGitHubAppTokenCache)
+	app := AppCredential{AppID: "1234", InstallationID: 1001, PrivateKeyPath: keyPath}
+	if err := verifyGitHubCommitSignature(context.Background(), app, "https://github.com/owner/repo", oid); err != nil {
+		t.Fatalf("valid GitHub signature rejected: %v", err)
+	}
+	verified = false
+	if err := verifyGitHubCommitSignature(context.Background(), app, "https://github.com/owner/repo", oid); err == nil {
+		t.Fatal("unverified GitHub commit signature accepted")
+	}
+	verified = true
+	reason = "unknown_key"
+	if err := verifyGitHubCommitSignature(context.Background(), app, "https://github.com/owner/repo", oid); err == nil {
+		t.Fatal("GitHub signature with a non-valid verification reason accepted")
+	}
+}
+
 func TestReleasePreparationHaltsBeforeDelivery(t *testing.T) {
 	for _, test := range []struct{ name, makefile, bump string }{
 		{"check-failed", "check-all:\n\t@false\n", ""},
@@ -229,6 +363,8 @@ func fixtureReleaseOperations(t *testing.T, origin string) (releasePreparationOp
 			}
 			return RunGitPush(ctx, in)
 		},
+		publishAPI:            publishAPIFruit,
+		verifyGitHubSignature: verifyGitHubCommitSignature,
 		pr: func(_ context.Context, in GitPRExecution) (GitPRResult, error) {
 			calls = append(calls, "pr")
 			if !in.Draft || in.Base != "main" || in.Head == "main" {

@@ -3,6 +3,7 @@ package conductor
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -87,11 +88,13 @@ var prepareReleaseFn = prepareRelease
 // injected functions also let local fixtures exercise the exact sequence
 // without writing to the public repository.
 type releasePreparationOperations struct {
-	fetch         func(context.Context, GitFetchExecution) (core.GitFetchResult, error)
-	defaultBranch func(context.Context, ResolvedCredential, string) string
-	commit        func(context.Context, GitCommitExecution) (GitCommitResult, error)
-	push          func(context.Context, GitPushExecution) (GitPushResult, error)
-	pr            func(context.Context, GitPRExecution) (GitPRResult, error)
+	fetch                 func(context.Context, GitFetchExecution) (core.GitFetchResult, error)
+	defaultBranch         func(context.Context, ResolvedCredential, string) string
+	commit                func(context.Context, GitCommitExecution) (GitCommitResult, error)
+	publishAPI            func(context.Context, string, string, string, AppCredential, []apiCommitFileAddition, []apiCommitFileDeletion, string) (string, error)
+	verifyGitHubSignature func(context.Context, AppCredential, string, string) error
+	push                  func(context.Context, GitPushExecution) (GitPushResult, error)
+	pr                    func(context.Context, GitPRExecution) (GitPRResult, error)
 }
 
 func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptions) (core.ReleasePreparationResult, error) {
@@ -115,9 +118,18 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	if err != nil {
 		return core.ReleasePreparationResult{}, err
 	}
-	if credential.CommitMode != CommitModeLocal || len(signingGitConfigArgs(credential.Sign)) == 0 ||
-		credential.Identity.Name == "" || credential.Identity.Email == "" {
-		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires configured local signed commits and identity")
+	switch credential.CommitMode {
+	case CommitModeAPI:
+		if credential.Method != CredentialApp {
+			return core.ReleasePreparationResult{}, fmt.Errorf("release commit mode %q requires a GitHub App", CommitModeAPI)
+		}
+	case CommitModeLocal, "":
+		if len(signingGitConfigArgs(credential.Sign)) == 0 ||
+			credential.Identity.Name == "" || credential.Identity.Email == "" {
+			return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires configured local signed commits and identity")
+		}
+	default:
+		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation uses an unsupported commit mode")
 	}
 	if (credential.Method != CredentialPAT || credential.TokenValue == "") && credential.Method != CredentialApp {
 		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires a GitHub App or PAT for Draft PR delivery")
@@ -127,7 +139,8 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	}
 	operations := releasePreparationOperations{
 		fetch: RunGitFetch, defaultBranch: resolveDefaultBranchFromAPI,
-		commit: RunGitCommit,
+		commit: RunGitCommit, publishAPI: publishAPIFruit,
+		verifyGitHubSignature: verifyGitHubCommitSignature,
 		push: func(ctx context.Context, input GitPushExecution) (GitPushResult, error) {
 			if err := verifyReleaseOrigin(ctx, input.Workspace, remote); err != nil {
 				return GitPushResult{}, err
@@ -336,45 +349,85 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 		return result, fmt.Errorf("release branch is not proven absent on origin: %v", err)
 	}
 	next("commit")
-	commit, err := operations.commit(ctx, GitCommitExecution{
-		Workspace: workspace.Path, Repository: repository, Substrate: substrate, Message: "chore(release): prepare " + target,
-		Paths: append([]string{}, releasePaths...), Credential: credential, ConfiguredBranch: defaultBranch,
-	})
-	if err != nil {
-		return result, err
-	}
-	result.Commit = commit.CommitHash
-	if commit.Status != "committed" || !validGitFetchOID(result.Commit) {
-		return result, fmt.Errorf("release commit was not created")
-	}
-	if err := verifyReleaseCommit(ctx, workspace, result.Commit, expected, credential); err != nil {
-		return result, err
-	}
-	result.Checks = append(result.Checks, "signed commit and exact committed release diff")
-	// Recheck remote evidence immediately before remote mutation.
-	if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
-		return result, fmt.Errorf("release baseline changed before push: %v", err)
-	}
-	if operations.defaultBranch(ctx, credential, url) != defaultBranch {
-		return result, fmt.Errorf("remote default branch changed before push")
-	}
-	if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != "" {
-		return result, fmt.Errorf("release branch is not proven absent before push: %v", err)
-	}
-	next("push")
-	if ctx.Err() != nil {
-		return result, ctx.Err()
-	}
-	pushed, err := operations.push(ctx, GitPushExecution{Workspace: workspace.Path, Branch: workspace.Branch, Credential: credential})
-	if err != nil || pushed.Status != "pushed" || pushed.Branch != workspace.Branch {
-		return result, fmt.Errorf("release branch push failed: %v", err)
-	}
-	if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != result.Commit+"\trefs/heads/"+workspace.Branch {
-		return result, fmt.Errorf("exact pushed release commit was not confirmed: %v", err)
+	if credential.CommitMode == CommitModeAPI {
+		// Check the release baseline immediately before GitHub creates the remote
+		// branch and its App-signed commit.
+		if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
+			return result, fmt.Errorf("release baseline changed before API publication: %v", err)
+		}
+		if operations.defaultBranch(ctx, credential, url) != defaultBranch {
+			return result, fmt.Errorf("remote default branch changed before API publication")
+		}
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		additions, deletions, err := apiReleaseFileChanges(expected)
+		if err != nil {
+			return result, err
+		}
+		if operations.publishAPI == nil {
+			return result, fmt.Errorf("GitHub App release publication is unavailable")
+		}
+		result.Commit, err = operations.publishAPI(ctx, workspace.Path, workspace.Branch, base, credential.App,
+			additions, deletions, "chore(release): prepare "+target)
+		if err != nil {
+			return result, fmt.Errorf("publish GitHub-signed release commit: %w", err)
+		}
+		if !validGitFetchOID(result.Commit) {
+			return result, fmt.Errorf("GitHub API publication did not return a valid release commit")
+		}
+		if err := workspace.ReconcilePublishedFruit(ctx, result.Commit); err != nil {
+			return result, fmt.Errorf("reconcile published release Fruit: %w", err)
+		}
+		if err := verifyReleaseCommit(ctx, workspace, result.Commit, expected, credential, url, operations.verifyGitHubSignature); err != nil {
+			return result, err
+		}
+		result.Checks = append(result.Checks, "GitHub-verified commit signature and exact committed release diff")
+	} else {
+		commit, err := operations.commit(ctx, GitCommitExecution{
+			Workspace: workspace.Path, Repository: repository, Substrate: substrate, Message: "chore(release): prepare " + target,
+			Paths: append([]string{}, releasePaths...), Credential: credential, ConfiguredBranch: defaultBranch,
+		})
+		if err != nil {
+			return result, err
+		}
+		result.Commit = commit.CommitHash
+		if commit.Status != "committed" || !validGitFetchOID(result.Commit) {
+			return result, fmt.Errorf("release commit was not created")
+		}
+		if err := verifyReleaseCommit(ctx, workspace, result.Commit, expected, credential, url, operations.verifyGitHubSignature); err != nil {
+			return result, err
+		}
+		result.Checks = append(result.Checks, "signed commit and exact committed release diff")
+		// Local-signing mode has not published the branch yet. Recheck remote
+		// evidence before its separate push operation.
+		if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
+			return result, fmt.Errorf("release baseline changed before push: %v", err)
+		}
+		if operations.defaultBranch(ctx, credential, url) != defaultBranch {
+			return result, fmt.Errorf("remote default branch changed before push")
+		}
+		if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != "" {
+			return result, fmt.Errorf("release branch is not proven absent before push: %v", err)
+		}
+		next("push")
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		pushed, err := operations.push(ctx, GitPushExecution{Workspace: workspace.Path, Branch: workspace.Branch, Credential: credential})
+		if err != nil || pushed.Status != "pushed" || pushed.Branch != workspace.Branch {
+			return result, fmt.Errorf("release branch push failed: %v", err)
+		}
 	}
 	next("draft-pr")
 	if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
 		return result, fmt.Errorf("release baseline changed before Draft PR: %v", err)
+	}
+	if operations.defaultBranch(ctx, credential, url) != defaultBranch {
+		return result, fmt.Errorf("remote default branch changed before Draft PR")
+	}
+	if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != result.Commit+"	refs/heads/"+workspace.Branch {
+		return result, fmt.Errorf("exact release commit was not confirmed before Draft PR: %v", err)
 	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -426,6 +479,23 @@ func expectedReleaseFiles(ctx context.Context, workspace RunWorkspace, current, 
 	return expected, nil
 }
 
+func apiReleaseFileChanges(expected map[string][]byte) ([]apiCommitFileAddition, []apiCommitFileDeletion, error) {
+	if len(expected) != len(releasePaths) {
+		return nil, nil, fmt.Errorf("release API publication requires the exact canonical release paths")
+	}
+	additions := make([]apiCommitFileAddition, 0, len(releasePaths))
+	for _, path := range releasePaths {
+		contents, ok := expected[path]
+		if !ok {
+			return nil, nil, fmt.Errorf("release API publication is missing %s", path)
+		}
+		additions = append(additions, apiCommitFileAddition{
+			Path: path, Contents: base64.StdEncoding.EncodeToString(contents),
+		})
+	}
+	return additions, []apiCommitFileDeletion{}, nil
+}
+
 func verifyReleaseDiff(ctx context.Context, workspace RunWorkspace, expected map[string][]byte) error {
 	head, err := runGitCommand(ctx, workspace.Path, "rev-parse", "HEAD")
 	if err != nil || head != workspace.BaseCommit {
@@ -468,10 +538,14 @@ func verifyReleaseDiff(ctx context.Context, workspace RunWorkspace, expected map
 	return nil
 }
 
-func verifyReleaseCommit(ctx context.Context, workspace RunWorkspace, commit string, expected map[string][]byte, credential ResolvedCredential) error {
+func verifyReleaseCommit(ctx context.Context, workspace RunWorkspace, commit string, expected map[string][]byte, credential ResolvedCredential, originURL string, verifyGitHubSignature func(context.Context, AppCredential, string, string) error) error {
 	head, err := runGitCommand(ctx, workspace.Path, "rev-parse", "HEAD")
 	if err != nil || head != commit {
-		return fmt.Errorf("signed release commit is not the workspace HEAD")
+		return fmt.Errorf("release commit is not the workspace HEAD")
+	}
+	branch, err := runGitCommand(ctx, workspace.Path, "branch", "--show-current")
+	if err != nil || branch != workspace.Branch {
+		return fmt.Errorf("release commit is not on the owned release branch")
 	}
 	parent, err := runGitCommand(ctx, workspace.Path, "rev-list", "--parents", "-n", "1", commit)
 	if err != nil || parent != commit+" "+workspace.BaseCommit {
@@ -498,7 +572,14 @@ func verifyReleaseCommit(ctx context.Context, workspace RunWorkspace, commit str
 			return fmt.Errorf("committed release content differs at %s", path)
 		}
 	}
-	if _, err := runGitCommand(ctx, workspace.Path, append(signingGitConfigArgs(credential.Sign), "verify-commit", commit)...); err != nil {
+	if credential.CommitMode == CommitModeAPI {
+		if verifyGitHubSignature == nil {
+			return fmt.Errorf("GitHub commit signature verification is unavailable")
+		}
+		if err := verifyGitHubSignature(ctx, credential.App, originURL, commit); err != nil {
+			return fmt.Errorf("release commit GitHub signature could not be verified: %w", err)
+		}
+	} else if _, err := runGitCommand(ctx, workspace.Path, append(signingGitConfigArgs(credential.Sign), "verify-commit", commit)...); err != nil {
 		return fmt.Errorf("release commit signature could not be verified: %w", err)
 	}
 	return requireReleaseClean(ctx, workspace.Path)
