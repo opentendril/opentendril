@@ -74,7 +74,7 @@ identity or credential.
 Do **not** pipe the installer into `sudo sh`.
 
 ```bash
-RELEASE=v0.5.3
+RELEASE=v0.5.4
 curl -fsSL -o install.sh \
   "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/install.sh"
 curl -fsSL -o checksums.txt \
@@ -85,7 +85,7 @@ grep 'install.sh$' checksums.txt | sha256sum -c
 Read the verified `install.sh` before privileged execution. Then:
 
 ```bash
-RELEASE=v0.5.3
+RELEASE=v0.5.4
 sudo sh install.sh \
   --governed \
   --pollinator-user <ordinary-user> \
