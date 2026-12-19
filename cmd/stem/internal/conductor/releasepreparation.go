@@ -107,9 +107,6 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	if err != nil || remote.identity != releaseOrigin || remote.transport != "https" {
 		return core.ReleasePreparationResult{}, fmt.Errorf("release preparation requires the canonical OpenTendril HTTPS origin")
 	}
-	if spec.Branch != "" && spec.Branch != "main" {
-		return core.ReleasePreparationResult{}, fmt.Errorf("release Substrate must use its main branch")
-	}
 	repository, err := ResolveSubstrateWorkspace(substrate, spec)
 	if err != nil {
 		return core.ReleasePreparationResult{}, err
@@ -128,7 +125,7 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 	if err := verifyReleaseOrigin(ctx, repository, remote); err != nil {
 		return core.ReleasePreparationResult{}, err
 	}
-	return runReleasePreparation(ctx, substrate, repository, spec.URL, credential, opts, releasePreparationOperations{
+	operations := releasePreparationOperations{
 		fetch: RunGitFetch, defaultBranch: resolveDefaultBranchFromAPI,
 		commit: RunGitCommit,
 		push: func(ctx context.Context, input GitPushExecution) (GitPushResult, error) {
@@ -143,7 +140,18 @@ func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptio
 			}
 			return RunGitPullRequest(ctx, input)
 		},
-	})
+	}
+	defaultBranch := operations.defaultBranch(ctx, credential, spec.URL)
+	if defaultBranch == "" {
+		return core.ReleasePreparationResult{}, fmt.Errorf("the remote default branch could not be resolved")
+	}
+	if err := validateBranchName(defaultBranch); err != nil {
+		return core.ReleasePreparationResult{}, fmt.Errorf("the resolved remote default branch is invalid: %w", err)
+	}
+	if spec.Branch != "" && spec.Branch != defaultBranch {
+		return core.ReleasePreparationResult{}, fmt.Errorf("release Substrate branch must match the resolved remote default branch")
+	}
+	return runReleasePreparation(ctx, substrate, repository, spec.URL, defaultBranch, credential, opts, operations)
 }
 
 // Check both local and effective fetch/push URLs before credentials or scripts
@@ -170,7 +178,7 @@ func verifyReleaseOrigin(ctx context.Context, repository string, remote gitFetch
 	return nil
 }
 
-func runReleasePreparation(ctx context.Context, substrate, repository, url string, credential ResolvedCredential, opts SequenceRunOptions, operations releasePreparationOperations) (result core.ReleasePreparationResult, err error) {
+func runReleasePreparation(ctx context.Context, substrate, repository, url, defaultBranch string, credential ResolvedCredential, opts SequenceRunOptions, operations releasePreparationOperations) (result core.ReleasePreparationResult, err error) {
 	start := time.Now()
 	phase := "validate"
 	if opts.Stdout == nil {
@@ -216,15 +224,16 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 	if err := requireReleaseClean(ctx, repository); err != nil {
 		return result, err
 	}
-	if operations.defaultBranch(ctx, credential, url) != "main" {
-		return result, fmt.Errorf("the remote default branch must be confirmed as main")
+	if err := validateBranchName(defaultBranch); err != nil {
+		return result, fmt.Errorf("resolved remote default branch is invalid: %w", err)
 	}
 	if _, err := operations.fetch(ctx, GitFetchExecution{Repository: repository, Substrate: substrate, URL: url, Credential: credential}); err != nil {
-		return result, fmt.Errorf("synchronize remote main: %w", err)
+		return result, fmt.Errorf("synchronize remote default branch: %w", err)
 	}
-	base, err := runGitCommand(ctx, repository, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+	remoteBranchRef := "refs/remotes/origin/" + defaultBranch
+	base, err := runGitCommand(ctx, repository, "rev-parse", "--verify", remoteBranchRef+"^{commit}")
 	if err != nil || !validGitFetchOID(base) {
-		return result, fmt.Errorf("remote main commit is unavailable")
+		return result, fmt.Errorf("remote default branch commit is unavailable")
 	}
 	result.BaseCommit = base
 	next("isolate")
@@ -250,7 +259,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 	if err := requireReleaseClean(ctx, workspace.Path); err != nil {
 		return result, err
 	}
-	// The canonical script and Makefile are from the exact fetched main
+	// The canonical script and Makefile are from the exact fetched default-branch
 	// commit, not the mutable Sequence declaration or the caller's checkout.
 	for _, path := range append(append([]string{}, releasePaths...), "scripts/release-version.sh", "Makefile") {
 		info, err := os.Lstat(filepath.Join(workspace.Path, path))
@@ -294,7 +303,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 		}
 		state, err := helper("publication-state", base)
 		if err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
-			return fmt.Errorf("release baseline or remote main no longer authorizes first publication: %v", err)
+			return fmt.Errorf("release baseline or remote default branch no longer authorizes first publication: %v", err)
 		}
 		if err := verifyReleaseDiff(ctx, workspace, expected); err != nil {
 			return err
@@ -329,7 +338,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 	next("commit")
 	commit, err := operations.commit(ctx, GitCommitExecution{
 		Workspace: workspace.Path, Repository: repository, Substrate: substrate, Message: "chore(release): prepare " + target,
-		Paths: append([]string{}, releasePaths...), Credential: credential, ConfiguredBranch: "main",
+		Paths: append([]string{}, releasePaths...), Credential: credential, ConfiguredBranch: defaultBranch,
 	})
 	if err != nil {
 		return result, err
@@ -346,7 +355,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 	if state, err := helper("publication-state", base); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
 		return result, fmt.Errorf("release baseline changed before push: %v", err)
 	}
-	if operations.defaultBranch(ctx, credential, url) != "main" {
+	if operations.defaultBranch(ctx, credential, url) != defaultBranch {
 		return result, fmt.Errorf("remote default branch changed before push")
 	}
 	if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != "" {
@@ -371,7 +380,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 		return result, ctx.Err()
 	}
 	pr, err := operations.pr(ctx, GitPRExecution{
-		Workspace: workspace.Path, Head: workspace.Branch, Base: "main", Draft: true, Credential: credential,
+		Workspace: workspace.Path, Head: workspace.Branch, Base: defaultBranch, Draft: true, Credential: credential,
 		Title: "chore(release): prepare " + target,
 		Body:  fmt.Sprintf("Prepare OpenTendril %s from %s.\n\nVerification: %s.\n\nDeterministic release-preparation Sequence; inference calls: 0. Merge and publication remain Botanist-controlled.", target, base, strings.Join(result.Checks, ", ")),
 	})
@@ -379,7 +388,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url strin
 		return result, err
 	}
 	result.PRURL = pr.URL
-	if pr.Status != "created" || !pr.Draft || pr.Number <= 0 || pr.URL == "" || pr.Head != workspace.Branch || pr.Base != "main" {
+	if pr.Status != "created" || !pr.Draft || pr.Number <= 0 || pr.URL == "" || pr.Head != workspace.Branch || pr.Base != defaultBranch {
 		return result, fmt.Errorf("a new Draft PR with the exact release head and base was not confirmed")
 	}
 	return result, nil

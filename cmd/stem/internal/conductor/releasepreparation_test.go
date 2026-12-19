@@ -103,7 +103,7 @@ func TestReleasePreparationRealBumpAndSignedDelivery(t *testing.T) {
 	operations, calls := fixtureReleaseOperations(t, origin)
 	var output bytes.Buffer
 	for _, run := range []struct{ bump, old, next string }{{"", "0.5.4", "0.5.5"}, {"minor", "0.5.5", "0.6.0"}} {
-		result, err := runReleasePreparation(ctx, "core", repo, origin, credential, SequenceRunOptions{Bump: run.bump, Stdout: &output}, operations)
+		result, err := runReleasePreparation(ctx, "core", repo, origin, "main", credential, SequenceRunOptions{Bump: run.bump, Stdout: &output}, operations)
 		if err != nil {
 			t.Fatalf("release preparation failed: %v\n%s", err, output.String())
 		}
@@ -133,7 +133,7 @@ func TestReleasePreparationHaltsBeforeDelivery(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			repo, origin, credential := releaseFixture(t, test.makefile)
 			ops, calls := fixtureReleaseOperations(t, origin)
-			result, err := runReleasePreparation(context.Background(), "core", repo, origin, credential, SequenceRunOptions{Bump: test.bump}, ops)
+			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{Bump: test.bump}, ops)
 			if err == nil || result.Commit != "" || result.PRURL != "" || slices.Contains(*calls, "commit") || slices.Contains(*calls, "push") || slices.Contains(*calls, "pr") {
 				t.Fatalf("unsafe result %+v, calls %v, error %v", result, *calls, err)
 			}
@@ -150,7 +150,7 @@ func TestReleasePreparationReportsDeliveryFailure(t *testing.T) {
 		*calls = append(*calls, "pr")
 		return GitPRResult{}, errors.New("forge unavailable")
 	}
-	result, err := runReleasePreparation(context.Background(), "core", repo, origin, credential, SequenceRunOptions{}, ops)
+	result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{}, ops)
 	if err == nil || result.Commit == "" || result.Branch == "" || result.PRURL != "" || !strings.Contains(err.Error(), result.Commit) {
 		t.Fatalf("partial delivery evidence missing: %+v %v", result, err)
 	}

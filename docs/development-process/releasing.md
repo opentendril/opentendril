@@ -146,7 +146,8 @@ The existing manual path remains available:
    git push -u origin HEAD
    ```
 
-   Do not push directly to `main` or automate merge.
+   Do not push directly to the repository's resolved default branch. Do not automate pull request creation or
+   merge except through the fixed, Botanist-invoked `release-preparation` Sequence.
 
 9. Wait for the normal required checks and maintainer review.
 
