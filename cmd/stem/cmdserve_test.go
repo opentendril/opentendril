@@ -822,6 +822,20 @@ func serveMuxRequest(mux http.Handler, method, target, body string, headers map[
 	return response
 }
 
+func TestWorkAdmissionControlIsNotAPollinatorRouteOrCapability(t *testing.T) {
+	service := core.NewService(nil).WithWorkAdmission(core.NewWorkAdmission())
+	fixture := newRemoteMuxTestFixture(t, "", service)
+	response := serveMuxRequest(fixture.mux, http.MethodPost, "/v1/lifecycle/work-admission", `{"action":"close"}`, nil)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("remote Pollinator route status = %d, want 404 (%s)", response.Code, response.Body.String())
+	}
+	for _, capability := range service.Capabilities() {
+		if strings.Contains(capability.Name, "lifecycle") || strings.Contains(capability.Name, "work.admission") {
+			t.Fatalf("installation authority leaked into governed capabilities: %+v", capability)
+		}
+	}
+}
+
 // Issue finding 1: the Stem must never serve its API unauthenticated.
 func TestWithAPIKeyAuthNeverFailsOpen(t *testing.T) {
 	called := false

@@ -103,9 +103,10 @@ jobs:
       #
       # install.sh is staged from the tracked first-party installer. Do not
       # generate or maintain a second installer implementation. The staged
-      # bytes must match the tracked file. checksums.txt covers the four
-      # platform archives, Greenhouse archive, and install.sh. GitHub Release
-      # remains the terminal public distribution surface.
+      # bytes must match the tracked file. The root-controlled upgrade entry
+      # point is staged alongside it. checksums.txt covers the four platform
+      # archives, Greenhouse archive, install.sh, and tendril-upgrade.sh.
+      # GitHub Release remains the terminal public distribution surface.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

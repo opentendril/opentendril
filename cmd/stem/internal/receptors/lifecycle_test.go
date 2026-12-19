@@ -132,3 +132,44 @@ func TestLifecycleHandlerIncludesPrivateReleaseObservation(t *testing.T) {
 		t.Fatalf("release observation = %+v, want %+v", response.Release, want)
 	}
 }
+
+func TestLifecycleHandlerReportsAndControlsWorkAdmission(t *testing.T) {
+	gate := core.NewWorkAdmission()
+	handler := NewLifecycleHandler(&lifecycleObserverStub{}).WithWorkAdmission(gate)
+	closeRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"close"}`))
+	closeResponse := httptest.NewRecorder()
+	handler.HandleWorkAdmission(closeResponse, closeRequest)
+	if closeResponse.Code != http.StatusOK {
+		t.Fatalf("close status = %d, want 200 (%s)", closeResponse.Code, closeResponse.Body.String())
+	}
+	var closed core.WorkAdmissionSnapshot
+	if err := json.Unmarshal(closeResponse.Body.Bytes(), &closed); err != nil {
+		t.Fatalf("decode close response: %v", err)
+	}
+	if closed.State != "closed" || closed.ActiveWork != 0 {
+		t.Fatalf("close response = %+v, want closed with no active work", closed)
+	}
+	if _, err := gate.CloseForUpgrade(); !errors.Is(err, core.ErrWorkAdmissionAlreadyClosed) {
+		t.Fatalf("second close = %v, want already-closed error", err)
+	}
+
+	openRequest := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"open"}`))
+	openResponse := httptest.NewRecorder()
+	handler.HandleWorkAdmission(openResponse, openRequest)
+	if openResponse.Code != http.StatusOK {
+		t.Fatalf("open status = %d, want 200 (%s)", openResponse.Code, openResponse.Body.String())
+	}
+	if got := gate.Snapshot(); got.State != "open" || got.ActiveWork != 0 {
+		t.Fatalf("snapshot after open = %+v, want open", got)
+	}
+}
+
+func TestLifecycleHandlerWorkAdmissionRejectsInvalidActions(t *testing.T) {
+	handler := NewLifecycleHandler(&lifecycleObserverStub{}).WithWorkAdmission(core.NewWorkAdmission())
+	request := httptest.NewRequest(http.MethodPost, "/v1/lifecycle/work-admission", strings.NewReader(`{"action":"install"}`))
+	response := httptest.NewRecorder()
+	handler.HandleWorkAdmission(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%s)", response.Code, response.Body.String())
+	}
+}

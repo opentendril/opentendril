@@ -1499,17 +1499,59 @@ EOF
   write_exec "${SHIM_DIR}/curl" <<EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
+socket_mode=0
 for arg in "\$@"; do
-  if [ "\$arg" = --unix-socket ]; then
-    printf 'CMD curl Stem-readiness %s\n' "\$*" >> "${events_file}"
-    if [ -f "${ROOT}/fail-readiness" ]; then
-      printf '503'
-      exit 1
-    fi
-    printf '200'
-    exit 0
-  fi
+  if [ "\$arg" = --unix-socket ]; then socket_mode=1; fi
 done
+if [ "\$socket_mode" -eq 1 ]; then
+  url=""
+  out=""
+  body=""
+  while [ \$# -gt 0 ]; do
+    case "\$1" in
+      --unix-socket|-o|--output|--data|--data-binary|--request|-X|--header|-H|--write-out|-w|--connect-timeout|--max-time|--proto)
+        option=\$1
+        case "\$option" in -o|--output) out=\$2 ;; --data|--data-binary) body=\$2 ;; esac
+        shift 2
+        ;;
+      --output=*) out=\${1#--output=}; shift ;;
+      --proto=*|-s|-S|--silent|--show-error|--fail) shift ;;
+      *) case "\$1" in -* ) shift ;; *) url=\$1; shift ;; esac ;;
+    esac
+  done
+  case "\$url" in
+    http://localhost/v1/lifecycle/work-admission)
+      action=open
+      case "\$body" in *'"close"'*) action=close ;; esac
+      printf 'CMD work-admission %s\n' "\$action" >> "${events_file}"
+      if [ "\$action" = close ] && [ -f "${ROOT}/state/active-work" ]; then
+        response='{"error":"active work prevents upgrade","state":"open","activeWork":1}'
+        status_code=409
+      else
+        if [ "\$action" = close ]; then
+          : > "${ROOT}/state/work-admission-closed"
+          response='{"state":"closed","activeWork":0}'
+        else
+          rm -f "${ROOT}/state/work-admission-closed"
+          response='{"state":"open","activeWork":0}'
+        fi
+        status_code=200
+      fi
+      if [ -n "\$out" ]; then printf '%s' "\$response" > "\$out"; fi
+      printf '%s' "\$status_code"
+      exit 0
+      ;;
+    *)
+      printf 'CMD curl Stem-readiness %s\n' "\$*" >> "${events_file}"
+      if [ -f "${ROOT}/fail-readiness" ]; then
+        printf '503'
+        exit 1
+      fi
+      printf '200'
+      exit 0
+      ;;
+  esac
+fi
 out=""
 url=""
 while [ \$# -gt 0 ]; do
@@ -2712,12 +2754,15 @@ seed_durable_stem_state() {
     "${HOSTFS}/home/tendril/.tendril/substrates/myrepo" \
     "${HOSTFS}/home/tendril/.tendril/workspaces" \
     "${HOSTFS}/home/tendril/.tendril/run-workspaces" \
-    "${ROOT}/meta/owners"
+    "${ROOT}/meta/owners" \
+    "${ROOT}/meta/groups"
   printf 'SENTINEL-ENV\n' >"${HOSTFS}/home/tendril/.env"
   printf 'SENTINEL-DOT\n' >"${HOSTFS}/home/tendril/.tendril/marker"
   printf 'SENTINEL-KEY\n' >"${HOSTFS}/home/tendril/.tendril/app.pem"
   printf 'SENTINEL-GRANT\n' >"${HOSTFS}/home/tendril/.tendril/grants.yaml"
   printf 'SENTINEL-CRED\n' >"${HOSTFS}/home/tendril/.tendril/credentials"
+  printf '%064d\n' 1 >"${HOSTFS}/home/tendril/.tendril/api-key"
+  chmod 0600 "${HOSTFS}/home/tendril/.tendril/api-key"
   printf 'SENTINEL-SUB\n' >"${HOSTFS}/home/tendril/substrates.yaml"
   printf 'SENTINEL-REPO\n' >"${HOSTFS}/home/tendril/.tendril/substrates/myrepo/HEAD"
   printf 'SENTINEL-WS\n' >"${HOSTFS}/home/tendril/.tendril/workspaces/ws1"
@@ -2725,6 +2770,8 @@ seed_durable_stem_state() {
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.env"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.tendril"
+  printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.tendril%api-key"
+  printf 'tendril\n' >"${ROOT}/meta/groups/%home%tendril%.tendril%api-key"
 }
 
 assert_durable_untouched() {
@@ -4546,12 +4593,35 @@ prepare_upgrade_host
 touch "${ROOT}/state/active/tendril.service"
 run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
 if [ "${status}" -eq 0 ] \
+  && events_match '^CMD work-admission close$' \
   && events_match '^CMD systemctl stop tendril.service' \
   && events_match '^CMD systemctl start tendril.service' \
+  && events_match '^CMD work-admission open$' \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
   && [ -f "${ROOT}/state/active/tendril.service" ]; then
-  pass "active Stem is restarted and verified active"
+  pass "active Stem admission is closed through shutdown and restored after restart"
 else
-  fail "active Stem is restarted and verified active" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fail "active Stem admission is closed through shutdown and restored after restart" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/active-work"
+old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "active work refuses upgrade and restores normal admission before shutdown"
+else
+  fail "active work refuses upgrade and restores normal admission before shutdown" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -5715,6 +5785,24 @@ if [ "${status}" -eq 0 ] \
   pass "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client"
 else
   fail "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/active-work"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_remote_git_upgrade_installer --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'active work prevents upgrade' "${stderr_file}" \
+  && events_match '^CMD work-admission close$' \
+  && events_match '^CMD work-admission open$' \
+  && ! events_match '^CMD systemctl stop tendril.service' \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ ! -f "${ROOT}/state/work-admission-closed" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "remote-git active work refuses upgrade and restores admission before shutdown"
+else
+  fail "remote-git active work refuses upgrade and restores admission before shutdown" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case

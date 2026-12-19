@@ -95,6 +95,11 @@ func (s *Service) SequenceList(ctx context.Context) ([]string, error) {
 // states, so adapters can render a summary alongside the error exactly as the
 // legacy surfaces did.
 func (s *Service) SequenceRun(ctx context.Context, in SequenceRunInput) (SequenceRunResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return SequenceRunResult{}, err
+	}
+	defer lease.release()
 	if err := s.refuseRemoteGitExecution(CapSequenceGrow); err != nil {
 		return SequenceRunResult{}, err
 	}

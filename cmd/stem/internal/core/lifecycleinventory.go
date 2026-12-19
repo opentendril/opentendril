@@ -36,6 +36,7 @@ type LifecycleInventory struct {
 	Fruit               []FruitInventoryItem       `json:"fruit"`
 	RunWorkspaces       []RunWorkspaceReport       `json:"runWorkspaces"`
 	DelegatedWorkspaces []DelegatedWorkspaceReport `json:"delegatedWorkspaces"`
+	WorkAdmission       *WorkAdmissionSnapshot     `json:"workAdmission,omitempty"`
 }
 
 // ObserveLifecycleInventory reads the three lifecycle sources. A failure in

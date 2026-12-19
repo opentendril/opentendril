@@ -142,6 +142,11 @@ func (s *Service) WithSprout(operations SproutOperations) *Service {
 // the session's provider/model/genotype/substrate preferences to the sprout),
 // and runs it to completion via the injected execution port.
 func (s *Service) SproutRun(ctx context.Context, in SproutRunInput) (SproutRunResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return SproutRunResult{}, err
+	}
+	defer lease.release()
 	if err := s.refuseRemoteGitExecution(CapSproutGrow); err != nil {
 		return SproutRunResult{}, err
 	}

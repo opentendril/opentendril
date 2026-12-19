@@ -1012,6 +1012,7 @@ for archive in \
   opentendril-darwin-amd64.tar.gz \
   opentendril-darwin-arm64.tar.gz \
   opentendril-greenhouse-linux-amd64.tar.gz \
+  tendril-upgrade.sh \
   checksums.txt
 do
   if grep -q "${archive}" "${release_yml}"; then
@@ -1033,11 +1034,12 @@ want_published_assets="$(printf '%s\n' \
   opentendril-darwin-arm64.tar.gz \
   opentendril-greenhouse-linux-amd64.tar.gz \
   opentendril-linux-amd64.tar.gz \
-  opentendril-linux-arm64.tar.gz | sort)"
+  opentendril-linux-arm64.tar.gz \
+  tendril-upgrade.sh | sort)"
 if [ "${published_assets}" = "${want_published_assets}" ]; then
-  pass "GitHub Release asset list contains exactly the seven verified assets"
+  pass "GitHub Release asset list contains exactly the eight verified assets"
 else
-  fail "GitHub Release asset list contains exactly the seven verified assets" \
+  fail "GitHub Release asset list contains exactly the eight verified assets" \
     "assets=$(printf '%s' "${published_assets}" | tr '\n' ' ')"
 fi
 

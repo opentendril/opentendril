@@ -224,6 +224,8 @@ func runServeCmd(ctx context.Context, args []string) {
 	// sequence, and sprout/run capabilities; the REST, MCP, and CLI surfaces
 	// are adapters that route through this one service.
 	coreSvc := buildServeCore(sessions, tendrilDir, history, bus).WithDeploymentPosture(deploymentPosture)
+	workAdmission := core.NewWorkAdmission()
+	coreSvc.WithWorkAdmission(workAdmission)
 	if err := reconcileServeSeedWork(ctx, coreSvc, history); err != nil {
 		log.Fatalf("❌ Failed to reconcile orphaned Seed continuation state: %v", err)
 	}
@@ -256,6 +258,7 @@ func runServeCmd(ctx context.Context, args []string) {
 		PendingStore:    pendingStore,
 		AdminKey:        adminKey,
 		ReleaseObserver: releaseObserver,
+		WorkAdmission:   workAdmission,
 	}
 	mux := buildServeMux(deps)
 	var remoteListener net.Listener
@@ -1102,6 +1105,7 @@ type serveDependencies struct {
 	PendingStore    *core.PendingConfirmationStore
 	AdminKey        string
 	ReleaseObserver interface{ Snapshot() release.Observation }
+	WorkAdmission   *core.WorkAdmission
 }
 
 // buildRemoteServeMux projects only the Pollinator-facing public routes. It
@@ -1211,8 +1215,14 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 
 	// Lifecycle inventory is a Botanist-only read. It is absent from the
 	// public mux, governed capabilities, and MCP.
-	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService).WithReleaseObserver(deps.ReleaseObserver)
+	lifecycleHandler := receptors.NewLifecycleHandler(deps.CoreService).
+		WithReleaseObserver(deps.ReleaseObserver).
+		WithWorkAdmission(deps.WorkAdmission)
 	registerBotanistRoute(mux, deps, "GET /v1/lifecycle", lifecycleHandler.Handle)
+	// Installation quiescence is a Botanist API-key control, not delegated
+	// command authority. Keep it outside Core capabilities and the Pollinator
+	// projection; only the root-owned installer entrypoint uses this route.
+	mux.HandleFunc("POST /v1/lifecycle/work-admission", withAPIKeyAuth(deps.AdminKey, lifecycleHandler.HandleWorkAdmission))
 
 	// Genome REST API (adapter, slice 1).
 	genomeHandler := receptors.NewGenomeHandler(deps.CoreService)

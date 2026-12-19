@@ -50,6 +50,7 @@ func TestWriteCoreErr_ContinuationFailures(t *testing.T) {
 		err  error
 		want int
 	}{
+		{core.ErrWorkAdmissionClosed, http.StatusServiceUnavailable},
 		{core.ErrContinuationInvalid, http.StatusBadRequest},
 		{core.ErrSeedIdempotencyKeyRequired, http.StatusBadRequest},
 		{core.ErrContinuationTargetNotFound, http.StatusNotFound},

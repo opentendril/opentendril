@@ -1478,6 +1478,11 @@ sudo tendril upgrade
 
 It reports the installed Stem version, latest known stable version, and
 deployment posture. A newer release requires typing `upgrade` at the terminal.
+Before replacing an active Stem, the installer closes Core work admission and
+checks its existing execution leases. If work is active, the upgrade is refused
+and normal admission is restored without stopping the service. Once the check
+finds no active work, admission stays closed through shutdown; a failed upgrade
+restores it with the service rollback/restart.
 The selected release's `install.sh` is downloaded and checked against that
 release's SHA-256 manifest before the existing posture-specific installer path
 runs. Release discovery failure, a current version, a downgrade, or a declined

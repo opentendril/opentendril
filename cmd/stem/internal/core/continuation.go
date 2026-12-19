@@ -438,6 +438,11 @@ func (s *Service) AcceptContinuation(ctx context.Context, in ContinuationInput) 
 // continued intent through AcceptContinuation and returns the safe
 // Pollinator-facing identity/order/state result.
 func (s *Service) ContinuePhytomer(ctx context.Context, in ContinuationInput) (ContinuationResult, error) {
+	lease, err := s.admitWork()
+	if err != nil {
+		return ContinuationResult{}, err
+	}
+	defer lease.release()
 	if err := s.refuseRemoteGitExecution(CapContinuePhytomer); err != nil {
 		return ContinuationResult{}, err
 	}

@@ -61,6 +61,7 @@ UPGRADE_STATE_DIR="/var/lib/opentendril-upgrade"
 UPGRADE_ACTIVE_MARKER="${UPGRADE_STATE_DIR}/active"
 GREENHOUSE_CONTAINER="opentendril-greenhouse"
 GREENHOUSE_SOCKET="/var/lib/opentendril-transport/stem.sock"
+STEM_API_KEY_FILE="${STEM_HOME}/.tendril/api-key"
 RELEASE_GIT_URL="https://github.com/opentendril/opentendril.git"
 SOURCE_RAW_ROOT="https://raw.githubusercontent.com/opentendril/opentendril"
 
@@ -89,6 +90,68 @@ APT_LOCK_MAX_WAIT_SECONDS=$((APT_LOCK_RETRY_DELAY_SECONDS * APT_LOCK_MAX_RETRIES
 die() {
   printf 'install.sh: %s\n' "$*" >&2
   exit 1
+}
+
+request_stem_work_admission() {
+  _action=$1
+  case "$_action" in close|open) ;; *) return 2 ;; esac
+  [ -n "${workdir:-}" ] || return 1
+  [ ! -L "$STEM_API_KEY_FILE" ] && fs_is_file "$STEM_API_KEY_FILE" &&
+    [ "$(fs_owner "$STEM_API_KEY_FILE")" = "$STEM_USER" ] &&
+    [ "$(fs_group "$STEM_API_KEY_FILE")" = "$STEM_USER" ] &&
+    [ "$(fs_mode "$STEM_API_KEY_FILE")" = 600 ] || {
+      printf 'Stem Botanist key is missing or not private and Stem-owned\n' >&2
+      return 1
+    }
+  _api_key=$(cat "$STEM_API_KEY_FILE") || return 1
+  printf '%s\n' "$_api_key" | grep -Eq '^[0-9a-fA-F]{64}$' || {
+    printf 'Stem Botanist key is not a stored 256-bit key; cannot quiesce work admission\n' >&2
+    return 1
+  }
+  _header_file="${workdir}/work-admission.headers"
+  _response_file="${workdir}/work-admission.response"
+  printf 'Authorization: Bearer %s\n' "$_api_key" >"$_header_file" || return 1
+  chmod 0600 "$_header_file" || return 1
+  _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" \
+    --connect-timeout 2 --max-time 5 --silent --show-error \
+    --request POST --header "@${_header_file}" \
+    --header 'Content-Type: application/json' \
+    --data "{\"action\":\"${_action}\"}" \
+    --output "$_response_file" --write-out '%{http_code}' \
+    http://localhost/v1/lifecycle/work-admission) || return 1
+  python3 - "$_action" "$_status" "$_response_file" <<'PY'
+import json
+import sys
+
+action, status, path = sys.argv[1:]
+try:
+    with open(path, "rb") as response_file:
+        response = json.load(response_file)
+except Exception as error:
+    print("invalid Stem work-admission response: " + str(error), file=sys.stderr)
+    raise SystemExit(1)
+
+expected = "closed" if action == "close" else "open"
+if status != "200":
+    print(response.get("error", "Stem returned HTTP " + status), file=sys.stderr)
+    raise SystemExit(1)
+if response.get("state") != expected:
+    print("Stem returned unexpected work-admission state", file=sys.stderr)
+    raise SystemExit(1)
+if action == "close" and response.get("activeWork") != 0:
+    print("Stem reported active work", file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+
+restore_stem_work_admission() {
+  [ "${stem_work_admission_attempted:-0}" -eq 1 ] || return 0
+  if systemctl is-active --quiet tendril.service; then
+    if ! request_stem_work_admission open; then
+      printf 'install.sh: could not restore Stem work admission; inspect tendril.service before retrying\n' >&2
+    fi
+  fi
+  stem_work_admission_attempted=0
 }
 
 cleanup() {
@@ -2319,6 +2382,7 @@ install_remote_git_upgrade() {
   require_cmd systemctl
   require_cmd cmp
   require_cmd git
+  require_cmd python3
 
   governed_upgrade_started=0
   governed_upgrade_finished=0
@@ -2331,6 +2395,7 @@ install_remote_git_upgrade() {
   rollback_had_posture_file=0
   rollback_greenhouse_state_captured=0
   was_active=0
+  stem_work_admission_attempted=0
   upgrade_mcp=0
   mcp_dest=""
   upgrade_failed_msg=""
@@ -2358,6 +2423,11 @@ install_remote_git_upgrade() {
 
   if systemctl is-active --quiet tendril.service; then
     was_active=1
+  fi
+
+  if [ "$was_active" -eq 1 ]; then
+    stem_work_admission_attempted=1
+    request_stem_work_admission close || die "active work prevents upgrade or Stem work admission could not be quiesced"
   fi
 
   governed_upgrade_started=1
@@ -2472,12 +2542,14 @@ install_local() {
 
 governed_upgrade_cleanup() {
   if [ "${governed_upgrade_finished:-0}" -eq 1 ]; then
+    restore_stem_work_admission
     cleanup
     return
   fi
   if [ "${governed_upgrade_started:-0}" -eq 1 ] && [ "${governed_upgrade_rolled_back:-0}" -ne 1 ]; then
     rollback_upgrade
   fi
+  restore_stem_work_admission
   if [ "${rollback_failed:-0}" -eq 1 ]; then
     return 0
   fi
@@ -2966,6 +3038,7 @@ install_governed_upgrade() {
   legacy_migration=0
   admin_override=0
   was_active=0
+  stem_work_admission_attempted=0
   upgrade_mcp=0
   mcp_dest=""
   upgrade_failed_msg=""
@@ -3024,6 +3097,11 @@ install_governed_upgrade() {
 
   if systemctl is-active --quiet tendril.service; then
     was_active=1
+  fi
+
+  if [ "$was_active" -eq 1 ]; then
+    stem_work_admission_attempted=1
+    request_stem_work_admission close || die "active work prevents upgrade or Stem work admission could not be quiesced"
   fi
 
   posture_class=$POSTURE_FULL
