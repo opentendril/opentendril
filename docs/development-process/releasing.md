@@ -60,8 +60,8 @@ release publication.
 
 The `release-preparation` Sequence is the automated preparation path. From a
 clean OpenTendril checkout with a writable configured Substrate (named `core`
-by default), local signed-commit identity and a GitHub App or PAT for Draft PR
-delivery, run:
+by default), with either a configured local signed-commit identity or GitHub App
+`commit: api` mode, and a GitHub App or PAT for Draft PR delivery, run:
 
 ```bash
 tendril sequence grow release-preparation
@@ -71,7 +71,8 @@ It defaults to the next patch version. To choose a different increment or
 configured Substrate alias, use `--bump minor`, `--bump major`, or
 `--substrate <alias>`. No explicit version number is required. The Substrate
 must resolve to the canonical OpenTendril HTTPS origin and its remote default
-branch must be `main`. Local signature verification, Go, Make and Docker must
+branch must be `main`. Local signature verification (for local commit mode),
+GitHub signature verification (for API commit mode), Go, Make and Docker must
 be available for the existing checks.
 
 For the first release using this capability, build the Stem from synchronized
@@ -81,8 +82,11 @@ instead of relying on an older installed Stem.
 
 The synchronous, Botanist-invoked Sequence uses an isolated RunWorkspace from
 fetched `main`, the canonical release helper and `make check-all`. It creates
-a signed preparation commit, pushes its unique branch, and may create a Draft
-PR only after the checks pass. It never merges a pull request or publishes a
+a signed preparation commit and verifies its exact changes and signature.
+Local commit mode pushes its unique branch; GitHub App `commit: api` mode
+publishes the commit remotely and reconciles the isolated workspace without a
+redundant push. It may create a Draft PR only after the checks pass. It never
+merges a pull request or publishes a
 release; publication remains an explicit maintainer action. The result reports
 the target version, base commit, branch, commit, PR URL, checks, elapsed time
 and zero inference calls. It does not modify the source checkout, execute a

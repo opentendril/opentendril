@@ -1490,6 +1490,10 @@ type githubCommitResponse struct {
 		Tree    struct {
 			SHA string `json:"sha"`
 		} `json:"tree"`
+		Verification struct {
+			Verified bool   `json:"verified"`
+			Reason   string `json:"reason"`
+		} `json:"verification"`
 	} `json:"commit"`
 	Parents []struct {
 		SHA string `json:"sha"`
@@ -1639,6 +1643,29 @@ func githubFruitRefPath(owner, repo, branch string) string {
 
 func githubFruitCommitPath(owner, repo, oid string) string {
 	return fmt.Sprintf("/repos/%s/%s/git/commits/%s", owner, repo, oid)
+}
+
+// verifyGitHubCommitSignature asks GitHub for its authoritative verification
+// result for an API-published commit.
+func verifyGitHubCommitSignature(ctx context.Context, app AppCredential, originURL, oid string) error {
+	owner, repo, err := parseOwnerRepo(originURL)
+	if err != nil {
+		return fmt.Errorf("resolve GitHub repository for signature verification")
+	}
+	token, err := githubAppInstallationToken(ctx, app, originURL)
+	if err != nil {
+		return fmt.Errorf("authenticate GitHub App for signature verification")
+	}
+	var commit githubCommitResponse
+	found, err := githubReadREST(ctx, githubFruitCommitPath(owner, repo, oid), token, &commit)
+	if err != nil {
+		return fmt.Errorf("read GitHub commit verification")
+	}
+	if !found || strings.TrimSpace(commit.SHA) != oid ||
+		!commit.Commit.Verification.Verified || commit.Commit.Verification.Reason != "valid" {
+		return fmt.Errorf("GitHub did not verify the commit signature")
+	}
+	return nil
 }
 
 func githubFruitTreePath(owner, repo, oid string) string {
