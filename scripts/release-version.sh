@@ -497,7 +497,7 @@ main() {
       cmd_intended_tag
       ;;
     publication-state)
-      [ "$#" -eq 1 ] || die "publication-state requires exactly one source commit SHA"
+      [ "$#" -ge 1 ] && [ "$#" -le 2 ] || die "publication-state requires a source commit SHA and an optional resolved branch"
       cmd_publication_state "$@"
       ;;
     -h | --help | help | "")
