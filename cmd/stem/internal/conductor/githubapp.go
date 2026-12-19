@@ -16,9 +16,11 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // GitHub App authentication (Design RFC, method: app). The Stem signs a
@@ -174,6 +176,85 @@ type githubGraphQLError struct {
 	Message string `json:"message"`
 }
 
+var (
+	githubErrorURLPattern    = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	githubErrorSecretPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+\S+|bearer\s+\S+|x-access-token:[^@\s]+|gh[pousr]_[A-Za-z0-9_]{8,}|(?:token|password|secret|credential)\s*[=:]\s*[^,\s;]+)`)
+	githubErrorContentMarker = regexp.MustCompile(`(?i)(secret|private|prompt|credential|authorization|bearer)[-_ ]?(content|task|data|text)`)
+)
+
+// safeGitHubErrorDetail retains short, useful provider messages without
+// allowing response bodies, URLs, credentials, or task material to cross the
+// publication diagnostic boundary. Non-JSON response bodies are never used.
+func safeGitHubErrorDetail(value, installationToken string) string {
+	if value == "" {
+		return ""
+	}
+	if githubErrorContentMarker.MatchString(value) {
+		return ""
+	}
+	if installationToken != "" {
+		value = strings.ReplaceAll(value, installationToken, "[redacted]")
+	}
+	value = githubErrorURLPattern.ReplaceAllString(value, "[redacted URL]")
+	value = githubErrorSecretPattern.ReplaceAllString(value, "[redacted]")
+	value = strings.Map(func(char rune) rune {
+		if char < 0x20 && char != '\t' && char != '\n' && char != '\r' {
+			return -1
+		}
+		return char
+	}, value)
+	value = strings.Join(strings.Fields(value), " ")
+	if len(value) > 512 {
+		value = value[:512]
+		for !utf8.ValidString(value) {
+			value = value[:len(value)-1]
+		}
+	}
+	return strings.TrimSpace(value)
+}
+
+func safeGitHubResponseDetails(messages []string, installationToken string) string {
+	var details []string
+	seen := make(map[string]struct{}, len(messages))
+	for _, message := range messages {
+		detail := safeGitHubErrorDetail(message, installationToken)
+		if detail == "" {
+			continue
+		}
+		if _, exists := seen[detail]; exists {
+			continue
+		}
+		seen[detail] = struct{}{}
+		details = append(details, detail)
+		if len(details) == 3 {
+			break
+		}
+	}
+	return strings.Join(details, "; ")
+}
+
+func githubResponseErrorDetails(body []byte, installationToken string) string {
+	var payload struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return ""
+	}
+	messages := make([]string, 0, 1+len(payload.Errors))
+	if payload.Message != "" {
+		messages = append(messages, payload.Message)
+	}
+	for _, item := range payload.Errors {
+		if item.Message != "" {
+			messages = append(messages, item.Message)
+		}
+	}
+	return safeGitHubResponseDetails(messages, installationToken)
+}
+
 // githubRequestMetadata records only transport facts that are safe to use in
 // a publication decision. In particular, it never retains a request or
 // response body.
@@ -191,6 +272,7 @@ type githubRequestMetadata struct {
 type githubMutationError struct {
 	Operation string
 	Kind      string
+	Detail    string
 	githubRequestMetadata
 }
 
@@ -213,6 +295,12 @@ func ambiguousGitHubMutation(mutationErr *githubMutationError) bool {
 		return false
 	}
 	if mutationErr.ResponseReceived {
+		if mutationErr.StatusCode >= 400 && mutationErr.StatusCode <= 499 {
+			return false
+		}
+		if mutationErr.Kind == githubMutationTransport {
+			return true
+		}
 		return mutationErr.StatusCode >= 500 && mutationErr.StatusCode <= 599
 	}
 	return mutationErr.RequestWritten && mutationErr.Kind == githubMutationTransport
@@ -250,10 +338,23 @@ func (e *githubMutationError) Error() string {
 	default:
 		message = operation + " failed after the request may have reached GitHub"
 	}
-	if e.ResponseReceived && e.StatusCode >= 400 && e.StatusCode <= 499 {
-		if requestID := safeGitHubRequestID(e.RequestID); requestID != "" {
-			message += " (GitHub request " + requestID + ")"
+	metadata := make([]string, 0, 3)
+	if e.Kind != "" {
+		metadata = append(metadata, "classification "+e.Kind)
+	}
+	if e.ResponseReceived {
+		if statusCode := safeGitHubHTTPStatus(e.StatusCode); statusCode != 0 {
+			metadata = append(metadata, fmt.Sprintf("HTTP %d", statusCode))
 		}
+		if requestID := safeGitHubRequestID(e.RequestID); requestID != "" {
+			metadata = append(metadata, "GitHub request "+requestID)
+		}
+	}
+	if len(metadata) > 0 {
+		message += " (" + strings.Join(metadata, "; ") + ")"
+	}
+	if detail := safeGitHubErrorDetail(e.Detail, ""); detail != "" {
+		message += ": " + detail
 	}
 	return message
 }
@@ -303,7 +404,12 @@ func githubGraphQLPost(ctx context.Context, installationToken, query string, var
 		return metadata, &githubMutationError{Operation: "github GraphQL mutation", Kind: githubMutationTransport, githubRequestMetadata: metadata}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return metadata, &githubMutationError{Operation: "github GraphQL mutation", Kind: githubMutationHTTP, githubRequestMetadata: metadata}
+		return metadata, &githubMutationError{
+			Operation:             "github GraphQL mutation",
+			Kind:                  githubMutationHTTP,
+			Detail:                githubResponseErrorDetails(respBody, installationToken),
+			githubRequestMetadata: metadata,
+		}
 	}
 
 	var envelope struct {
@@ -314,7 +420,16 @@ func githubGraphQLPost(ctx context.Context, installationToken, query string, var
 		return metadata, &githubMutationError{Operation: "github GraphQL mutation", Kind: githubMutationMalformedResponse, githubRequestMetadata: metadata}
 	}
 	if len(envelope.Errors) > 0 {
-		return metadata, &githubMutationError{Operation: "github GraphQL mutation", Kind: githubMutationGraphQLError, githubRequestMetadata: metadata}
+		messages := make([]string, 0, len(envelope.Errors))
+		for _, item := range envelope.Errors {
+			messages = append(messages, item.Message)
+		}
+		return metadata, &githubMutationError{
+			Operation:             "github GraphQL mutation",
+			Kind:                  githubMutationGraphQLError,
+			Detail:                safeGitHubResponseDetails(messages, installationToken),
+			githubRequestMetadata: metadata,
+		}
 	}
 	if decodeInto != nil && len(envelope.Data) == 0 {
 		return metadata, &githubMutationError{Operation: "github GraphQL mutation", Kind: githubMutationPartialResponse, githubRequestMetadata: metadata}

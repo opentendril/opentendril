@@ -1382,20 +1382,24 @@ const (
 	apiFruitOutcomeTargetRefAbsent       = "target-ref-absent"
 	apiFruitOutcomeUnexpectedState       = "unexpected-target-state"
 	apiFruitOutcomeReconciliationFailure = "reconciliation-unavailable"
+	apiFruitOutcomeMutationFailed        = "mutation-failed"
+	apiFruitOutcomeMutationRejected      = "mutation-rejected"
 	apiFruitOutcomeRetryExhausted        = "retry-exhausted"
 )
 
 // apiFruitPublicationFailure is the safe failure descriptor shared by the
-// managed Sprout and Seed publication paths. Its fields contain only bounded
-// state-machine values and an optional GitHub request ID; upstream bodies and
-// request contents never cross this boundary.
+// managed Sprout and Seed publication paths. Its fields contain bounded
+// state-machine values, a sanitized GitHub message, and safe request metadata;
+// raw upstream bodies and request contents never cross this boundary.
 type apiFruitPublicationFailure struct {
-	Phase      string
-	Outcome    string
-	RetrySafe  bool
-	RequestID  string
-	StatusCode int
-	Message    string
+	Phase             string
+	Outcome           string
+	RetrySafe         bool
+	RequestID         string
+	StatusCode        int
+	GitHubFailureKind string
+	GitHubDetail      string
+	Message           string
 }
 
 func (e *apiFruitPublicationFailure) Error() string {
@@ -1410,10 +1414,39 @@ func (e *apiFruitPublicationFailure) Error() string {
 	if statusCode := safeGitHubHTTPStatus(e.StatusCode); statusCode != 0 {
 		metadata = append(metadata, fmt.Sprintf("HTTP %d", statusCode))
 	}
+	if kind := strings.TrimSpace(e.GitHubFailureKind); kind != "" {
+		metadata = append(metadata, "GitHub classification "+kind)
+	}
 	if requestID := safeGitHubRequestID(e.RequestID); requestID != "" {
 		metadata = append(metadata, "GitHub request "+requestID)
 	}
+	if detail := safeGitHubErrorDetail(e.GitHubDetail, ""); detail != "" {
+		message += ": " + detail
+	}
 	return fmt.Sprintf("api Fruit publication failed during %s (%s): %s", e.Phase, strings.Join(metadata, "; "), message)
+}
+
+// diagnosticMessage carries the safe provider classification, response status,
+// and actionable message through the bounded Seed publication diagnostic.
+func (e *apiFruitPublicationFailure) diagnosticMessage() string {
+	if e == nil {
+		return "managed API Fruit publication could not establish an authoritative outcome"
+	}
+	message := strings.TrimSpace(e.Message)
+	if message == "" {
+		message = "managed API Fruit publication could not establish an authoritative outcome"
+	}
+	parts := []string{message}
+	if kind := strings.TrimSpace(e.GitHubFailureKind); kind != "" {
+		parts = append(parts, "GitHub classification "+kind)
+	}
+	if statusCode := safeGitHubHTTPStatus(e.StatusCode); statusCode != 0 {
+		parts = append(parts, fmt.Sprintf("HTTP %d", statusCode))
+	}
+	if detail := safeGitHubErrorDetail(e.GitHubDetail, ""); detail != "" {
+		parts = append(parts, detail)
+	}
+	return strings.Join(parts, "; ")
 }
 
 type apiFruitPublicationIntent struct {
@@ -1490,6 +1523,22 @@ func newAPIFruitPublicationFailureWithStatus(phase, outcome string, retrySafe bo
 	}
 }
 
+func newAPIFruitPublicationFailureFromMutation(phase, outcome string, retrySafe bool, mutationErr *githubMutationError, message string) error {
+	if mutationErr == nil {
+		return newAPIFruitPublicationFailure(phase, outcome, retrySafe, "", message)
+	}
+	return &apiFruitPublicationFailure{
+		Phase:             phase,
+		Outcome:           outcome,
+		RetrySafe:         retrySafe,
+		RequestID:         safeGitHubRequestID(mutationErr.RequestID),
+		StatusCode:        safeGitHubHTTPStatus(mutationErr.StatusCode),
+		GitHubFailureKind: mutationErr.Kind,
+		GitHubDetail:      safeGitHubErrorDetail(mutationErr.Detail, ""),
+		Message:           message,
+	}
+}
+
 func apiFruitFailureMessage(outcome string) string {
 	switch outcome {
 	case apiFruitOutcomePreMutationFailure:
@@ -1502,11 +1551,22 @@ func apiFruitFailureMessage(outcome string) string {
 		return "the target review ref advanced to an unexpected state; it was not modified"
 	case apiFruitOutcomeReconciliationFailure:
 		return "read-only GitHub reconciliation could not establish the target state"
+	case apiFruitOutcomeMutationFailed:
+		return "the GitHub commit mutation did not produce an authoritative result"
+	case apiFruitOutcomeMutationRejected:
+		return "GitHub rejected the commit mutation; the target ref remains at the expected base"
 	case apiFruitOutcomeRetryExhausted:
 		return "the evidence-gated final mutation did not establish an authoritative Fruit"
 	default:
 		return "managed API Fruit publication could not establish an authoritative outcome"
 	}
+}
+
+func apiFruitMutationFailureOutcome(mutationErr *githubMutationError) string {
+	if mutationErr != nil && (explicitGitHub4xx(mutationErr) || mutationErr.Kind == githubMutationGraphQLError || mutationErr.Kind == githubMutationRefConflict) {
+		return apiFruitOutcomeMutationRejected
+	}
+	return apiFruitOutcomeMutationFailed
 }
 
 func validateAPIFruitIntent(owner, repo, branch, baseCommit, commitMessage string, additions []apiCommitFileAddition, deletions []apiCommitFileDeletion) (apiFruitPublicationIntent, error) {
@@ -1845,13 +1905,15 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return commitOID, nil
 	}
 	metadata = mutationMetadata(commitErr, metadata)
+	var mutationErr *githubMutationError
+	_ = errors.As(commitErr, &mutationErr)
 	if !metadata.RequestWritten {
-		return "", newAPIFruitPublicationFailure("commit-mutation", apiFruitOutcomePreMutationFailure, false, metadata.RequestID, apiFruitFailureMessage(apiFruitOutcomePreMutationFailure))
+		return "", newAPIFruitPublicationFailureFromMutation("commit-mutation", apiFruitOutcomePreMutationFailure, false, mutationErr, apiFruitFailureMessage(apiFruitOutcomePreMutationFailure))
 	}
 
 	reconciliation, reconcileErr := reconcileAPIFruit(ctx, intent, token)
 	if reconcileErr != nil {
-		return "", newAPIFruitPublicationFailure("reconciliation", apiFruitOutcomeReconciliationFailure, false, metadata.RequestID, apiFruitFailureMessage(apiFruitOutcomeReconciliationFailure))
+		return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomeReconciliationFailure, false, mutationErr, apiFruitFailureMessage(apiFruitOutcomeReconciliationFailure))
 	}
 	if reconciliation.Outcome == apiFruitReconciledExact {
 		return reconciliation.OID, nil
@@ -1861,28 +1923,45 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		if reconciliation.Outcome == apiFruitReconciledAbsent {
 			outcome = apiFruitOutcomeTargetRefAbsent
 		}
-		return "", newAPIFruitPublicationFailure("reconciliation", outcome, false, metadata.RequestID, apiFruitFailureMessage(outcome))
+		return "", newAPIFruitPublicationFailureFromMutation("reconciliation", outcome, false, mutationErr, apiFruitFailureMessage(outcome))
+	}
+	if !ambiguousGitHubMutation(mutationErr) {
+		outcome := apiFruitMutationFailureOutcome(mutationErr)
+		return "", newAPIFruitPublicationFailureFromMutation("commit-mutation", outcome, false, mutationErr, apiFruitFailureMessage(outcome))
 	}
 
 	// Exactly one final identical mutation is allowed after the read proved the
 	// ref is still the expected base. No branch state permits another attempt.
-	commitOID, secondMetadata, secondErr := createAPIFruitCommit(ctx, token, intent)
+	commitOID, _, secondErr := createAPIFruitCommit(ctx, token, intent)
 	if secondErr == nil {
 		return commitOID, nil
 	}
-	secondMetadata = mutationMetadata(secondErr, secondMetadata)
-	secondID := secondMetadata.RequestID
-	if secondID == "" {
-		secondID = metadata.RequestID
+	var secondMutationErr *githubMutationError
+	_ = errors.As(secondErr, &secondMutationErr)
+	if secondMutationErr != nil && secondMutationErr.RequestID == "" && mutationErr != nil {
+		copy := *secondMutationErr
+		copy.RequestID = mutationErr.RequestID
+		secondMutationErr = &copy
 	}
 	finalReconciliation, finalErr := reconcileAPIFruit(ctx, intent, token)
 	if finalErr != nil {
-		return "", newAPIFruitPublicationFailure("reconciliation", apiFruitOutcomeReconciliationFailure, false, secondID, apiFruitFailureMessage(apiFruitOutcomeReconciliationFailure))
+		return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomeReconciliationFailure, false, secondMutationErr, apiFruitFailureMessage(apiFruitOutcomeReconciliationFailure))
 	}
 	if finalReconciliation.Outcome == apiFruitReconciledExact {
 		return finalReconciliation.OID, nil
 	}
-	return "", newAPIFruitPublicationFailure("commit-mutation", apiFruitOutcomeRetryExhausted, false, secondID, apiFruitFailureMessage(apiFruitOutcomeRetryExhausted))
+	if finalReconciliation.Outcome != apiFruitReconciledBase {
+		outcome := apiFruitOutcomeUnexpectedState
+		if finalReconciliation.Outcome == apiFruitReconciledAbsent {
+			outcome = apiFruitOutcomeTargetRefAbsent
+		}
+		return "", newAPIFruitPublicationFailureFromMutation("reconciliation", outcome, false, secondMutationErr, apiFruitFailureMessage(outcome))
+	}
+	if !ambiguousGitHubMutation(secondMutationErr) {
+		outcome := apiFruitMutationFailureOutcome(secondMutationErr)
+		return "", newAPIFruitPublicationFailureFromMutation("commit-mutation", outcome, false, secondMutationErr, apiFruitFailureMessage(outcome))
+	}
+	return "", newAPIFruitPublicationFailureFromMutation("commit-mutation", apiFruitOutcomeRetryExhausted, false, secondMutationErr, apiFruitFailureMessage(apiFruitOutcomeRetryExhausted))
 }
 
 func mutationRequestID(err error) string {

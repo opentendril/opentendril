@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -46,6 +47,9 @@ type delegatedAPIGitForge struct {
 	ambiguousGraphQL      bool
 	ambiguousRefSpent     bool
 	ambiguousGQLSpent     bool
+	graphQLStatus         int
+	graphQLError          string
+	graphQLRequestID      string
 }
 
 func newDelegatedAPIGitFixture(t *testing.T, remoteFeature string) *delegatedAPIGitFixture {
@@ -265,6 +269,18 @@ func (f *delegatedAPIGitForge) createCommit(w http.ResponseWriter, r *http.Reque
 	}
 	input := request.Variables.Input
 	branch := input.Branch.BranchName
+	if f.graphQLRequestID != "" {
+		w.Header().Set("X-GitHub-Request-Id", f.graphQLRequestID)
+	}
+	if f.graphQLStatus >= 400 {
+		w.WriteHeader(f.graphQLStatus)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": f.graphQLError})
+		return
+	}
+	if f.graphQLError != "" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": f.graphQLError}}})
+		return
+	}
 	if f.refs[branch] != input.ExpectedHeadOid {
 		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "expected head changed"}}})
 		return
@@ -420,6 +436,63 @@ func TestDelegatedAPICommitCreatesAbsentFeatureBranchAndReconcilesWorkspace(t *t
 	}
 	if f.startOID("feat/api") != result.CommitHash || f.fake.commitCount != 1 {
 		t.Fatal("subsequent git.push changed the already-published commit")
+	}
+}
+
+func TestDelegatedAPICommitReportsDeterministicGitHubMutationFailuresWithoutRetry(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		kind    string
+		message string
+	}{
+		{
+			name:    "GraphQL permission rejection",
+			status:  http.StatusOK,
+			kind:    githubMutationGraphQLError,
+			message: "Resource not accessible by integration",
+		},
+		{
+			name:    "HTTP permission rejection",
+			status:  http.StatusForbidden,
+			kind:    githubMutationHTTP,
+			message: "Resource not accessible by integration",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			f := newDelegatedAPIGitFixture(t, "absent")
+			f.fake.graphQLStatus = testCase.status
+			f.fake.graphQLError = testCase.message
+			f.fake.graphQLRequestID = "SAFE-GQL-REQUEST-123"
+
+			_, err := RunGitCommit(context.Background(), f.execution("feat: rejected API commit"))
+			var failure *apiFruitPublicationFailure
+			if err == nil || !errors.As(err, &failure) {
+				t.Fatalf("error = %v, want classified publication failure", err)
+			}
+			if failure.Outcome != apiFruitOutcomeMutationRejected || failure.GitHubFailureKind != testCase.kind || failure.StatusCode != testCase.status || failure.RequestID != "SAFE-GQL-REQUEST-123" {
+				t.Fatalf("failure = %+v, want mutation rejection, %s, HTTP %d, and request ID", failure, testCase.kind, testCase.status)
+			}
+			if failure.GitHubDetail != testCase.message {
+				t.Fatalf("GitHub detail = %q, want %q", failure.GitHubDetail, testCase.message)
+			}
+			for _, want := range []string{testCase.message, testCase.kind, fmt.Sprintf("HTTP %d", testCase.status), "SAFE-GQL-REQUEST-123"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("diagnostic %q does not contain %q", err, want)
+				}
+			}
+			if f.fake.graphQLCalls != 1 || f.fake.commitCount != 0 {
+				t.Fatalf("GraphQL calls/commits = %d/%d, want one mutation and no retry", f.fake.graphQLCalls, f.fake.commitCount)
+			}
+			if got := f.startOID("feat/api"); got != f.baseOID {
+				t.Fatalf("feature branch tip = %s, want unchanged base %s", got, f.baseOID)
+			}
+			if got := f.startOID("main"); got != f.mainOID {
+				t.Fatalf("default branch moved to %s, want %s", got, f.mainOID)
+			}
+		})
 	}
 }
 
