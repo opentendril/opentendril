@@ -365,7 +365,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	pushed, err := operations.push(ctx, GitPushExecution{Workspace: workspace.Path, Branch: workspace.Branch, Credential: credential})
+	pushed, err := operations.push(ctx, GitPushExecution{Workspace: workspace.Path, Branch: workspace.Branch, Credential: credential, ConfiguredBranch: defaultBranch})
 	if err != nil || pushed.Status != "pushed" || pushed.Branch != workspace.Branch {
 		return result, fmt.Errorf("release branch push failed: %v", err)
 	}

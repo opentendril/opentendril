@@ -224,8 +224,8 @@ func fixtureReleaseOperations(t *testing.T, origin string) (releasePreparationOp
 		},
 		push: func(ctx context.Context, in GitPushExecution) (GitPushResult, error) {
 			calls = append(calls, "push")
-			if in.Branch == "main" || !strings.HasPrefix(in.Branch, "sprout/task-release-") {
-				t.Fatalf("unsafe branch %s", in.Branch)
+			if in.Branch == "main" || !strings.HasPrefix(in.Branch, "sprout/task-release-") || in.ConfiguredBranch != "main" {
+				t.Fatalf("unsafe push spec %+v", in)
 			}
 			return RunGitPush(ctx, in)
 		},

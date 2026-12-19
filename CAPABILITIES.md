@@ -522,7 +522,7 @@ Stem-held credential.
 | `git.fetch` | Synchronize the configured named Substrate's remote branch tips into direct `refs/remotes/origin/*` tracking refs. The configured Substrate URL controls the destination; the checkout's single local `origin` URL is identity evidence and must match before credentials or network use. Fetch uses an isolated staging repository, imports and verifies objects before one atomic tracking-ref transaction, and prunes stale direct branch-tracking refs only. It leaves `origin/HEAD`, tags, `FETCH_HEAD`, local branches, `HEAD`, index, working tree, and remote configuration unchanged. It uses only an existing configured checkout and never creates or rotates a delegated workspace. |
 | `git.apply` | Apply a UTF-8 Git patch of at most 1 MiB to the trusted Pollen's existing clean isolated workspace for a configured named Substrate. Requires an exact full expected HEAD; supports Git binary patches; leaves changes unstaged and does not create or rotate a workspace or branch. Returns only the configured Substrate, current branch, unchanged HEAD, and sorted workspace-relative changed paths. |
 | `git.commit` | Commit the workspace state. Two modes are determined by the Substrate's connection configuration (see below). Both modes use the same default-branch commit guard: commits to the repository's default branch are refused unless the Substrate explicitly sets `protectDefaultBranch: false`. |
-| `git.push` | Push `HEAD` to a target branch on the remote (`HEAD:refs/heads/<branch>`). If no explicit branch is supplied, the workspace's current branch is used; if a branch is supplied, `HEAD` is pushed to that named remote branch. Uses the Substrate's credential. |
+| `git.push` | Push `HEAD` to a target branch on the remote (`HEAD:refs/heads/<branch>`). If no explicit branch is supplied, the workspace's current branch is used; if a branch is supplied, `HEAD` is pushed to that named remote branch. Normalizes and validates the target branch, resolves the default branch before push credential materialization or remote push, refuses pushes targeting the default branch or when the default branch cannot be resolved, and ignores `protectDefaultBranch: false` (there is no override for `git.push`). GitHub API default-branch discovery runs only for validated `github.com` origins when no branch is configured. Uses the Substrate's credential. |
 | `git.pr` | Open a pull request. The base branch is resolved from the repository (never assumed). An existing open PR for the same head is returned rather than duplicated. A head branch that is the default branch is refused. PR creation does not merge. |
 | `git.pr.update` | Update only explicitly supplied title, body, or Draft/Ready state for an exact positive PR number in a configured named Substrate. Current state is read first; already-satisfied values are a no-op. An explicit empty body clears it. Head/base, refs, open/closed state, and merge disposition are never changed. It never pushes, closes, merges, or enables auto-merge. This is a separately grantable operation-class and is not implied by `git.pr`. CLI: `tendril git pr-update --substrate <name> --number <n> [--title <title>] [--body <body>] [--draft|--ready]`; MCP uses `gitPrUpdate`, REST uses `POST /v1/git/pr-update`. |
 | `git.branch` | Create or switch to a feature branch in the delegated local workspace only. With `fromDefault: true`, requires a clean workspace, resolves the default branch and its direct local `refs/remotes/origin/<default-branch>` ref, then creates a new branch from that exact commit OID; an existing target is refused. It makes no network call, so call `git.fetch` first when fresh remote state is required. Omitted or false preserves the current-branch behavior: an existing branch is switched to, never reset. Neither mode creates or moves remote refs, and a branch named as the repository's default branch is refused. CLI: `tendril git branch --substrate <name> --branch <feature> --from-default`; MCP/REST use the `fromDefault` JSON boolean. |
@@ -566,15 +566,6 @@ which mode is used:
 design: a Pollen granted only `git.pr` must never be able to publish a branch
 or update an existing pull request as a side effect.
 There is no governed `git.merge` capability - merging is a Botanist decision.
-
-> **Implementation note on `git.push`:** `RunGitPush` in the conductor does
-> not check whether the target branch is the repository's default branch.
-> Default-branch protection is enforced by `git.branch` (which refuses to
-> create/switch to the default branch), `git.commit` (which refuses to commit
-> on the default branch unless opted out), and `git.pr` (which refuses a head
-> branch that is the default branch), but `git.push` itself does not
-> independently verify this. The project invariant is no direct default-branch
-> push; this gap is reported as out-of-scope implementation drift.
 
 ---
 
