@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
 )
@@ -137,7 +138,7 @@ func TestReleasePreparationAPISignedDelivery(t *testing.T) {
 		{name: "unverified signature", signatureErr: errors.New("GitHub did not verify the commit signature")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			repo, origin, credential := releaseFixture(t, "check-all:\\n\	@true\\n")
+			repo, origin, credential := releaseFixture(t, "check-all:\n\t@true\n")
 			credential.CommitMode = CommitModeAPI
 			credential.Method = CredentialApp
 			ops, calls := fixtureReleaseOperations(t, origin)
@@ -155,10 +156,10 @@ func TestReleasePreparationAPISignedDelivery(t *testing.T) {
 					t.Fatalf("unexpected API release intent: branch=%q base=%q additions=%d deletions=%d message=%q", branch, base, len(additions), len(deletions), message)
 				}
 				wantContents := map[string][]byte{
-					"VERSION": []byte("0.5.5\\n"),
-					"README.md": []byte("title\\nRELEASE=v0.5.5\\nother line\\n"),
-					"docs/GUIDE-INSTALL-QUICK.md": []byte("RELEASE=v0.5.5\\nRELEASE=v0.5.5\\n"),
-					"docs/GUIDE-INSTALL.md": []byte("RELEASE=v0.5.5\\nRELEASE=v0.5.5\\nRELEASE=v0.5.5\\nRELEASE=v0.5.5\\n"),
+					"VERSION":                     []byte("0.5.5\n"),
+					"README.md":                   []byte("title\nRELEASE=v0.5.5\nother line\n"),
+					"docs/GUIDE-INSTALL-QUICK.md": []byte("RELEASE=v0.5.5\nRELEASE=v0.5.5\n"),
+					"docs/GUIDE-INSTALL.md":       []byte("RELEASE=v0.5.5\nRELEASE=v0.5.5\nRELEASE=v0.5.5\nRELEASE=v0.5.5\n"),
 				}
 				for index, path := range releasePaths {
 					if additions[index].Path != path {
@@ -362,7 +363,7 @@ func fixtureReleaseOperations(t *testing.T, origin string) (releasePreparationOp
 			}
 			return RunGitPush(ctx, in)
 		},
-		publishAPI: publishAPIFruit,
+		publishAPI:            publishAPIFruit,
 		verifyGitHubSignature: verifyGitHubCommitSignature,
 		pr: func(_ context.Context, in GitPRExecution) (GitPRResult, error) {
 			calls = append(calls, "pr")

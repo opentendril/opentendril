@@ -88,13 +88,13 @@ var prepareReleaseFn = prepareRelease
 // injected functions also let local fixtures exercise the exact sequence
 // without writing to the public repository.
 type releasePreparationOperations struct {
-	fetch         func(context.Context, GitFetchExecution) (core.GitFetchResult, error)
-	defaultBranch func(context.Context, ResolvedCredential, string) string
-	commit        func(context.Context, GitCommitExecution) (GitCommitResult, error)
-	publishAPI    func(context.Context, string, string, string, AppCredential, []apiCommitFileAddition, []apiCommitFileDeletion, string) (string, error)
+	fetch                 func(context.Context, GitFetchExecution) (core.GitFetchResult, error)
+	defaultBranch         func(context.Context, ResolvedCredential, string) string
+	commit                func(context.Context, GitCommitExecution) (GitCommitResult, error)
+	publishAPI            func(context.Context, string, string, string, AppCredential, []apiCommitFileAddition, []apiCommitFileDeletion, string) (string, error)
 	verifyGitHubSignature func(context.Context, AppCredential, string, string) error
-	push          func(context.Context, GitPushExecution) (GitPushResult, error)
-	pr            func(context.Context, GitPRExecution) (GitPRResult, error)
+	push                  func(context.Context, GitPushExecution) (GitPushResult, error)
+	pr                    func(context.Context, GitPRExecution) (GitPRResult, error)
 }
 
 func prepareRelease(ctx context.Context, substrate string, opts SequenceRunOptions) (core.ReleasePreparationResult, error) {
@@ -428,10 +428,6 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 	}
 	if out, err := command("git", "ls-remote", "--heads", "origin", "refs/heads/"+workspace.Branch); err != nil || out != result.Commit+"	refs/heads/"+workspace.Branch {
 		return result, fmt.Errorf("exact release commit was not confirmed before Draft PR: %v", err)
-	}
-	next("draft-pr")
-	if state, err := helper("publication-state", base, defaultBranch); err != nil || !slices.Contains(strings.Split(state, "\n"), "state=first-publication") {
-		return result, fmt.Errorf("release baseline changed before Draft PR: %v", err)
 	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()

@@ -86,8 +86,8 @@ a signed preparation commit and verifies its exact changes and signature.
 Local commit mode pushes its unique branch; GitHub App `commit: api` mode
 publishes the commit remotely and reconciles the isolated workspace without a
 redundant push. It may create a Draft PR only after the checks pass. It never
-merges a pull request or publishes a
-release; publication remains an explicit maintainer action. The result reports
+merges a pull request or publishes a release; publication remains an explicit
+maintainer action. The result reports
 the target version, base commit, branch, commit, PR URL, checks, elapsed time
 and zero inference calls. It does not modify the source checkout, execute a
 Sprout or tag.
