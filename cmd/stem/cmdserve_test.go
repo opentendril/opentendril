@@ -667,6 +667,242 @@ func TestPublicIngressBodyLimitsOnExistingMintAndMCPRoutes(t *testing.T) {
 	}
 }
 
+func TestPublicIngressGitApplyMCPEnvelopes(t *testing.T) {
+	const headOID = "0123456789abcdef0123456789abcdef01234567"
+	var applyCalls int
+	var lastPatch string
+	var sproutCalls int
+	var statusCalls int
+	service := core.NewService(nil).
+		WithGit(core.GitOperations{
+			Apply: func(_ context.Context, spec core.GitApplySpec) (core.GitApplyResult, error) {
+				applyCalls++
+				lastPatch = spec.Patch
+				return core.GitApplyResult{
+					Status:       "applied",
+					Substrate:    spec.Substrate,
+					Branch:       "feat/demo",
+					Head:         spec.ExpectedHead,
+					ChangedPaths: []string{"file.txt"},
+				}, nil
+			},
+			Status: func(_ context.Context, _ core.GitStatusSpec) (core.GitStatusResult, error) {
+				statusCalls++
+				return core.GitStatusResult{Branch: "feat/demo"}, nil
+			},
+		}).
+		WithSprout(core.SproutOperations{
+			Run: func(context.Context, core.SproutSpec) (core.SproutRunReport, error) {
+				sproutCalls++
+				return core.SproutRunReport{Output: "grown", Outcome: "complete"}, nil
+			},
+		})
+	grants := "grants:\n  claude:\n    operationClasses: [git.apply, git.status, sprout.grow]\n    substrates: [demo]\n  limited:\n    operationClasses: [git.status]\n    substrates: [demo]\n"
+	fixture := newRemoteMuxTestFixture(t, grants, service)
+	handler := buildRemoteServeHandler(fixture.deps)
+	limits := defaultPublicIngressLimits()
+
+	claudeToken, err := fixture.signer.MintAccessToken("claude", time.Minute, core.AccessTokenScope{})
+	if err != nil {
+		t.Fatalf("mint claude token: %v", err)
+	}
+	limitedToken, err := fixture.signer.MintAccessToken("limited", time.Minute, core.AccessTokenScope{})
+	if err != nil {
+		t.Fatalf("mint limited token: %v", err)
+	}
+
+	postMCP := func(token, body string, chunked bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, publicMCPPath, strings.NewReader(body))
+		if chunked {
+			req.ContentLength = -1
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	encodeGitApply := func(toolName, substrate, patch string) string {
+		payload := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": toolName,
+				"arguments": map[string]any{
+					"substrate":    substrate,
+					"expectedHead": headOID,
+					"patch":        patch,
+				},
+			},
+		}
+		encoded, marshalErr := json.Marshal(payload)
+		if marshalErr != nil {
+			t.Fatalf("marshal MCP envelope: %v", marshalErr)
+		}
+		return string(encoded)
+	}
+
+	// Worst-case valid UTF-8 JSON escaping (1 MiB of 0x01 escapes to 6 MiB of \u0001).
+	// Core is stubbed so transport framing is exercised without requiring a real diff.
+	maxEscapedPatch := strings.Repeat("\x01", core.MaxGitApplyPatchBytes)
+	expectedCalls := 0
+	for _, toolName := range []string{"gitApply", "git.apply"} {
+		body := encodeGitApply(toolName, "demo", maxEscapedPatch)
+		if len(body) <= int(limits.ordinaryBodyBytes) || len(body) > receptors.MaxGitApplyRequestBodyBytes {
+			t.Fatalf("%s worst-case envelope size = %d, want in (%d, %d]", toolName, len(body), limits.ordinaryBodyBytes, receptors.MaxGitApplyRequestBodyBytes)
+		}
+		for _, chunked := range []bool{false, true} {
+			mode := "known-length"
+			if chunked {
+				mode = "chunked"
+			}
+			t.Run("accept_"+toolName+"_"+mode, func(t *testing.T) {
+				lastPatch = ""
+				response := postMCP(claudeToken, body, chunked)
+				if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"isError":true`) || strings.Contains(response.Body.String(), `"error":`) {
+					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+				}
+				expectedCalls++
+				if applyCalls != expectedCalls {
+					t.Fatalf("Core GitApply calls = %d, want %d", applyCalls, expectedCalls)
+				}
+				if lastPatch != maxEscapedPatch {
+					t.Fatalf("decoded patch length = %d, want exact %d bytes", len(lastPatch), len(maxEscapedPatch))
+				}
+			})
+
+			t.Run("reject_over_max_envelope_"+toolName+"_"+mode, func(t *testing.T) {
+				overEnvelope := body + strings.Repeat(" ", receptors.MaxGitApplyRequestBodyBytes+1-len(body))
+				response := postMCP(claudeToken, overEnvelope, chunked)
+				if response.Code != http.StatusRequestEntityTooLarge {
+					t.Fatalf("status = %d, want 413", response.Code)
+				}
+				if applyCalls != expectedCalls {
+					t.Fatalf("oversized envelope invoked Core: got %d, want %d", applyCalls, expectedCalls)
+				}
+			})
+
+			t.Run("reject_over_max_decoded_patch_"+toolName+"_"+mode, func(t *testing.T) {
+				overPatchBody := encodeGitApply(toolName, "demo", strings.Repeat("x", core.MaxGitApplyPatchBytes+1))
+				if len(overPatchBody) > receptors.MaxGitApplyRequestBodyBytes {
+					t.Fatalf("over-patch test envelope unexpectedly exceeded transport bound: %d", len(overPatchBody))
+				}
+				response := postMCP(claudeToken, overPatchBody, chunked)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"isError":true`) {
+					t.Fatalf("expected Core patch-limit error: status=%d body=%s", response.Code, response.Body.String())
+				}
+				if applyCalls != expectedCalls {
+					t.Fatalf("over-patch request reached Git port: got %d, want %d", applyCalls, expectedCalls)
+				}
+			})
+		}
+
+		t.Run("deny_unauthorized_grant_"+toolName, func(t *testing.T) {
+			response := postMCP(limitedToken, body, false)
+			if !strings.Contains(response.Body.String(), `"isError":true`) || applyCalls != expectedCalls {
+				t.Fatalf("unauthorized grant not denied before Git port: status=%d calls=%d body=%s", response.Code, applyCalls, response.Body.String())
+			}
+		})
+
+		t.Run("deny_wrong_substrate_"+toolName, func(t *testing.T) {
+			wrongSub := encodeGitApply(toolName, "other", maxEscapedPatch)
+			response := postMCP(claudeToken, wrongSub, false)
+			if !strings.Contains(response.Body.String(), `"isError":true`) || applyCalls != expectedCalls {
+				t.Fatalf("unauthorized substrate not denied before Git port: status=%d calls=%d body=%s", response.Code, applyCalls, response.Body.String())
+			}
+		})
+	}
+
+	// Ordinary MCP requests remain accepted at 4 MiB and rejected with 413 at 4 MiB + 1.
+	ordinaryCases := []struct {
+		name string
+		body string
+	}{
+		{name: "initialize", body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`},
+		{name: "tools_list", body: `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`},
+		{name: "sproutGrow", body: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sproutGrow","arguments":{"transcript":"bounded","substrate":"demo"}}}`},
+		{name: "gitStatus", body: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gitStatus","arguments":{"substrate":"demo"}}}`},
+	}
+	for _, tc := range ordinaryCases {
+		for _, chunked := range []bool{false, true} {
+			mode := "known-length"
+			if chunked {
+				mode = "chunked"
+			}
+			atLimit := tc.body + strings.Repeat(" ", int(limits.ordinaryBodyBytes)-len(tc.body))
+			overLimit := tc.body + strings.Repeat(" ", int(limits.ordinaryBodyBytes)+1-len(tc.body))
+			t.Run("ordinary_"+tc.name+"_"+mode, func(t *testing.T) {
+				sproutBefore, statusBefore := sproutCalls, statusCalls
+				okResp := postMCP(claudeToken, atLimit, chunked)
+				if okResp.Code != http.StatusOK || strings.Contains(okResp.Body.String(), `"error":`) {
+					t.Fatalf("at 4 MiB status=%d body=%s", okResp.Code, okResp.Body.String())
+				}
+				sproutAfterOK, statusAfterOK := sproutCalls, statusCalls
+				if tc.name == "sproutGrow" && sproutAfterOK != sproutBefore+1 {
+					t.Fatalf("sproutGrow calls = %d, want %d", sproutAfterOK, sproutBefore+1)
+				}
+				if tc.name == "gitStatus" && statusAfterOK != statusBefore+1 {
+					t.Fatalf("gitStatus calls = %d, want %d", statusAfterOK, statusBefore+1)
+				}
+				rejected := postMCP(claudeToken, overLimit, chunked)
+				if rejected.Code != http.StatusRequestEntityTooLarge {
+					t.Fatalf("at 4 MiB + 1 status = %d, want 413", rejected.Code)
+				}
+				if sproutCalls != sproutAfterOK || statusCalls != statusAfterOK || applyCalls != expectedCalls {
+					t.Fatalf("rejected ordinary request invoked Core: sprout=%d/%d status=%d/%d apply=%d/%d",
+						sproutCalls, sproutAfterOK, statusCalls, statusAfterOK, applyCalls, expectedCalls)
+				}
+			})
+		}
+	}
+
+	// Spoofed or ambiguous envelopes in (4 MiB, MaxGitApplyRequestBodyBytes] must return 413 with 0 Core calls.
+	pad := strings.Repeat("a", int(limits.ordinaryBodyBytes))
+	spoofedCases := []struct {
+		name string
+		body string
+	}{
+		{name: "duplicate_method", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/list","params":{"name":"gitApply","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "duplicate_name", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gitApply","name":"sproutGrow","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "case_folded_method_key", body: `{"jsonrpc":"2.0","id":1,"Method":"tools/call","params":{"name":"gitApply","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "case_folded_name_key", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"Name":"gitApply","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "case_folded_tool_gitapply", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gitapply","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "case_folded_tool_GitApply", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"GitApply","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "case_folded_tool_GIT_APPLY", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"GIT.APPLY","arguments":{"pad":"` + pad + `"}}}`},
+		{name: "trailing_garbage", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gitApply","arguments":{"pad":"` + pad + `"}}}{}`},
+		{name: "invalid_utf8", body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"gitApply\",\"arguments\":{\"pad\":\"" + pad + "\xff\"}}}"},
+	}
+	for _, tc := range spoofedCases {
+		for _, chunked := range []bool{false, true} {
+			mode := "known-length"
+			if chunked {
+				mode = "chunked"
+			}
+			t.Run("spoof_"+tc.name+"_"+mode, func(t *testing.T) {
+				sproutBefore, statusBefore := sproutCalls, statusCalls
+				response := postMCP(claudeToken, tc.body, chunked)
+				if response.Code != http.StatusRequestEntityTooLarge {
+					t.Fatalf("status = %d, want 413 (body=%s)", response.Code, response.Body.String())
+				}
+				if applyCalls != expectedCalls || sproutCalls != sproutBefore || statusCalls != statusBefore {
+					t.Fatalf("spoofed envelope invoked Core: apply=%d/%d sprout=%d/%d status=%d/%d",
+						applyCalls, expectedCalls, sproutCalls, sproutBefore, statusCalls, statusBefore)
+				}
+			})
+		}
+	}
+
+	// /v1/git/apply remains unmounted on the public mux.
+	unmountedReq := httptest.NewRequest(http.MethodPost, "/v1/git/apply", strings.NewReader(`{}`))
+	unmountedReq.Header.Set("Authorization", "Bearer "+claudeToken)
+	unmountedRec := httptest.NewRecorder()
+	handler.ServeHTTP(unmountedRec, unmountedReq)
+	if unmountedRec.Code != http.StatusNotFound {
+		t.Fatalf("public POST /v1/git/apply status = %d, want 404", unmountedRec.Code)
+	}
+}
+
 func TestBuildServeMuxRetainsLocalBotanistMCPAndManagementSurface(t *testing.T) {
 	mux := buildServeMux(serveDependencies{
 		APIKey:      "botanist-key",
