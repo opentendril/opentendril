@@ -22,6 +22,7 @@
 #   bash scripts/dev-deploy-test.sh
 
 set -euo pipefail
+export PORT=18881
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd -P)"
@@ -356,14 +357,14 @@ for arg in "$@"; do
   prev=$arg
 done
 case "$url" in
-  http://127.0.0.1:8080/health|http://127.0.0.1:4173/health)
+  http://127.0.0.1:18881/health|http://127.0.0.1:4173/health)
     if [ -f /tmp/work/fail-health ]; then
       printf '500'
     else
       printf '200'
     fi
     ;;
-  http://127.0.0.1:4173/v1/sessions|http://127.0.0.1:8080/v1/sessions)
+  http://127.0.0.1:4173/v1/sessions|http://127.0.0.1:18881/v1/sessions)
     printf '401'
     ;;
   *)

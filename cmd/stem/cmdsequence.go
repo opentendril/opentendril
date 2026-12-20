@@ -545,7 +545,7 @@ func submitSequenceAsync(ctx context.Context, pathOrName, provider, model, baseU
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = defaultStemPort
 	}
 
 	resp, err := http.Post(fmt.Sprintf("http://localhost:%s/v1/phytomers/new/sequences/grow", port), "application/json", bytes.NewReader(payload))

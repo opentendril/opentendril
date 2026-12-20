@@ -5,11 +5,11 @@ import (
 )
 
 func TestResolveStemAddress(t *testing.T) {
-	t.Run("defaults to loopback 8080", func(t *testing.T) {
+	t.Run("defaults to loopback 18881", func(t *testing.T) {
 		t.Setenv("TERROIR_HOST", "")
 		t.Setenv("PORT", "")
-		if got := ResolveStemAddress(""); got != "127.0.0.1:8080" {
-			t.Fatalf("got %q, want 127.0.0.1:8080", got)
+		if got := ResolveStemAddress(""); got != "127.0.0.1:18881" {
+			t.Fatalf("got %q, want 127.0.0.1:18881", got)
 		}
 	})
 

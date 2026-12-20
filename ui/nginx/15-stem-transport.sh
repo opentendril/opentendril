@@ -41,7 +41,7 @@ tcp)
     if [ -z "${STEM_HOST:-}" ]; then
         fail "STEM_TRANSPORT=tcp requires STEM_HOST."
     fi
-    PORT="${STEM_PORT:-8080}"
+    PORT="${STEM_PORT:-18881}"
     GATEWAY="${STEM_GATEWAY_PORT:-9090}"
     write_upstreams <<EOF
 upstream stem_api {

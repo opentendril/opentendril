@@ -72,7 +72,7 @@ func printDelegationUsage() {
 func newDelegationRequest(ctx context.Context, method, path string) (*http.Request, error) {
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = defaultStemPort
 	}
 	url := fmt.Sprintf("http://localhost:%s%s", port, path)
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)

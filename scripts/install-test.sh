@@ -1587,9 +1587,21 @@ if [ "\$socket_mode" -eq 1 ]; then
     *)
       printf 'CMD curl Stem-readiness %s\n' "\$*" >> "${events_file}"
       if [ -f "${ROOT}/fail-readiness" ]; then
+        [ -n "\$out" ] && printf '%s' '{"coreLive":false,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
         printf '503'
         exit 1
       fi
+      if [ "\$url" = http://localhost/health ]; then
+        [ -n "\$out" ] && printf '%s' '{"overall":true}' > "\$out"
+        printf '200'
+        exit 0
+      fi
+      if [ -f "${ROOT}/state/required-ingress-unavailable" ] && [ "\$url" = http://localhost/ready ]; then
+        [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
+        printf '200'
+        exit 0
+      fi
+      [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"available","localUnix":"available","remoteHttps":"available"},"ready":true}' > "\$out"
       printf '200'
       exit 0
       ;;
@@ -1985,6 +1997,7 @@ case "\$action" in
       printf 'Failed to reload daemon\\n' >&2
       exit 1
     fi
+    ${real_rm} -f "${ROOT}/state/systemctl-show-tendril.service"
     ${real_touch} "${ROOT}/state/daemon-reload"
     exit 0
     ;;
@@ -3889,6 +3902,10 @@ if assert_governed_success_core "clean Ubuntu governed bootstrap"; then
       && grep -q 'DOCKER_HOST=unix:///run/user/2001/docker.sock' "${unit}" \
       && grep -q 'XDG_RUNTIME_DIR=/run/user/2001' "${unit}" \
       && grep -q 'TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock' "${unit}" \
+      && grep -q '^Environment=PORT=18881$' "${unit}" \
+      && grep -q '^StartLimitIntervalSec=5min$' "${unit}" \
+      && grep -q '^StartLimitBurst=5$' "${unit}" \
+      && grep -q '^RestartSec=5s$' "${unit}" \
       && grep -q 'StateDirectory=opentendril-transport' "${unit}" \
       && grep -q 'User=tendril' "${unit}" \
       && grep -q 'Group=tendril' "${unit}"; then
@@ -4558,8 +4575,39 @@ if [ "${status}" -eq 0 ] \
   else
     fail "legacy migration replaces the protected Stem binary"
   fi
+  migrated_unit="${HOSTFS}/usr/local/lib/systemd/system/tendril.service"
+  if grep -q '^Environment=PORT=8080$' "${migrated_unit}" \
+    && grep -q '^StartLimitIntervalSec=5min$' "${migrated_unit}" \
+    && grep -q '^StartLimitBurst=5$' "${migrated_unit}" \
+    && grep -q '^RestartSec=5s$' "${migrated_unit}"; then
+    pass "legacy migration preserves implicit 8080 and adds bounded restart policy"
+  else
+    fail "legacy migration preserves implicit 8080 and adds bounded restart policy"
+  fi
 else
   fail "exact known legacy unit migrates" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+preseed_tendril_user with-subid
+place_old_stem_binary
+seed_durable_stem_state
+write_tendril_unit_file "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" 2001
+write_floor_systemctl_show 2001
+sed -i 's#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock PORT=19123#' "${ROOT}/state/systemctl-show-tendril.service"
+mkdir -p "${HOSTFS}/home/alice/.config/tendril"
+printf 'version: 1\ndefault: local\nconnections:\n  local:\n    endpoint: http://127.0.0.1:19123\n    credential: codex\n' >"${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+chmod 0600 "${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+cp "${HOSTFS}/home/alice/.config/tendril/connections.yaml" "${ROOT}/expected-connections.yaml"
+prepare_upgrade_rootless_runtime
+prepare_upgrade_sudo_policy
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -eq 0 ] \
+  && grep -q '^Environment=PORT=19123$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
+  && cmp -s "${ROOT}/expected-connections.yaml" "${HOSTFS}/home/alice/.config/tendril/connections.yaml"; then
+  pass "upgrade preserves the effective local port and saved Pollinator connection"
+else
+  fail "upgrade preserves the effective local port and saved Pollinator connection" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -4816,6 +4864,24 @@ if [ "${status}" -ne 0 ] && grep -q 'failed to replace tendril-mcp' "${stderr_fi
   fi
 else
   fail "MCP replacement failure rollback" "stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/required-ingress-unavailable"
+old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_governed_upgrade_installer --pollinator-user alice
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem required ingress readiness check failed after restart' "${stderr_file}" \
+  && events_match '^CMD curl Stem-readiness .*http://localhost/ready' \
+  && events_match '^CMD curl Stem-readiness .*http://localhost/health' \
+  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "required ingress unavailable with HTTP 200 rejects upgrade and legacy rollback health remains compatible"
+else
+  fail "required ingress unavailable with HTTP 200 rejects upgrade and legacy rollback health remains compatible" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
@@ -5738,6 +5804,10 @@ assert_remote_git_success() {
   if [ ! -f "${unit}" ] \
     || ! grep -q '^Environment=TENDRIL_DEPLOYMENT_POSTURE=remote-git$' "${unit}" \
     || ! grep -q '^ReadWritePaths=/home/tendril$' "${unit}" \
+    || ! grep -q '^Environment=PORT=18881$' "${unit}" \
+    || ! grep -q '^StartLimitIntervalSec=5min$' "${unit}" \
+    || ! grep -q '^StartLimitBurst=5$' "${unit}" \
+    || ! grep -q '^RestartSec=5s$' "${unit}" \
     || grep -q 'DOCKER_HOST' "${unit}" \
     || grep -q 'XDG_RUNTIME_DIR' "${unit}" \
     || grep -q '/run/user/' "${unit}"; then
@@ -5891,6 +5961,10 @@ mcp_before="$(stat -c '%Y %s' "${HOSTFS}/home/alice/.local/bin/tendril-mcp")"
 run_remote_git_upgrade_installer --version v0.3.0
 if [ "${status}" -eq 0 ] \
   && grep -q 'remote-git upgrade completed' "${stdout_file}" \
+  && grep -q '^Environment=PORT=8080$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
+  && grep -q '^StartLimitIntervalSec=5min$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
+  && grep -q '^StartLimitBurst=5$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
+  && grep -q '^RestartSec=5s$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
   && grep -q 'tendril-payload' "${HOSTFS}/home/tendril/.local/bin/tendril" \
   && [ "$(stat -c '%Y %s' "${HOSTFS}/home/tendril/.tendril/deployment-posture")" = "${posture_before}" ] \
   && [ "$(stat -c '%Y %s' "${HOSTFS}/home/tendril/.gitconfig")" = "${gitconfig_before}" ] \

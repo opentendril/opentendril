@@ -73,15 +73,19 @@ func runServeCmd(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	remoteTLS, err := loadRemoteTLSConfig(os.Getenv)
-	if err != nil {
-		log.Fatalf("❌ Remote Stem HTTPS ingress configuration is invalid: %v", err)
-	}
-
 	tendrilDir := "./.tendril"
 	deploymentPosture, postureErr := core.ResolveDeploymentPosture(tendrilDir)
 	if postureErr != nil {
 		log.Fatalf("deployment posture is ambiguous: %v", postureErr)
+	}
+
+	remoteTLS, remoteConfigErr := loadRemoteTLSConfig(os.Getenv)
+	ingressReadiness := newTransportReadiness(deploymentPosture)
+	if remoteConfigErr != nil {
+		ingressReadiness.setRemoteHTTPS(ingressUnavailable)
+		log.Printf("⚠️ Remote Stem HTTPS ingress configuration is invalid; the listener remains unavailable: %v", remoteConfigErr)
+	} else if remoteTLS != nil {
+		ingressReadiness.setRemoteHTTPS(ingressUnavailable)
 	}
 
 	// Release discovery is deterministic observation. Start it asynchronously
@@ -243,22 +247,23 @@ func runServeCmd(ctx context.Context, args []string) {
 	}
 
 	deps := serveDependencies{
-		APIKey:          apiKey,
-		Authority:       stemAuthority,
-		StemSigner:      stemSigner,
-		Networked:       networked,
-		DelegationGate:  delegationGate,
-		EventBus:        bus,
-		Sessions:        sessions,
-		History:         history,
-		CoreService:     coreSvc,
-		HealthMonitor:   healthMonitor,
-		TendrilDir:      tendrilDir,
-		MeshServer:      meshServer,
-		PendingStore:    pendingStore,
-		AdminKey:        adminKey,
-		ReleaseObserver: releaseObserver,
-		WorkAdmission:   workAdmission,
+		APIKey:           apiKey,
+		Authority:        stemAuthority,
+		StemSigner:       stemSigner,
+		Networked:        networked,
+		DelegationGate:   delegationGate,
+		EventBus:         bus,
+		Sessions:         sessions,
+		History:          history,
+		CoreService:      coreSvc,
+		HealthMonitor:    healthMonitor,
+		TendrilDir:       tendrilDir,
+		MeshServer:       meshServer,
+		PendingStore:     pendingStore,
+		AdminKey:         adminKey,
+		ReleaseObserver:  releaseObserver,
+		WorkAdmission:    workAdmission,
+		IngressReadiness: ingressReadiness,
 	}
 	mux := buildServeMux(deps)
 	var remoteListener net.Listener
@@ -267,13 +272,16 @@ func runServeCmd(ctx context.Context, args []string) {
 		remoteHandler := buildRemoteServeHandler(deps)
 		remoteListener, remoteServer, err = prepareRemoteTLSListener(remoteTLS, remoteHandler)
 		if err != nil {
-			log.Fatalf("❌ Remote Stem HTTPS ingress could not be established: %v", err)
+			ingressReadiness.setRemoteHTTPS(ingressUnavailable)
+			log.Printf("⚠️ Remote Stem HTTPS ingress is unavailable; local Stem transports remain active: %v", err)
+		} else {
+			ingressReadiness.setRemoteHTTPS(ingressAvailable)
 		}
 	}
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = defaultStemPort
 	}
 	apiAddr := net.JoinHostPort(listenHost, port)
 
@@ -284,7 +292,13 @@ func runServeCmd(ctx context.Context, args []string) {
 
 	// Optional local transport: the same authenticated mux, not a second
 	// authority. Failure here must not take the TCP Stem down.
-	localSock := startOptionalLocalSocket(mux, os.Getenv(EnvLocalSocket))
+	localSock := startOptionalLocalSocketWithState(mux, os.Getenv(EnvLocalSocket), func(available bool) {
+		state := ingressUnavailable
+		if available {
+			state = ingressAvailable
+		}
+		ingressReadiness.setLocalUnix(state)
+	})
 
 	go func() {
 		<-ctx.Done()
@@ -310,7 +324,8 @@ func runServeCmd(ctx context.Context, args []string) {
 		log.Printf("Starting Stem HTTPS remote ingress on %s (TLS 1.2 minimum; remote Pollinator roots are mint-only)...", remoteServer.Addr)
 		go func() {
 			if err := serveRemoteTLSServer(remoteServer, remoteListener); err != nil && err != http.ErrServerClosed {
-				log.Fatalf("❌ Configured remote Stem HTTPS ingress failed on %s: %v", remoteServer.Addr, err)
+				ingressReadiness.setRemoteHTTPS(ingressUnavailable)
+				log.Printf("⚠️ Configured remote Stem HTTPS ingress failed on %s: %v", remoteServer.Addr, err)
 			}
 		}()
 	}
@@ -342,7 +357,14 @@ func runServeCmd(ctx context.Context, args []string) {
 	} else {
 		log.Printf("Starting Go Stem API on %s (loopback: durable Pollinator credentials still accepted on data routes)...", apiAddr)
 	}
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	listener, err := net.Listen("tcp", apiAddr)
+	if err != nil {
+		ingressReadiness.setLocalHTTP(ingressUnavailable)
+		log.Fatalf("Server failed: %v", err)
+	}
+	ingressReadiness.setLocalHTTP(ingressAvailable)
+	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		ingressReadiness.setLocalHTTP(ingressUnavailable)
 		log.Fatalf("Server failed: %v", err)
 	}
 }
@@ -699,25 +721,27 @@ func withWebSocketAuth(apiKey string, authority *core.Authority, verifier recept
 	}
 }
 
-func handleHealth(monitor *healthmon.Monitor, networked bool) http.HandlerFunc {
+func handleHealth(monitor *healthmon.Monitor, networked bool, readiness *transportReadiness) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		report := monitor.RunOnceAndPublish(r.Context())
+		transportReport := readiness.report()
 
-		// Compose the response rather than widening healthmon.HealthReport, which
-		// is purely for liveness checks. The numeric owner is only disclosed on
-		// loopback binds, where it is not new information to the caller.
+		// The numeric owner is only disclosed on loopback binds, where it is not
+		// new information to the caller. Transport state contains no addresses
+		// or configuration paths.
 		type extendedReport struct {
 			healthmon.HealthReport
+			readinessReport
 			Owner *int `json:"owner,omitempty"`
 		}
-		resp := extendedReport{HealthReport: report}
+		resp := extendedReport{HealthReport: report, readinessReport: transportReport}
 		if !networked {
 			uid := os.Getuid()
 			resp.Owner = &uid
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		if !report.Overall {
+		if !report.Overall || !transportReport.Ready {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		json.NewEncoder(w).Encode(resp)
@@ -725,13 +749,24 @@ func handleHealth(monitor *healthmon.Monitor, networked bool) http.HandlerFunc {
 }
 
 // handlePublicReadiness is deliberately passive. A request can reach this
-// handler only after Stem startup has constructed the public listener; it does
-// not run operator health checks or disclose local identity.
-func handlePublicReadiness(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(struct {
-		Ready bool `json:"ready"`
-	}{Ready: true})
+// handler only after Stem startup has constructed its transport; it does not
+// run operator health checks or disclose local identity.
+func handleCoreLiveness() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]bool{"coreLive": true})
+	}
+}
+
+func handlePublicReadiness(readiness *transportReadiness) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		report := readiness.report()
+		w.Header().Set("Content-Type", "application/json")
+		if !report.Ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(report)
+	}
 }
 
 func handleChatCompletions(bus *eventbus.Bus, sessions *session.Manager, history *historydb.Store) http.HandlerFunc {
@@ -1090,22 +1125,23 @@ func buildServeCore(sessions *session.Manager, tendrilDir string, history *histo
 }
 
 type serveDependencies struct {
-	APIKey          string
-	Authority       *core.Authority
-	StemSigner      *core.StemSigner
-	Networked       bool
-	DelegationGate  *receptors.DelegationGate
-	EventBus        *eventbus.Bus
-	Sessions        *session.Manager
-	History         *historydb.Store
-	CoreService     *core.Service
-	HealthMonitor   *healthmon.Monitor
-	TendrilDir      string
-	MeshServer      *mesh.Server
-	PendingStore    *core.PendingConfirmationStore
-	AdminKey        string
-	ReleaseObserver interface{ Snapshot() release.Observation }
-	WorkAdmission   *core.WorkAdmission
+	APIKey           string
+	Authority        *core.Authority
+	StemSigner       *core.StemSigner
+	Networked        bool
+	DelegationGate   *receptors.DelegationGate
+	EventBus         *eventbus.Bus
+	Sessions         *session.Manager
+	History          *historydb.Store
+	CoreService      *core.Service
+	HealthMonitor    *healthmon.Monitor
+	TendrilDir       string
+	MeshServer       *mesh.Server
+	PendingStore     *core.PendingConfirmationStore
+	AdminKey         string
+	ReleaseObserver  interface{ Snapshot() release.Observation }
+	WorkAdmission    *core.WorkAdmission
+	IngressReadiness *transportReadiness
 }
 
 // buildRemoteServeMux projects only the Pollinator-facing public routes. It
@@ -1158,7 +1194,9 @@ func buildRemoteServeMuxWithIngress(deps serveDependencies, ingress *publicIngre
 		WithPollinatorProjection()
 	mux.HandleFunc("POST /v1", pollinatorAuth(mcpHandler.HandleMCP))
 
-	mux.HandleFunc("GET /health", handlePublicReadiness)
+	mux.HandleFunc("GET /live", handleCoreLiveness())
+	mux.HandleFunc("GET /ready", handlePublicReadiness(deps.IngressReadiness))
+	mux.HandleFunc("GET /health", handlePublicReadiness(deps.IngressReadiness))
 
 	return mux
 }
@@ -1200,7 +1238,9 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 	// Daemon-lifetime health monitor: constructed before its /health
 	// registration so the same instance serves both the interval loop and the
 	// on-demand endpoint.
-	mux.HandleFunc("GET /health", deps.DelegationGate.Middleware(handleHealth(deps.HealthMonitor, deps.Networked)))
+	mux.HandleFunc("GET /live", handleCoreLiveness())
+	mux.HandleFunc("GET /ready", handlePublicReadiness(deps.IngressReadiness))
+	mux.HandleFunc("GET /health", deps.DelegationGate.Middleware(handleHealth(deps.HealthMonitor, deps.Networked, deps.IngressReadiness)))
 
 	// Tendril session REST API (adapter).
 	sessionsHandler := receptors.NewSessionsHandler(deps.CoreService, deps.Sessions, deps.History, deps.EventBus).

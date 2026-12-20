@@ -148,7 +148,7 @@ When the provider and Substrate are ready, start the configured Stem:
 ```bash
 # [root]
 systemctl enable --now tendril
-curl --fail --silent http://127.0.0.1:8080/health
+curl --fail --silent http://127.0.0.1:18881/health
 ```
 
 Start the separate, optional installed Greenhouse and ask its wrapper for the

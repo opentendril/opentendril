@@ -696,6 +696,23 @@ verify_stem_readiness() {
   return 1
 }
 
+verify_required_stem_readiness() {
+  require_cmd curl
+  require_cmd python3
+  _attempt=0
+  _body_path=${workdir}/stem-readiness.json
+  while [ "$_attempt" -lt 30 ]; do
+    _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+      -sS -o "$_body_path" -w '%{http_code}' http://localhost/ready 2>/dev/null || true)
+    if [ "$_status" = 200 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("transportAvailability", {}); required=["localHttp"] + (["remoteHttps"] if sys.argv[2] == "remote-git" else []); sys.exit(0 if d.get("coreLive") is True and d.get("ready") is True and all(a.get(k) == "available" for k in required) else 1)' "$_body_path" "$1"; then
+      return 0
+    fi
+    _attempt=$((_attempt + 1))
+    sleep 1
+  done
+  return 1
+}
+
 verify_pollinator_connectivity() {
   [ "${upgrade_mcp:-0}" -eq 1 ] || return 0
   require_cmd runuser
@@ -1972,7 +1989,7 @@ install_tendril_unit() {
     die "cannot install: ${LEGACY_UNIT_PATH} already exists. Use --governed-upgrade to reconcile an existing installation."
   fi
   mkdir -p "/usr/local/lib/systemd/system"
-  render_release_tendril_unit "${workdir}/tendril.service"
+  render_release_tendril_unit "${workdir}/tendril.service" 18881
   install -m 0644 "${workdir}/tendril.service" "$UNIT_PATH" </dev/null || die "failed to install ${UNIT_PATH}"
   systemctl daemon-reload </dev/null || die "systemctl daemon-reload failed"
 }
@@ -2348,12 +2365,40 @@ write_remote_posture_file() {
   install -o "$STEM_USER" -g "$STEM_USER" -m 0600 "${workdir}/deployment-posture" "$POSTURE_FILE" </dev/null || die "failed to install ${POSTURE_FILE}"
 }
 
+resolve_upgrade_port() {
+  _effective_environment=$(systemctl show tendril.service --property=Environment </dev/null 2>/dev/null) || return 1
+  [ -n "$_effective_environment" ] || return 1
+  _existing_port=
+  while IFS= read -r _line || [ -n "${_line:-}" ]; do
+    case "$_line" in
+      Environment=*)
+        _assignments=${_line#Environment=}
+        for _assignment in $_assignments; do
+          case "$_assignment" in PORT=*) _existing_port=${_assignment#PORT=} ;; esac
+        done
+        ;;
+    esac
+  done <<EOF
+${_effective_environment}
+EOF
+  if [ -z "$_existing_port" ]; then
+    printf '%s\n' 8080
+    return 0
+  fi
+  case "$_existing_port" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_existing_port" -gt 0 ] 2>/dev/null && [ "$_existing_port" -le 65535 ] 2>/dev/null || return 1
+  printf '%s\n' "$_existing_port"
+}
+
 render_remote_git_unit() {
   _out=$1
+  _port=$2
   cat >"$_out" <<EOF
 [Unit]
 Description=OpenTendril Stem
 After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=5
 
 [Service]
 User=tendril
@@ -2363,8 +2408,10 @@ StateDirectory=opentendril-transport
 StateDirectoryMode=0755
 Environment=TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock
 Environment=${POSTURE_ENV}=${POSTURE_REMOTE}
+Environment=PORT=${_port}
 ExecStart=/home/tendril/.local/bin/tendril serve
 Restart=on-failure
+RestartSec=5s
 
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -2396,6 +2443,7 @@ validate_remote_effective_service() {
   fi
   require_eff Environment "${POSTURE_ENV}=${POSTURE_REMOTE}"
   require_eff Environment "TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock"
+  require_eff Environment "PORT=${upgrade_port}"
   require_eff StateDirectory opentendril-transport
   require_eff StateDirectoryMode 0755
   require_eff NoNewPrivileges yes
@@ -2412,7 +2460,7 @@ install_remote_git_unit() {
     die "cannot install: ${LEGACY_UNIT_PATH} already exists. Use --governed-remote-git-upgrade to reconcile an existing remote-git installation."
   fi
   mkdir -p "/usr/local/lib/systemd/system" || die "failed to create /usr/local/lib/systemd/system"
-  render_remote_git_unit "${workdir}/tendril.service"
+  render_remote_git_unit "${workdir}/tendril.service" 18881
   install -m 0644 "${workdir}/tendril.service" "$UNIT_PATH" </dev/null || die "failed to install ${UNIT_PATH}"
   systemctl daemon-reload </dev/null || die "systemctl daemon-reload failed"
 }
@@ -2477,6 +2525,7 @@ install_remote_git() {
   ensure_control_plane
   install_remote_git_safety
   write_remote_posture_file
+  upgrade_port=18881
   install_remote_git_unit
   validate_remote_effective_service
   install_native_upgrade_entrypoint
@@ -2519,6 +2568,7 @@ install_remote_git_upgrade() {
   require_protected_stem_binary
   require_remote_git_upgrade_posture
   refuse_pending_upgrade
+  upgrade_port=$(resolve_upgrade_port) || die "cannot preserve the existing effective Stem port"
 
   archive="${ARCHIVE_PREFIX}-${os}-${arch}.tar.gz"
   prepare_upgrade_workdir
@@ -2551,7 +2601,7 @@ install_remote_git_upgrade() {
     systemctl stop tendril.service </dev/null || rollback_and_die "failed to stop tendril.service"
   fi
   mkdir -p "/usr/local/lib/systemd/system" || rollback_and_die "failed to create /usr/local/lib/systemd/system"
-  render_remote_git_unit "${workdir}/tendril.service"
+  render_remote_git_unit "${workdir}/tendril.service" "$upgrade_port"
   install -m 0644 "${workdir}/tendril.service" "$UNIT_PATH" </dev/null || rollback_and_die "failed to install ${UNIT_PATH}"
   systemctl daemon-reload </dev/null || rollback_and_die "systemctl daemon-reload failed"
   validate_remote_effective_service
@@ -2561,7 +2611,7 @@ install_remote_git_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
-    verify_stem_readiness || rollback_and_die "Stem application readiness/connectivity check failed after restart"
+    verify_required_stem_readiness remote-git || rollback_and_die "Stem required ingress readiness check failed after restart"
     verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else
     if systemctl is-active --quiet tendril.service; then
@@ -2906,6 +2956,14 @@ require_eff() {
   fi
 }
 
+validate_effective_port() {
+  _eff=$(systemctl show tendril.service --property=Environment </dev/null 2>/dev/null) || _eff=
+  [ -n "$_eff" ] || die_effective "systemctl show produced no environment properties"
+  if ! eff_has_assignment Environment "PORT=${upgrade_port}"; then
+    die_effective "effective Stem port does not match preserved PORT=${upgrade_port}"
+  fi
+}
+
 validate_effective_service() {
   _eff=$(systemctl show tendril.service --property=User,Group,WorkingDirectory,ExecStart,Environment,StateDirectory,StateDirectoryMode,NoNewPrivileges,PrivateTmp,ProtectSystem,ProtectKernelTunables,ProtectControlGroups,RestrictSUIDSGID </dev/null 2>/dev/null) || _eff=
   [ -n "$_eff" ] || die_effective "systemctl show produced no properties"
@@ -2982,10 +3040,13 @@ EOF
 # Canonical current release-owned unit. Shared by fresh install and upgrade.
 render_release_tendril_unit() {
   _out=$1
+  _port=$2
   cat >"$_out" <<EOF
 [Unit]
 Description=OpenTendril Stem
 After=network-online.target
+StartLimitIntervalSec=5min
+StartLimitBurst=5
 
 [Service]
 User=tendril
@@ -2996,8 +3057,10 @@ Environment=XDG_RUNTIME_DIR=/run/user/${tendril_uid}
 StateDirectory=opentendril-transport
 StateDirectoryMode=0755
 Environment=TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock
+Environment=PORT=${_port}
 ExecStart=/home/tendril/.local/bin/tendril serve
 Restart=on-failure
+RestartSec=5s
 
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -3182,6 +3245,7 @@ install_governed_upgrade() {
   archive="${ARCHIVE_PREFIX}-${os}-${arch}.tar.gz"
   classify_upgrade_service_layout
   validate_effective_service
+  upgrade_port=$(resolve_upgrade_port) || die "cannot preserve the existing effective Stem port"
   verify_existing_tendril_rootless_docker
   prepare_upgrade_workdir
 
@@ -3231,7 +3295,7 @@ install_governed_upgrade() {
   fi
 
   mkdir -p "/usr/local/lib/systemd/system" || rollback_and_die "failed to create /usr/local/lib/systemd/system"
-  render_release_tendril_unit "${workdir}/tendril.service"
+  render_release_tendril_unit "${workdir}/tendril.service" "$upgrade_port"
   install -m 0644 "${workdir}/tendril.service" "$UNIT_PATH" </dev/null || rollback_and_die "failed to install ${UNIT_PATH}"
   if [ "$legacy_migration" -eq 1 ]; then
     rm -f "$LEGACY_UNIT_PATH" || rollback_and_die "failed to remove the migrated ${LEGACY_UNIT_PATH}"
@@ -3239,6 +3303,7 @@ install_governed_upgrade() {
 
   systemctl daemon-reload </dev/null || rollback_and_die "systemctl daemon-reload failed"
   validate_effective_service
+  validate_effective_port
 
   install -o "$STEM_USER" -g "$STEM_USER" -m 0750 "${workdir}/tendril" "$STEM_BIN" </dev/null || rollback_and_die "failed to replace the protected Stem binary"
   if [ "$upgrade_mcp" -eq 1 ]; then
@@ -3251,7 +3316,7 @@ install_governed_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
-    verify_stem_readiness || rollback_and_die "Stem application readiness/connectivity check failed after restart"
+    verify_required_stem_readiness full || rollback_and_die "Stem required ingress readiness check failed after restart"
     verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else
     if systemctl is-active --quiet tendril.service; then

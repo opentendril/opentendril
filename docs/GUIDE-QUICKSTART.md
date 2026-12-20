@@ -102,7 +102,7 @@ Follow these steps in order. The governed host setup is in
 
    ```bash
    sudo systemctl enable --now tendril
-   curl --fail --silent http://127.0.0.1:8080/health
+   curl --fail --silent http://127.0.0.1:18881/health
    ```
 
 6. **Start the installed Greenhouse.** Greenhouse is optional and separate from
@@ -298,7 +298,7 @@ authentication and that Git base without mutating the repository.
 
 ```bash
 TOKEN=$(cat ~/.tendril-token)
-curl -s -X POST 127.0.0.1:8080/v1/git/status \
+curl -s -X POST 127.0.0.1:18881/v1/git/status \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"substrate":"myrepo"}'
@@ -331,7 +331,7 @@ and not the Botanist key.
 
 ```bash
 TOKEN=$(cat ~/.tendril-token)
-curl -s -X POST 127.0.0.1:8080/v1/seeds/grow \
+curl -s -X POST 127.0.0.1:18881/v1/seeds/grow \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"substrate":"myrepo","goal":"make the failing tests pass","verify":["go","test","./..."],"detached":true,"idempotencyKey":"seed-open-1"}'
@@ -362,7 +362,7 @@ it does not collect Fruit and does not grant `seed.grow`.
 
 ```bash
 curl -N \
-  127.0.0.1:8080/v1/phytomers/<phytomerId>/watch \
+  127.0.0.1:18881/v1/phytomers/<phytomerId>/watch \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -382,7 +382,7 @@ continued intent is never in this view. `main` is not modified.
 After the active `phytomerId` is returned, continue that owned Phytomer:
 
 ```bash
-curl -s -X POST 127.0.0.1:8080/v1/phytomers/<phytomerId>/continue \
+curl -s -X POST 127.0.0.1:18881/v1/phytomers/<phytomerId>/continue \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"intent":"keep going on the remaining tests","idempotencyKey":"continue-1"}'
@@ -398,7 +398,7 @@ from the dispatch response. Collection is `seed.grow`, scoped to the Pollen
 that dispatched it:
 
 ```bash
-curl -s 127.0.0.1:8080/v1/seeds/runs/<handle> \
+curl -s 127.0.0.1:18881/v1/seeds/runs/<handle> \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -498,9 +498,10 @@ tendril hardiness   # reports; does not gate
 tendril serve
 ```
 
-`PORT` controls the bind endpoint and defaults to `8080`. Both the Stem and the
-local client read the same environment variable, so they agree without
-configuration:
+`PORT` controls the bind endpoint and defaults to `18881` for new installations.
+Both the Stem and the local client read the same environment variable. Upgrades
+preserve the service endpoint, including the historical implicit `8080` default,
+while saved client connection settings remain unchanged:
 
 ```bash
 PORT=18080 tendril serve
@@ -653,7 +654,7 @@ Stem. The client cannot construct a Stem and has no in-process mode.
 Configure a named connection before starting the MCP host:
 
 ```bash
-tendril-mcp connection set local --endpoint http://127.0.0.1:8080 --credential codex
+tendril-mcp connection set local --endpoint http://127.0.0.1:18881 --credential codex
 ```
 
 For a Pollinator on another machine, use the Stem's HTTPS DNS name or IP. The
