@@ -1484,7 +1484,7 @@ type githubRefResponse struct {
 }
 
 type githubCommitResponse struct {
-	SHA    string `json:"sha"`
+	SHA     string `json:"sha"`
 	Message string `json:"message"`
 	Tree    struct {
 		SHA string `json:"sha"`
