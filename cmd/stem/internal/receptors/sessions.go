@@ -131,6 +131,8 @@ func writeCoreErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, core.ErrWorkAdmissionClosed):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, core.ErrWorkAdmissionActive):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, core.ErrNotFound):
 		http.Error(w, "session not found", http.StatusNotFound)
 	case errors.Is(err, core.ErrContinuationInvalid):

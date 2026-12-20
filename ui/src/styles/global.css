@@ -299,6 +299,25 @@ input, textarea, select { font: inherit; }
 }
 .lifecycle-facts dd { margin: 0; overflow-wrap: anywhere; }
 .lifecycle-unavailable { margin: 0; color: var(--scorch); }
+.lifecycle-notice-ok { margin: 0; color: var(--ink); }
+.lifecycle-inspect-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background: rgba(7, 11, 8, 0.45);
+}
+.lifecycle-consequences { margin: 0; font-size: 12px; color: var(--ink-faint); }
+.lifecycle-confirm-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lifecycle-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 @keyframes pulse-dot {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.35); }

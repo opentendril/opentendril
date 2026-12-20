@@ -1120,7 +1120,7 @@ func buildServeCore(sessions *session.Manager, tendrilDir string, history *histo
 		WithSeedLifecycleReporter(serveSeedLifecycleReporter).
 		WithGit(gitOperations()).
 		WithRunWorkspace(runWorkspaceLifecycleOperations(history)).
-		WithDelegatedWorkspace(delegatedWorkspaceObservationOperations())
+		WithDelegatedWorkspace(delegatedWorkspaceLifecycleOperations())
 }
 
 type serveDependencies struct {
@@ -1262,6 +1262,13 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 	// command authority. Keep it outside Core capabilities and the Pollinator
 	// projection; only the root-owned installer entrypoint uses this route.
 	mux.HandleFunc("POST /v1/lifecycle/work-admission", withAPIKeyAuth(deps.AdminKey, lifecycleHandler.HandleWorkAdmission))
+	// Workspace inspection, Core-gated reconciliation, and clean confirmed
+	// abandonment are Botanist-only control-plane routes. They are absent from
+	// the public mux, governed capabilities, and MCP.
+	workspaceHandler := receptors.NewWorkspaceHandler(deps.CoreService)
+	for _, route := range workspaceHandler.Routes() {
+		registerBotanistRoute(mux, deps, route.Pattern, route.Handler)
+	}
 
 	// Genome REST API (adapter, slice 1).
 	genomeHandler := receptors.NewGenomeHandler(deps.CoreService)

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/conductor"
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
@@ -51,7 +53,7 @@ func runWorkspaceLifecycleOperations(history *historydb.Store) core.RunWorkspace
 				BranchDeleted:    result.BranchDeleted,
 				BranchPreserved:  result.BranchPreserved,
 				BranchReason:     result.BranchReason,
-			}, err
+			}, mapConductorWorkspaceError(err)
 		},
 		Abandon: func(ctx context.Context, evidence core.RunWorkspaceEvidence, confirm bool) (core.RunWorkspaceMutation, error) {
 			result, err := conductor.AbandonRunWorkspace(ctx, evidence.Allocation.AllocationRunID, toConductorRunWorkspaceSnapshot(evidence), confirm)
@@ -60,19 +62,127 @@ func runWorkspaceLifecycleOperations(history *historydb.Store) core.RunWorkspace
 				BranchDeleted:    result.BranchDeleted,
 				BranchPreserved:  result.BranchPreserved,
 				BranchReason:     result.BranchReason,
-			}, err
+			}, mapConductorWorkspaceError(err)
+		},
+		AbandonClean: func(ctx context.Context, evidence core.RunWorkspaceEvidence, confirm bool) (core.RunWorkspaceMutation, error) {
+			result, err := conductor.AbandonRunWorkspaceClean(ctx, evidence.Allocation.AllocationRunID, toConductorRunWorkspaceSnapshot(evidence), confirm)
+			return core.RunWorkspaceMutation{
+				WorkspaceRemoved: result.WorkspaceRemoved,
+				BranchDeleted:    result.BranchDeleted,
+				BranchPreserved:  result.BranchPreserved,
+				BranchReason:     result.BranchReason,
+			}, mapConductorWorkspaceError(err)
 		},
 	}
 }
 
 // delegatedWorkspaceObservationOperations exposes read-only enumeration to
-// the daemon Core. Inspect and Abandon stay on the Botanist CLI service.
+// tests and callers that wire observation only.
 func delegatedWorkspaceObservationOperations() core.DelegatedWorkspaceOperations {
 	return core.DelegatedWorkspaceOperations{List: listDelegatedWorkspacesForObservation}
 }
 
+// delegatedWorkspaceLifecycleOperations exposes read-only enumeration, exact
+// inspection, and clean-only confirmed abandonment to the daemon Core. The
+// force-capable CLI Abandon port is intentionally left nil.
+func delegatedWorkspaceLifecycleOperations() core.DelegatedWorkspaceOperations {
+	return core.DelegatedWorkspaceOperations{
+		List: listDelegatedWorkspacesForObservation,
+		Inspect: func(ctx context.Context, target core.DelegatedWorkspaceTargetSpec) (core.DelegatedWorkspaceReport, error) {
+			resolved, err := resolveConfiguredDelegatedWorkspaceTarget(target)
+			if err != nil {
+				return core.DelegatedWorkspaceReport{}, err
+			}
+			report, err := conductor.InspectDelegatedWorkspace(ctx, resolved)
+			return toCoreDelegatedWorkspaceReport(report), mapConductorWorkspaceError(err)
+		},
+		AbandonClean: func(ctx context.Context, target core.DelegatedWorkspaceTargetSpec, expected core.DelegatedWorkspaceReport, confirm bool) (core.DelegatedWorkspaceAbandonResult, error) {
+			resolved, err := resolveConfiguredDelegatedWorkspaceTarget(target)
+			if err != nil {
+				return core.DelegatedWorkspaceAbandonResult{}, err
+			}
+			result, err := conductor.AbandonDelegatedWorkspaceClean(ctx, resolved, toConductorDelegatedWorkspaceReport(expected), confirm)
+			return core.DelegatedWorkspaceAbandonResult{
+				Report:          toCoreDelegatedWorkspaceReport(result.Report),
+				WorktreeRemoved: result.WorktreeRemoved,
+				BranchDeleted:   result.BranchDeleted,
+				BranchPreserved: result.BranchPreserved,
+				BranchReason:    result.BranchReason,
+			}, mapConductorWorkspaceError(err)
+		},
+	}
+}
+
+func resolveConfiguredDelegatedWorkspaceTarget(target core.DelegatedWorkspaceTargetSpec) (conductor.DelegatedWorkspaceTarget, error) {
+	if target.Pollen == "" || target.Substrate == "" ||
+		target.Pollen != strings.TrimSpace(target.Pollen) || target.Substrate != strings.TrimSpace(target.Substrate) {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: exact Pollen and Substrate identifiers are required", core.ErrWorkspaceInvalidIdentity)
+	}
+	config, err := conductor.LoadSubstratesConfig("")
+	if err != nil {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("load Substrate configuration: %w", err)
+	}
+	if config == nil {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: Substrate %q is not configured", core.ErrWorkspaceNotFound, target.Substrate)
+	}
+	if _, exact := config.Substrates[target.Substrate]; !exact {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: Substrate %q is not configured", core.ErrWorkspaceNotFound, target.Substrate)
+	}
+	spec, configured := conductor.ResolveSubstrate(target.Substrate, config)
+	if !configured || spec == nil {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: Substrate %q is not configured", core.ErrWorkspaceNotFound, target.Substrate)
+	}
+	repository, err := conductor.ResolveSubstrateWorkspace(target.Substrate, spec)
+	if err != nil {
+		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: %v", core.ErrWorkspaceNotFound, err)
+	}
+	credential := conductor.ResolvedCredential{}
+	if resolvedCredential, credErr := conductor.ResolveSubstrateCredential(*spec, config); credErr == nil {
+		credential = resolvedCredential
+	}
+	return conductor.DelegatedWorkspaceTarget{
+		Pollen:           target.Pollen,
+		Substrate:        target.Substrate,
+		Repository:       repository,
+		ConfiguredBranch: spec.Branch,
+		Credential:       credential,
+	}, nil
+}
+
+func mapConductorWorkspaceError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, conductor.ErrWorkspaceInvalidIdentity):
+		return fmt.Errorf("%w: %v", core.ErrWorkspaceInvalidIdentity, err)
+	case errors.Is(err, conductor.ErrWorkspaceEvidenceChanged):
+		return fmt.Errorf("%w: %v", core.ErrWorkspaceEvidenceChanged, err)
+	case errors.Is(err, conductor.ErrWorkspaceDirty):
+		return fmt.Errorf("%w: %v", core.ErrWorkspaceDirty, err)
+	case errors.Is(err, conductor.ErrWorkspaceCleanlinessUnknown):
+		return fmt.Errorf("%w: %v", core.ErrWorkspaceCleanlinessUnknown, err)
+	case errors.Is(err, conductor.ErrWorkspaceUnverified):
+		return fmt.Errorf("%w: %v", core.ErrWorkspaceUnverified, err)
+	default:
+		return err
+	}
+}
+
+func toConductorDelegatedWorkspaceReport(report core.DelegatedWorkspaceReport) conductor.DelegatedWorkspaceReport {
+	return conductor.DelegatedWorkspaceReport{
+		Pollen: report.Pollen, Substrate: report.Substrate, Repository: report.Repository,
+		Path: report.Path, CurrentBranch: report.CurrentBranch, Head: report.Head,
+		Clean: report.Clean, CleanKnown: report.CleanKnown, FruitState: report.FruitState,
+		PullRequest: report.PullRequest, FruitEvidence: report.FruitEvidence,
+		WorkspaceVerified: report.WorkspaceVerified, BranchOwned: report.BranchOwned,
+		UniqueWork: report.UniqueWork, UniqueWorkKnown: report.UniqueWorkKnown,
+		AutoReclaimable: report.AutoReclaimable, Reason: report.Reason,
+	}
+}
+
 func listDelegatedWorkspacesForObservation(ctx context.Context) ([]core.DelegatedWorkspaceReport, error) {
-	config, err := conductor.LoadSubstratesConfig(resolveRepoRoot(""))
+	config, err := conductor.LoadSubstratesConfig("")
 	if err != nil {
 		return nil, err
 	}

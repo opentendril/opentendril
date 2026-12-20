@@ -115,6 +115,67 @@ func AbandonDelegatedWorkspace(ctx context.Context, target DelegatedWorkspaceTar
 	return removeDelegatedWorkspace(ctx, target, report, true)
 }
 
+// AbandonDelegatedWorkspaceClean removes only a verified, clean delegated
+// worktree whose freshly inspected facts still match expected under the
+// workspace lifecycle lock. It does not mutate pending ownership reservations,
+// refuses dirty or unknown-cleanliness workspaces, and never passes --force to
+// git worktree remove.
+func AbandonDelegatedWorkspaceClean(ctx context.Context, target DelegatedWorkspaceTarget, expected DelegatedWorkspaceReport, confirm bool) (DelegatedWorkspaceAbandonment, error) {
+	if !confirm {
+		return DelegatedWorkspaceAbandonment{}, fmt.Errorf("delegated workspace abandonment requires explicit confirmation")
+	}
+	path, err := delegatedWorkspacePath(target)
+	if err != nil {
+		return DelegatedWorkspaceAbandonment{}, err
+	}
+	if expected.Pollen != target.Pollen || expected.Substrate != target.Substrate {
+		return DelegatedWorkspaceAbandonment{}, fmt.Errorf("%w: confirmed Pollen and Substrate do not match target", ErrWorkspaceInvalidIdentity)
+	}
+	unlock, err := LockWorkspaceContext(ctx, path)
+	if err != nil {
+		return DelegatedWorkspaceAbandonment{}, fmt.Errorf("lock delegated workspace: %w", err)
+	}
+	defer unlock()
+
+	report, err := inspectDelegatedWorkspaceUnlocked(ctx, target, path)
+	if err != nil {
+		return DelegatedWorkspaceAbandonment{}, fmt.Errorf("%w: %v", ErrWorkspaceUnverified, err)
+	}
+	if !report.WorkspaceVerified {
+		return DelegatedWorkspaceAbandonment{}, fmt.Errorf("%w: delegated workspace ownership could not be verified; nothing was removed", ErrWorkspaceUnverified)
+	}
+	if !sameDelegatedWorkspaceReport(expected, report) {
+		return DelegatedWorkspaceAbandonment{Report: report}, fmt.Errorf("%w: delegated workspace evidence changed after inspection; inspect it again before abandonment", ErrWorkspaceEvidenceChanged)
+	}
+	if !report.CleanKnown {
+		return DelegatedWorkspaceAbandonment{Report: report}, fmt.Errorf("%w: delegated workspace cleanliness could not be established; it cannot be abandoned", ErrWorkspaceCleanlinessUnknown)
+	}
+	if !report.Clean {
+		return DelegatedWorkspaceAbandonment{Report: report}, fmt.Errorf("%w: delegated workspace contains tracked, untracked, ignored, or submodule changes; it cannot be abandoned", ErrWorkspaceDirty)
+	}
+	return removeDelegatedWorkspace(ctx, target, report, false)
+}
+
+func sameDelegatedWorkspaceReport(first, second DelegatedWorkspaceReport) bool {
+	return first.Pollen == second.Pollen &&
+		first.Substrate == second.Substrate &&
+		first.Repository == second.Repository &&
+		first.Path == second.Path &&
+		first.CurrentBranch == second.CurrentBranch &&
+		first.Head == second.Head &&
+		first.Clean == second.Clean &&
+		first.CleanKnown == second.CleanKnown &&
+		first.FruitState == second.FruitState &&
+		first.PullRequest == second.PullRequest &&
+		first.FruitEvidence == second.FruitEvidence &&
+		first.WorkspaceVerified == second.WorkspaceVerified &&
+		first.BranchOwned == second.BranchOwned &&
+		first.UniqueWork == second.UniqueWork &&
+		first.UniqueWorkKnown == second.UniqueWorkKnown &&
+		first.AutoReclaimable == second.AutoReclaimable &&
+		first.Reason == second.Reason
+}
+
 // reconcilePendingDelegatedWorkspaceOwnership is deliberately part of the
 // confirmed Botanist abandonment lifecycle, not read-only inspection. It can
 // finalize only a pending tuple whose exact repository, branch, Pollen, base,
@@ -158,13 +219,13 @@ func delegatedWorkspacePath(target DelegatedWorkspaceTarget) (string, error) {
 	substrate := strings.TrimSpace(target.Substrate)
 	repository := strings.TrimSpace(target.Repository)
 	if pollen == "" || substrate == "" || repository == "" {
-		return "", fmt.Errorf("exact Pollen, Substrate, and repository are required")
+		return "", fmt.Errorf("%w: exact Pollen, Substrate, and repository are required", ErrWorkspaceInvalidIdentity)
 	}
 	if pollen != target.Pollen || substrate != target.Substrate {
-		return "", fmt.Errorf("Pollen and Substrate identifiers must be supplied exactly, without surrounding whitespace")
+		return "", fmt.Errorf("%w: Pollen and Substrate identifiers must be supplied exactly, without surrounding whitespace", ErrWorkspaceInvalidIdentity)
 	}
 	if sanitizeWorkspaceComponent(pollen) != pollen || sanitizeWorkspaceComponent(substrate) != substrate {
-		return "", fmt.Errorf("Pollen and Substrate must be exact workspace path components to prove delegated ownership")
+		return "", fmt.Errorf("%w: Pollen and Substrate must be exact workspace path components to prove delegated ownership", ErrWorkspaceInvalidIdentity)
 	}
 	name := sanitizeWorkspaceComponent(substrate)
 	path := filepath.Join(delegatedWorkspaceRoot(), name, sanitizeWorkspaceComponent(pollen))

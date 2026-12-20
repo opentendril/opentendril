@@ -111,3 +111,49 @@ func TestWorkAdmissionOnlyOwnerCanResumeGate(t *testing.T) {
 		t.Fatalf("snapshot after owner resume = %+v, want open", got)
 	}
 }
+
+func TestWorkAdmissionExclusiveExcludesExecutionUpgradeAndPeers(t *testing.T) {
+	gate := NewWorkAdmission()
+
+	// Active execution blocks exclusive mutation.
+	execLease, err := gate.admit()
+	if err != nil {
+		t.Fatalf("admit execution: %v", err)
+	}
+	if _, err := gate.admitExclusive(); !errors.Is(err, ErrWorkAdmissionActive) {
+		t.Fatalf("admitExclusive during active execution = %v, want ErrWorkAdmissionActive", err)
+	}
+	execLease.release()
+
+	// Exclusive mutation blocks new execution, competing mutation, and upgrade quiescence.
+	mutLease, err := gate.admitExclusive()
+	if err != nil {
+		t.Fatalf("admitExclusive when idle: %v", err)
+	}
+	if _, err := gate.admit(); !errors.Is(err, ErrWorkAdmissionActive) {
+		t.Fatalf("admit during exclusive mutation = %v, want ErrWorkAdmissionActive", err)
+	}
+	if _, err := gate.admitExclusive(); !errors.Is(err, ErrWorkAdmissionActive) {
+		t.Fatalf("competing admitExclusive = %v, want ErrWorkAdmissionActive", err)
+	}
+	if active, err := gate.CloseForUpgrade("upgrade-a"); active != 1 || !errors.Is(err, ErrWorkInProgress) {
+		t.Fatalf("CloseForUpgrade during exclusive mutation = (%d, %v), want (1, ErrWorkInProgress)", active, err)
+	}
+	mutLease.release()
+
+	// Upgrade quiescence blocks exclusive mutation until owner resumes.
+	if _, err := gate.CloseForUpgrade("upgrade-a"); err != nil {
+		t.Fatalf("CloseForUpgrade after mutation release: %v", err)
+	}
+	if _, err := gate.admitExclusive(); !errors.Is(err, ErrWorkAdmissionClosed) {
+		t.Fatalf("admitExclusive during upgrade quiescence = %v, want ErrWorkAdmissionClosed", err)
+	}
+	if err := gate.Resume("upgrade-a"); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	afterLease, err := gate.admitExclusive()
+	if err != nil {
+		t.Fatalf("admitExclusive after resume: %v", err)
+	}
+	afterLease.release()
+}

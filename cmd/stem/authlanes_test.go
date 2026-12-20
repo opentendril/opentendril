@@ -63,11 +63,17 @@ func TestBotanistLaneRefusesPollinatorLaneBearers(t *testing.T) {
 		Bus:         bus,
 	}
 
-	coreService := core.NewService(manager).WithFruitInventoryObservationSource(core.FruitInventoryObservationSource{
-		Observe: func(context.Context) ([]core.FruitInventoryEvidence, error) {
-			return []core.FruitInventoryEvidence{}, nil
-		},
-	})
+	coreService := core.NewService(manager).
+		WithFruitInventoryObservationSource(core.FruitInventoryObservationSource{
+			Observe: func(context.Context) ([]core.FruitInventoryEvidence, error) {
+				return []core.FruitInventoryEvidence{}, nil
+			},
+		}).
+		WithRunWorkspace(core.RunWorkspaceOperations{
+			ListAllocations: func(context.Context) ([]core.RunWorkspaceAllocation, error) {
+				return []core.RunWorkspaceAllocation{}, nil
+			},
+		})
 	deps := serveDependencies{
 		APIKey:         apiKey,
 		Authority:      core.NewAuthority(dir),
@@ -142,6 +148,11 @@ func TestBotanistLaneRefusesPollinatorLaneBearers(t *testing.T) {
 		{"POST", "/v1/delegation/pending/123/deny", http.StatusNotFound},
 		{"GET", "/v1/fruit", http.StatusOK},
 		{"GET", "/v1/lifecycle", http.StatusOK},
+		{"GET", "/v1/lifecycle/run-workspaces/allocation-1", http.StatusNotFound},
+		{"POST", "/v1/lifecycle/run-workspaces/allocation-1/reconcile", http.StatusNotFound},
+		{"POST", "/v1/lifecycle/run-workspaces/allocation-1/abandon", http.StatusBadRequest},
+		{"POST", "/v1/lifecycle/delegated-workspaces/inspect", http.StatusBadRequest},
+		{"POST", "/v1/lifecycle/delegated-workspaces/abandon", http.StatusBadRequest},
 	}
 
 	// A route on the Pollinator lane wrapped by guardedAuth. We assert 403 (Forbidden)

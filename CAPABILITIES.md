@@ -120,6 +120,24 @@ mutate Fruit. It is not a `CapabilityNames()` entry, a DelegationGrant
 operation-class, or an MCP tool/view, and it is absent from the public
 Pollinator REST and MCP projections.
 
+Private Botanist workspace lifecycle control-plane routes are likewise outside
+`CapabilityNames()`, delegation grants, public Pollinator REST, and MCP. They
+reuse Core and Conductor lifecycle authority on the Botanist lane only:
+
+- `GET /v1/lifecycle/run-workspaces/{allocationRunId}`
+- `POST /v1/lifecycle/run-workspaces/{allocationRunId}/reconcile`
+- `POST /v1/lifecycle/run-workspaces/{allocationRunId}/abandon`
+- `POST /v1/lifecycle/delegated-workspaces/inspect`
+- `POST /v1/lifecycle/delegated-workspaces/abandon`
+
+Both REST abandon routes require `confirm: true` and the exact `expected` report
+from a fresh inspection, reject non-exact identifiers without normalization,
+refuse dirty, unverified, or unknown-cleanliness workspaces server-side under
+the Conductor mutation guard, and refuse mutations during active execution or
+upgrade quiescence through `WorkAdmission`. Committed reviewable Fruit branches
+remain preserved. Existing CLI `tendril workspace abandon` semantics are
+unchanged.
+
 The parity test `TestControlPlaneCapabilitiesExcluded` asserts that no
 capability name in `CapabilityNames()` carries a control-plane prefix. The
 current deny-list prefixes are:

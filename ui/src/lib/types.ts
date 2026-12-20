@@ -354,15 +354,42 @@ export interface LifecycleSourceStatus {
 export interface LifecycleRunWorkspace {
   allocationRunId?: string;
   sproutRunId?: string;
+  stepId?: string;
   repository: string;
   path?: string;
   branch: string;
+  baseCommit?: string;
   substrate?: string;
   phytomerId?: string;
   pollen?: string;
+  createdAt?: string;
+  allocationState?: string;
+  workspaceRemovalPending?: boolean;
+  workspaceRemoved?: boolean;
+  historical?: boolean;
+  ownedRefRunId?: string;
+  historyState?: string;
+  sproutStatus?: string;
   ownershipState: string;
+  ownershipPending?: boolean;
+  pathState?: string;
+  pathContained?: boolean;
+  worktreeState?: string;
+  currentBranch?: string;
+  head?: string;
+  headKnown?: boolean;
+  branchKnown?: boolean;
+  branchExists?: boolean;
+  branchHead?: string;
   clean: boolean;
   cleanKnown: boolean;
+  uniqueCommits?: number;
+  uniqueCommitsKnown?: boolean;
+  fruitRepository?: string;
+  fruitBranch?: string;
+  fruitCommit?: string;
+  fruitPublicationState?: string;
+  fruitCreatedAt?: string;
   autoReconcileable: boolean;
   reason: string;
 }
@@ -377,11 +404,30 @@ export interface LifecycleDelegatedWorkspace {
   clean: boolean;
   cleanKnown: boolean;
   fruitState: string;
+  pullRequest?: number;
   fruitEvidence: string;
   workspaceVerified: boolean;
   branchOwned: boolean;
+  uniqueWork?: boolean;
+  uniqueWorkKnown?: boolean;
   autoReclaimable: boolean;
   reason: string;
+}
+
+export interface RunWorkspaceResult {
+  report: LifecycleRunWorkspace;
+  workspaceRemoved: boolean;
+  branchDeleted: boolean;
+  branchPreserved: boolean;
+  branchReason?: string;
+}
+
+export interface DelegatedWorkspaceAbandonResult {
+  report: LifecycleDelegatedWorkspace;
+  worktreeRemoved: boolean;
+  branchDeleted: boolean;
+  branchPreserved: boolean;
+  branchReason: string;
 }
 
 export interface LifecycleInventory {
