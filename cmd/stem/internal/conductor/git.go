@@ -1484,13 +1484,15 @@ type githubRefResponse struct {
 }
 
 type githubCommitResponse struct {
-	SHA    string `json:"sha"`
-	Commit struct {
-		Message string `json:"message"`
-		Tree    struct {
-			SHA string `json:"sha"`
-		} `json:"tree"`
-	} `json:"commit"`
+	SHA     string `json:"sha"`
+	Message string `json:"message"`
+	Tree    struct {
+		SHA string `json:"sha"`
+	} `json:"tree"`
+	Verification struct {
+		Verified bool   `json:"verified"`
+		Reason   string `json:"reason"`
+	} `json:"verification"`
 	Parents []struct {
 		SHA string `json:"sha"`
 	} `json:"parents"`
@@ -1641,6 +1643,29 @@ func githubFruitCommitPath(owner, repo, oid string) string {
 	return fmt.Sprintf("/repos/%s/%s/git/commits/%s", owner, repo, oid)
 }
 
+// verifyGitHubCommitSignature asks GitHub for its authoritative verification
+// result for an API-published commit.
+func verifyGitHubCommitSignature(ctx context.Context, app AppCredential, originURL, oid string) error {
+	owner, repo, err := parseOwnerRepo(originURL)
+	if err != nil {
+		return fmt.Errorf("resolve GitHub repository for signature verification")
+	}
+	token, err := githubAppInstallationToken(ctx, app, originURL)
+	if err != nil {
+		return fmt.Errorf("authenticate GitHub App for signature verification")
+	}
+	var commit githubCommitResponse
+	found, err := githubReadREST(ctx, githubFruitCommitPath(owner, repo, oid), token, &commit)
+	if err != nil {
+		return fmt.Errorf("read GitHub commit verification")
+	}
+	if !found || strings.TrimSpace(commit.SHA) != oid ||
+		!commit.Verification.Verified || commit.Verification.Reason != "valid" {
+		return fmt.Errorf("GitHub did not verify the commit signature")
+	}
+	return nil
+}
+
 func githubFruitTreePath(owner, repo, oid string) string {
 	return fmt.Sprintf("/repos/%s/%s/git/trees/%s?recursive=1", owner, repo, oid)
 }
@@ -1690,7 +1715,7 @@ func remoteAPIFruitMatches(ctx context.Context, intent apiFruitPublicationIntent
 	if strings.TrimSpace(fruit.SHA) != oid || len(fruit.Parents) != 1 || strings.TrimSpace(fruit.Parents[0].SHA) != intent.BaseCommit {
 		return false, nil
 	}
-	if fruit.Commit.Message != intent.CommitMessage || strings.TrimSpace(fruit.Commit.Tree.SHA) == "" {
+	if fruit.Message != intent.CommitMessage || strings.TrimSpace(fruit.Tree.SHA) == "" {
 		return false, nil
 	}
 
@@ -1702,14 +1727,14 @@ func remoteAPIFruitMatches(ctx context.Context, intent apiFruitPublicationIntent
 	if !found {
 		return false, fmt.Errorf("GitHub base commit is unavailable")
 	}
-	if strings.TrimSpace(baseCommit.SHA) != intent.BaseCommit || strings.TrimSpace(baseCommit.Commit.Tree.SHA) == "" {
+	if strings.TrimSpace(baseCommit.SHA) != intent.BaseCommit || strings.TrimSpace(baseCommit.Tree.SHA) == "" {
 		return false, fmt.Errorf("GitHub base commit tree is unavailable")
 	}
-	baseTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, baseCommit.Commit.Tree.SHA, token)
+	baseTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, baseCommit.Tree.SHA, token)
 	if err != nil {
 		return false, err
 	}
-	headTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, fruit.Commit.Tree.SHA, token)
+	headTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, fruit.Tree.SHA, token)
 	if err != nil {
 		return false, err
 	}
