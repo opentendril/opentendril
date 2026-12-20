@@ -98,25 +98,30 @@ type FruitInventoryEvidence struct {
 // FruitInventoryObservationSource supplies persisted claims and factual Git /
 // forge evidence. The source never classifies Fruit.
 type FruitInventoryObservationSource struct {
-	Observe func(ctx context.Context) ([]FruitInventoryEvidence, error)
+	Observe      func(ctx context.Context) ([]FruitInventoryEvidence, error)
+	ObserveClaim func(ctx context.Context, fruitID string) (FruitInventoryEvidence, bool, error)
 }
 
 // FruitInventoryItem is the safe Botanist-facing item projection.
 type FruitInventoryItem struct {
-	ProducerKind     string    `json:"producerKind"`
-	ProducerIdentity string    `json:"producerIdentity"`
-	PhytomerID       string    `json:"phytomerId,omitempty"`
-	Substrate        string    `json:"substrate,omitempty"`
-	Repository       string    `json:"repository"`
-	Branch           string    `json:"branch"`
-	Commit           string    `json:"commit"`
-	PublicationState string    `json:"publicationState,omitempty"`
-	CreatedAt        time.Time `json:"createdAt,omitempty"`
-	StartedAt        time.Time `json:"startedAt,omitempty"`
-	FinishedAt       time.Time `json:"finishedAt,omitempty"`
-	ReviewState      string    `json:"reviewState"`
-	UnknownReason    string    `json:"unknownReason,omitempty"`
-	PullRequest      int       `json:"pullRequest,omitempty"`
+	FruitID          string            `json:"fruitId"`
+	ProducerKind     string            `json:"producerKind"`
+	ProducerIdentity string            `json:"producerIdentity"`
+	PhytomerID       string            `json:"phytomerId,omitempty"`
+	Substrate        string            `json:"substrate,omitempty"`
+	Repository       string            `json:"repository"`
+	Branch           string            `json:"branch"`
+	Commit           string            `json:"commit"`
+	PublicationState string            `json:"publicationState,omitempty"`
+	CreatedAt        time.Time         `json:"createdAt,omitempty"`
+	StartedAt        time.Time         `json:"startedAt,omitempty"`
+	FinishedAt       time.Time         `json:"finishedAt,omitempty"`
+	ReviewState      string            `json:"reviewState"`
+	UnknownReason    string            `json:"unknownReason,omitempty"`
+	PullRequest      int               `json:"pullRequest,omitempty"`
+	Disposition      string            `json:"disposition"`
+	Visibility       string            `json:"visibility"`
+	DispositionEvent *FruitDisposition `json:"dispositionEvent,omitempty"`
 }
 
 // FruitReviewPressure contains counts derived solely from the returned item
@@ -148,6 +153,9 @@ func (s *Service) ObserveFruitInventory(ctx context.Context) (FruitInventory, er
 	if s == nil || s.fruitInventory.Observe == nil {
 		return FruitInventory{}, ErrFruitInventoryNotWired
 	}
+	if s.fruitDisposition.ListLatest == nil {
+		return FruitInventory{}, ErrFruitDispositionNotWired
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -155,9 +163,23 @@ func (s *Service) ObserveFruitInventory(ctx context.Context) (FruitInventory, er
 	if err != nil {
 		return FruitInventory{}, err
 	}
+	dispositions, err := s.fruitDisposition.ListLatest(ctx)
+	if err != nil {
+		return FruitInventory{}, err
+	}
 	items := make([]FruitInventoryItem, 0, len(evidence))
 	for _, current := range evidence {
-		items = append(items, classifyFruit(current))
+		item := classifyFruit(current)
+		var latest *FruitDisposition
+		if found, ok := dispositions[item.FruitID]; ok {
+			copy := found
+			latest = &copy
+		}
+		item, err = applyFruitDisposition(item, current.Claim.Identity(), latest)
+		if err != nil {
+			return FruitInventory{}, err
+		}
+		items = append(items, item)
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		return fruitInventoryLess(items[i], items[j])
@@ -185,14 +207,16 @@ func (s *Service) ObserveFruitInventory(ctx context.Context) (FruitInventory, er
 
 func classifyFruit(evidence FruitInventoryEvidence) FruitInventoryItem {
 	claim := evidence.Claim
+	identity := claim.Identity()
 	item := FruitInventoryItem{
-		ProducerKind:     strings.TrimSpace(claim.ProducerKind),
-		ProducerIdentity: strings.TrimSpace(claim.ProducerIdentity),
+		FruitID:          DeriveFruitID(identity),
+		ProducerKind:     identity.ProducerKind,
+		ProducerIdentity: identity.ProducerIdentity,
 		PhytomerID:       strings.TrimSpace(claim.PhytomerID),
 		Substrate:        strings.TrimSpace(claim.Substrate),
-		Repository:       strings.TrimSpace(claim.Repository),
-		Branch:           strings.TrimSpace(claim.Branch),
-		Commit:           strings.TrimSpace(claim.Commit),
+		Repository:       identity.Repository,
+		Branch:           identity.Branch,
+		Commit:           identity.Commit,
 		PublicationState: strings.TrimSpace(claim.PublicationState),
 		CreatedAt:        claim.CreatedAt,
 		StartedAt:        claim.StartedAt,

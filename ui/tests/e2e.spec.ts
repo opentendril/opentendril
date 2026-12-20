@@ -3470,7 +3470,7 @@ test.describe("lifecycle inventory", () => {
     await expect(panel.getByTestId("lifecycle-run-workspace-row")).toContainText("Reported reclaimable");
     await expect(panel.getByTestId("lifecycle-run-workspace-row")).toContainText("false");
     await expect(panel.getByTestId("lifecycle-delegated-row")).toContainText("it is retained");
-    await expect(panel.getByRole("button", { name: /abandon|reconcile|delete|archive/i })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: /\b(abandon|reconcile|delete|archive)\b/i })).toHaveCount(0);
   });
 
   test("inspects a clean RunWorkspace, requires confirmation, reconciles, and refreshes", async ({ page }) => {
@@ -3708,5 +3708,175 @@ test.describe("lifecycle inventory", () => {
     expect(abandonCalls[0]?.substrate).toBe("demo");
     expect(abandonCalls[0]?.confirm).toBe(true);
     expect(inventoryReads).toBeGreaterThan(beforeReads);
+  });
+
+  test("manages active, archived, and all Fruit views with unknown acknowledgement and Seed matching preserved", async ({ page }) => {
+    const session = makeSession({ sessionId: "tendril-fruit-archival", origin: "rest" });
+    const outstandingId = `fruit-${"1".repeat(64)}`;
+    const unknownId = `fruit-${"2".repeat(64)}`;
+    const archivedSeedItem = {
+      fruitId: outstandingId,
+      producerKind: "seed",
+      producerIdentity: "seed-fruit-archival",
+      phytomerId: session.sessionId,
+      repository: "opentendril/opentendril",
+      branch: "tendril/seed-fruit-archival",
+      commit: "aaa111",
+      publicationState: "published",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const unknownItem = {
+      fruitId: unknownId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-fruit-unknown",
+      repository: "github.com/org/unavailable",
+      branch: "review/unknown",
+      commit: "bbb222",
+      publicationState: "published",
+      reviewState: "unknown",
+      unknownReason: "repository-unavailable",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const counts = { outstanding: 1, unknown: 1, closedUnmerged: 0, merged: 0, total: 2 };
+    let fruitItems = [archivedSeedItem, unknownItem];
+    const dispositionPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let nextEventId = 1;
+    let failNextStale = false;
+
+    const currentLifecycle = () => ({
+      sources: [
+        { source: "fruit", state: "available", itemCount: fruitItems.length },
+        { source: "run-workspace", state: "available", itemCount: 0 },
+        { source: "delegated-workspace", state: "available", itemCount: 0 },
+      ],
+      fruit: fruitItems,
+      fruitCounts: counts,
+      runWorkspaces: [],
+      delegatedWorkspaces: [],
+    });
+
+    await mockStemBackend(page, { sessions: [session], lifecycle: currentLifecycle() });
+    await serveSeed(page, {
+      phytomerId: session.sessionId,
+      handle: "seed-fruit-archival",
+      goal: "preserve archived Seed review state",
+      status: "settled",
+      executionOutcome: "completed",
+      verificationOutcome: "not-requested",
+      branch: "tendril/seed-fruit-archival",
+      commit: "aaa111",
+      fruitRepository: "opentendril/opentendril",
+      fruitPublicationState: "published",
+    });
+    await page.route("**/v1/fruit", async (route) => {
+      await route.fulfill({ status: 200, json: { items: fruitItems, counts } });
+    });
+    await page.route("**/v1/lifecycle", async (route) => {
+      await route.fulfill({ status: 200, json: currentLifecycle() });
+    });
+    await page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      const url = route.request().url();
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      dispositionPayloads.push({ url, body });
+      if (failNextStale) {
+        failNextStale = false;
+        await route.fulfill({
+          status: 409,
+          body: "Fruit evidence or disposition changed; inspect again before confirming",
+        });
+        return;
+      }
+      const id = /\/v1\/lifecycle\/fruit\/([^/]+)\/disposition$/.exec(url)?.[1];
+      const action = body.disposition as "keep" | "archive";
+      const visibility = action === "archive" ? "archived" : "active";
+      let updatedItem: (typeof fruitItems)[number] | undefined;
+      let event: Record<string, unknown> | undefined;
+      fruitItems = fruitItems.map((item) => {
+        if (item.fruitId !== id) return item;
+        event = {
+          eventId: nextEventId++,
+          fruitId: item.fruitId,
+          previousEventId: (item as { dispositionEvent?: { eventId: number } }).dispositionEvent?.eventId ?? 0,
+          identity: {
+            producerKind: item.producerKind,
+            producerIdentity: item.producerIdentity,
+            repository: item.repository,
+            branch: item.branch,
+            commit: item.commit,
+          },
+          disposition: action,
+          visibility,
+          recordedAt: "2026-12-20T12:00:00Z",
+          acknowledgeGitStateUnverified: Boolean(body.acknowledgeGitStateUnverified),
+          observedReviewState: item.reviewState,
+          ...(item.unknownReason ? { observedUnknownReason: item.unknownReason } : {}),
+          observedAt: "2026-12-20T12:00:00Z",
+        };
+        updatedItem = { ...item, disposition: action, visibility, dispositionEvent: event } as typeof item;
+        return updatedItem;
+      });
+      await route.fulfill({
+        status: 200,
+        json: { item: updatedItem, event, changed: true },
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
+    await page.getByTestId("lifecycle-toggle").click();
+    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 outstanding, 1 unknown");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+
+    // Archive unknown Fruit: must require explicit unverified acknowledgement.
+    await page.getByTestId(`archive-fruit-${unknownId}`).click();
+    await expect(page.getByTestId("fruit-unknown-warning")).toContainText("repository-unavailable");
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
+    await page.getByTestId("fruit-ack-unverified-checkbox").check();
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeEnabled();
+    await page.getByTestId("confirm-fruit-disposition").click();
+
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    expect(dispositionPayloads[0]?.body.acknowledgeGitStateUnverified).toBe(true);
+    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (1)");
+    await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
+    await expect(page.getByTestId("fruit-view-all")).toContainText("All (2)");
+
+    // Archived view keeps unknown reviewState, unknownReason, and acknowledgement visible.
+    await page.getByTestId("fruit-view-archived").click();
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(1);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toContainText("unknown");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toContainText("repository-unavailable");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toContainText("acknowledged");
+
+    // Archive outstanding Seed Fruit: review-pressure count and Seed matching stay outstanding.
+    await page.getByTestId("fruit-view-active").click();
+    await page.getByTestId(`archive-fruit-${outstandingId}`).click();
+    await expect(page.getByTestId("fruit-unknown-warning")).toHaveCount(0);
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 outstanding, 1 unknown");
+    await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
+    await expect(page.getByTestId("fruit-visibility")).toHaveText("Visibility: archived");
+
+    // All view shows both archived rows; stale 409 refusal surfaces explicitly; restore returns to Active.
+    await page.getByTestId("fruit-view-all").click();
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    failNextStale = true;
+    await page.getByTestId(`keep-fruit-${outstandingId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("409");
+    await expect(page.getByTestId("fruit-disposition-panel")).toBeVisible();
+
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: active");
+    await page.getByTestId("fruit-view-active").click();
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(1);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toContainText("keep");
+    await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
   });
 });

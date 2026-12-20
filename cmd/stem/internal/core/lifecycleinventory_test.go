@@ -30,6 +30,7 @@ func TestObserveLifecycleInventoryComposesExistingReports(t *testing.T) {
 				}}, nil
 			},
 		}).
+		WithFruitDispositionStore(emptyFruitDispositionStore()).
 		WithRunWorkspace(RunWorkspaceOperations{
 			ListAllocations: func(context.Context) ([]RunWorkspaceAllocation, error) {
 				return []RunWorkspaceAllocation{evidence.Allocation}, nil
@@ -98,6 +99,7 @@ func TestObserveLifecycleInventoryKeepsPartialSourceFailureExplicit(t *testing.T
 				return nil, errors.New("history database unavailable")
 			},
 		}).
+		WithFruitDispositionStore(emptyFruitDispositionStore()).
 		WithRunWorkspace(RunWorkspaceOperations{
 			ListAllocations: func(context.Context) ([]RunWorkspaceAllocation, error) {
 				return []RunWorkspaceAllocation{}, nil
@@ -177,11 +179,13 @@ func TestObserveLifecycleInventoryRefusesPollinatorBeforeReading(t *testing.T) {
 }
 
 func TestObserveLifecycleInventoryReportsUnwiredSourcesAsUnavailable(t *testing.T) {
-	service := NewService(nil).WithFruitInventoryObservationSource(FruitInventoryObservationSource{
-		Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
-			return []FruitInventoryEvidence{}, nil
-		},
-	})
+	service := NewService(nil).
+		WithFruitInventoryObservationSource(FruitInventoryObservationSource{
+			Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
+				return []FruitInventoryEvidence{}, nil
+			},
+		}).
+		WithFruitDispositionStore(emptyFruitDispositionStore())
 	inventory, err := service.ObserveLifecycleInventory(context.Background())
 	if err != nil {
 		t.Fatalf("unwired sources failed the inventory: %v", err)

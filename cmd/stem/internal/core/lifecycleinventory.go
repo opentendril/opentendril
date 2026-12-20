@@ -34,6 +34,7 @@ type LifecycleSourceStatus struct {
 type LifecycleInventory struct {
 	Sources             []LifecycleSourceStatus    `json:"sources"`
 	Fruit               []FruitInventoryItem       `json:"fruit"`
+	FruitCounts         *FruitReviewPressure       `json:"fruitCounts,omitempty"`
 	RunWorkspaces       []RunWorkspaceReport       `json:"runWorkspaces"`
 	DelegatedWorkspaces []DelegatedWorkspaceReport `json:"delegatedWorkspaces"`
 	WorkAdmission       *WorkAdmissionSnapshot     `json:"workAdmission,omitempty"`
@@ -53,7 +54,7 @@ func (s *Service) ObserveLifecycleInventory(ctx context.Context) (LifecycleInven
 		return LifecycleInventory{}, ErrLifecycleInventoryBotanistOnly
 	}
 
-	fruit, fruitErr := s.observeLifecycleFruit(ctx)
+	fruit, fruitCounts, fruitErr := s.observeLifecycleFruit(ctx)
 	runs, runErr := s.observeLifecycleRunWorkspaces(ctx)
 	delegated, delegatedErr := s.observeLifecycleDelegated(ctx)
 
@@ -66,6 +67,7 @@ func (s *Service) ObserveLifecycleInventory(ctx context.Context) (LifecycleInven
 	}
 	if fruitErr == nil {
 		inventory.Fruit = fruit
+		inventory.FruitCounts = &fruitCounts
 	}
 	if runErr == nil {
 		inventory.RunWorkspaces = runs
@@ -76,18 +78,18 @@ func (s *Service) ObserveLifecycleInventory(ctx context.Context) (LifecycleInven
 	return inventory, nil
 }
 
-func (s *Service) observeLifecycleFruit(ctx context.Context) ([]FruitInventoryItem, error) {
+func (s *Service) observeLifecycleFruit(ctx context.Context) ([]FruitInventoryItem, FruitReviewPressure, error) {
 	if s.fruitInventory.Observe == nil {
-		return nil, ErrFruitInventoryNotWired
+		return nil, FruitReviewPressure{}, ErrFruitInventoryNotWired
 	}
 	inventory, err := s.ObserveFruitInventory(ctx)
 	if err != nil {
-		return nil, err
+		return nil, FruitReviewPressure{}, err
 	}
 	if inventory.Items == nil {
 		inventory.Items = []FruitInventoryItem{}
 	}
-	return inventory.Items, nil
+	return inventory.Items, inventory.Counts, nil
 }
 
 func (s *Service) observeLifecycleRunWorkspaces(ctx context.Context) ([]RunWorkspaceReport, error) {

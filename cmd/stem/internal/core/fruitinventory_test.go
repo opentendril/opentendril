@@ -158,11 +158,13 @@ func TestObserveFruitInventoryClassifiesExactEvidence(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			svc := NewService(nil).WithFruitInventoryObservationSource(FruitInventoryObservationSource{
-				Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
-					return []FruitInventoryEvidence{{Claim: test.claim, RepositoryAvailable: test.repository, Forge: test.forge, RemoteRef: test.remote, LocalCommit: test.local}}, nil
-				},
-			})
+			svc := NewService(nil).
+				WithFruitInventoryObservationSource(FruitInventoryObservationSource{
+					Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
+						return []FruitInventoryEvidence{{Claim: test.claim, RepositoryAvailable: test.repository, Forge: test.forge, RemoteRef: test.remote, LocalCommit: test.local}}, nil
+					},
+				}).
+				WithFruitDispositionStore(emptyFruitDispositionStore())
 			inventory, err := svc.ObserveFruitInventory(context.Background())
 			if err != nil {
 				t.Fatalf("ObserveFruitInventory: %v", err)
@@ -187,9 +189,11 @@ func TestObserveFruitInventoryOrderingAndCountsAreStable(t *testing.T) {
 		{Claim: FruitClaim{ProducerKind: "seed", ProducerIdentity: "c", Repository: "r", Branch: "c", Commit: "4", CreatedAt: base.Add(2 * time.Hour), PublicationState: "published"}, RepositoryAvailable: true, Forge: FruitForgeEvidence{Available: false}},
 	}
 	observe := func() FruitInventory {
-		service := NewService(nil).WithFruitInventoryObservationSource(FruitInventoryObservationSource{Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
-			return claims, nil
-		}})
+		service := NewService(nil).
+			WithFruitInventoryObservationSource(FruitInventoryObservationSource{Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
+				return claims, nil
+			}}).
+			WithFruitDispositionStore(emptyFruitDispositionStore())
 		inventory, err := service.ObserveFruitInventory(context.Background())
 		if err != nil {
 			t.Fatalf("ObserveFruitInventory: %v", err)
@@ -218,14 +222,16 @@ func TestObserveFruitInventoryOrderingAndCountsAreStable(t *testing.T) {
 
 func TestObserveFruitInventoryIsReadOnlyAndNotAdmissionControl(t *testing.T) {
 	calls := 0
-	svc := NewService(nil).WithFruitInventoryObservationSource(FruitInventoryObservationSource{Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
-		calls++
-		return []FruitInventoryEvidence{{
-			Claim:               FruitClaim{ProducerKind: "sprout", ProducerIdentity: "run", Repository: "r", Branch: "b", Commit: "c", PublicationState: "local-only"},
-			RepositoryAvailable: true,
-			LocalCommit:         FruitLocalCommitEvidence{Available: true, Exact: true},
-		}}, nil
-	}})
+	svc := NewService(nil).
+		WithFruitInventoryObservationSource(FruitInventoryObservationSource{Observe: func(context.Context) ([]FruitInventoryEvidence, error) {
+			calls++
+			return []FruitInventoryEvidence{{
+				Claim:               FruitClaim{ProducerKind: "sprout", ProducerIdentity: "run", Repository: "r", Branch: "b", Commit: "c", PublicationState: "local-only"},
+				RepositoryAvailable: true,
+				LocalCommit:         FruitLocalCommitEvidence{Available: true, Exact: true},
+			}}, nil
+		}}).
+		WithFruitDispositionStore(emptyFruitDispositionStore())
 	if _, err := svc.ObserveFruitInventory(context.Background()); err != nil {
 		t.Fatalf("ObserveFruitInventory: %v", err)
 	}

@@ -125,6 +125,12 @@ export function FruitResult({
               {match?.pullRequest ? (
                 <div data-testid="fruit-pull-request">Pull request {match.pullRequest}</div>
               ) : null}
+              {match?.disposition ? (
+                <div data-testid="fruit-disposition">Disposition: {match.disposition}</div>
+              ) : null}
+              {match?.visibility ? (
+                <div data-testid="fruit-visibility">Visibility: {match.visibility}</div>
+              ) : null}
             </div>
           ) : fruitStatus === "error" ? (
             <p className="chat-error" data-testid="fruit-review-state">

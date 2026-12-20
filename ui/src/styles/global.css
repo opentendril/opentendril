@@ -318,6 +318,8 @@ input, textarea, select { font: inherit; }
   cursor: pointer;
 }
 .lifecycle-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lifecycle-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.lifecycle-filter-active { border-color: var(--ink); color: var(--ink); }
 @keyframes pulse-dot {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.35); }
