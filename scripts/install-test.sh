@@ -12,6 +12,8 @@
 #   bash scripts/install-test.sh
 #
 # Revision history:
+#   2026-12-21 - Cover recorded full posture resolution, pre-restart recording,
+#                and rollback when readiness validation fails.
 #   2026-12-20 - Cover the 18881 fresh-install default, preserved upgrade ports,
 #                bounded restart policy, transport readiness, rollback
 #                compatibility, and administrator-owned unit configuration.
