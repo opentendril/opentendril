@@ -3,9 +3,9 @@ import react from "@vitejs/plugin-react";
 
 // The Stem sets no CORS headers, so in development we proxy the REST and
 // WebSocket surfaces through the Vite origin. Point STEM_TARGET at a remote
-// Stem if it is not on localhost:8080. In production, serve ui/dist from the
+// Stem if it is not on localhost:18881. In production, serve ui/dist from the
 // same origin as the Stem (or behind a reverse proxy that fronts both).
-const target = process.env.STEM_TARGET ?? "http://localhost:8080";
+const target = process.env.STEM_TARGET ?? "http://localhost:18881";
 
 export default defineConfig({
   plugins: [react()],

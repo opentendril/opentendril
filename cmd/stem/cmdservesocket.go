@@ -48,26 +48,42 @@ type localSocket struct {
 // on it. An empty path is a no-op. Any bind/lifecycle failure is logged and
 // returns nil so the TCP listener is unaffected.
 func startOptionalLocalSocket(mux http.Handler, path string) *localSocket {
+	return startOptionalLocalSocketWithState(mux, path, nil)
+}
+
+func startOptionalLocalSocketWithState(mux http.Handler, path string, onState func(bool)) *localSocket {
 	path = strings.TrimSpace(path)
 	if path == "" {
+		if onState != nil {
+			onState(false)
+		}
 		return nil
 	}
 	sock, err := openLocalSocket(path)
 	if err != nil {
 		log.Printf("⚠️ Local Stem socket unavailable at %s: %v (TCP listener still serves)", path, err)
+		if onState != nil {
+			onState(false)
+		}
 		return nil
 	}
 	sock.server = &http.Server{Handler: mux}
-	go serveLocalSocket(sock)
+	if onState != nil {
+		onState(true)
+	}
+	go serveLocalSocket(sock, onState)
 	return sock
 }
 
-func serveLocalSocket(sock *localSocket) {
+func serveLocalSocket(sock *localSocket, onState func(bool)) {
 	if sock == nil || sock.server == nil || sock.listener == nil {
 		return
 	}
 	log.Printf("Starting local Stem socket on %s...", sock.path)
 	if err := sock.server.Serve(sock.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if onState != nil {
+			onState(false)
+		}
 		log.Printf("⚠️ Local Stem socket unavailable on %s: %v (TCP listener still serves)", sock.path, err)
 	}
 }

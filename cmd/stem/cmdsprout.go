@@ -485,7 +485,7 @@ func submitSproutAsync(ctx context.Context, input map[string]any) {
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = defaultStemPort
 	}
 
 	url := fmt.Sprintf("http://localhost:%s/v1/phytomers/new/sprout/grow", port)

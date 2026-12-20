@@ -26,11 +26,11 @@ import (
 func TestLocalClientDefaultPort(t *testing.T) {
 	t.Setenv("PORT", "")
 	c := newLocalStemClient()
-	if c.port != "8080" {
-		t.Fatalf("default port = %q, want 8080", c.port)
+	if c.port != "18881" {
+		t.Fatalf("default port = %q, want 18881", c.port)
 	}
-	if c.baseURL() != "http://localhost:8080" {
-		t.Fatalf("baseURL = %q, want http://localhost:8080", c.baseURL())
+	if c.baseURL() != "http://localhost:18881" {
+		t.Fatalf("baseURL = %q, want http://localhost:18881", c.baseURL())
 	}
 }
 

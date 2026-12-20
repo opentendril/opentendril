@@ -477,9 +477,12 @@ argv that bounds success. No automatic verifier is supplied.
 - With exactly one configured Substrate, `--substrate` may be omitted.
 - With multiple configured Substrates, `--substrate` must name the target.
 
-**PORT:** `PORT` controls the local Stem endpoint, defaulting to `8080`. Both the
-Stem (`tendril serve`) and the local client read the same variable; set it once
-in the environment to coexist on an alternate port with no other configuration.
+**PORT:** `PORT` controls the local Stem endpoint, defaulting to `18881` for new installations. The
+Stem (`tendril serve`) and local client read the same variable. Upgrades preserve
+the effective service endpoint and leave saved client connection settings
+untouched. An administrator-owned full-unit override relying on historical
+implicit `8080` must explicitly set Environment=PORT=8080 before upgrading;
+the installer refuses otherwise instead of changing administrator-owned configuration.
 
 **Active work:** The first non-empty terminal line starts a detached Seed. The
 terminal immediately exposes the Seed handle and Phytomer identity. Safe progress

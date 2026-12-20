@@ -38,7 +38,7 @@ ENV NGINX_ENVSUBST_FILTER="^STEM_"
 ENV STEM_TRANSPORT=unix \
     STEM_SOCKET=/var/lib/opentendril-transport/stem.sock \
     STEM_HOST= \
-    STEM_PORT=8080 \
+    STEM_PORT=18881 \
     STEM_GATEWAY_PORT=9090
 
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template

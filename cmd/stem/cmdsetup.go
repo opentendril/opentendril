@@ -121,7 +121,7 @@ func executeSetupSubstrate() error {
 
 	fmt.Fprintln(os.Stderr, `Substrate "default-workspace" is ready.
 
-Start the Stem (PORT defaults to 8080):
+Start the Stem (PORT defaults to 18881):
   tendril serve
 
 Start direct coding with:
