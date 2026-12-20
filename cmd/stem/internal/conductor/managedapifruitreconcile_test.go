@@ -208,29 +208,26 @@ func (f *reconcileFruitFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch oid {
 		case reconcileBaseOID:
 			respondJSON(w, map[string]any{
-				"sha": oid,
-				"commit": map[string]any{
-					"message": "base",
-					"tree":    map[string]any{"sha": "base-tree"},
-				},
+				"sha":          oid,
+				"message":      "base",
+				"tree":         map[string]any{"sha": "base-tree"},
+				"verification": map[string]any{"verified": false, "reason": "unsigned"},
 			})
 		case reconcileFruitOID:
 			respondJSON(w, map[string]any{
-				"sha": oid,
-				"commit": map[string]any{
-					"message": "make fruit",
-					"tree":    map[string]any{"sha": "fruit-tree"},
-				},
-				"parents": []map[string]string{{"sha": reconcileBaseOID}},
+				"sha":          oid,
+				"message":      "make fruit",
+				"tree":         map[string]any{"sha": "fruit-tree"},
+				"verification": map[string]any{"verified": false, "reason": "unsigned"},
+				"parents":      []map[string]string{{"sha": reconcileBaseOID}},
 			})
 		default:
 			respondJSON(w, map[string]any{
-				"sha": oid,
-				"commit": map[string]any{
-					"message": "unexpected",
-					"tree":    map[string]any{"sha": "unexpected-tree"},
-				},
-				"parents": []map[string]string{{"sha": reconcileBaseOID}},
+				"sha":          oid,
+				"message":      "unexpected",
+				"tree":         map[string]any{"sha": "unexpected-tree"},
+				"verification": map[string]any{"verified": false, "reason": "unsigned"},
+				"parents":      []map[string]string{{"sha": reconcileBaseOID}},
 			})
 		}
 	case strings.HasSuffix(r.URL.Path, "/git/trees/base-tree"):

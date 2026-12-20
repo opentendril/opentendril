@@ -1485,12 +1485,10 @@ type githubRefResponse struct {
 
 type githubCommitResponse struct {
 	SHA    string `json:"sha"`
-	Commit struct {
-		Message string `json:"message"`
-		Tree    struct {
-			SHA string `json:"sha"`
-		} `json:"tree"`
-	} `json:"commit"`
+	Message string `json:"message"`
+	Tree    struct {
+		SHA string `json:"sha"`
+	} `json:"tree"`
 	Verification struct {
 		Verified bool   `json:"verified"`
 		Reason   string `json:"reason"`
@@ -1717,7 +1715,7 @@ func remoteAPIFruitMatches(ctx context.Context, intent apiFruitPublicationIntent
 	if strings.TrimSpace(fruit.SHA) != oid || len(fruit.Parents) != 1 || strings.TrimSpace(fruit.Parents[0].SHA) != intent.BaseCommit {
 		return false, nil
 	}
-	if fruit.Commit.Message != intent.CommitMessage || strings.TrimSpace(fruit.Commit.Tree.SHA) == "" {
+	if fruit.Message != intent.CommitMessage || strings.TrimSpace(fruit.Tree.SHA) == "" {
 		return false, nil
 	}
 
@@ -1729,14 +1727,14 @@ func remoteAPIFruitMatches(ctx context.Context, intent apiFruitPublicationIntent
 	if !found {
 		return false, fmt.Errorf("GitHub base commit is unavailable")
 	}
-	if strings.TrimSpace(baseCommit.SHA) != intent.BaseCommit || strings.TrimSpace(baseCommit.Commit.Tree.SHA) == "" {
+	if strings.TrimSpace(baseCommit.SHA) != intent.BaseCommit || strings.TrimSpace(baseCommit.Tree.SHA) == "" {
 		return false, fmt.Errorf("GitHub base commit tree is unavailable")
 	}
-	baseTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, baseCommit.Commit.Tree.SHA, token)
+	baseTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, baseCommit.Tree.SHA, token)
 	if err != nil {
 		return false, err
 	}
-	headTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, fruit.Commit.Tree.SHA, token)
+	headTree, err := githubFruitTree(ctx, intent.Owner, intent.Repo, fruit.Tree.SHA, token)
 	if err != nil {
 		return false, err
 	}

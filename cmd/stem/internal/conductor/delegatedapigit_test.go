@@ -353,9 +353,11 @@ func (f *delegatedAPIGitForge) writeCommit(w http.ResponseWriter, oid string) {
 		parentRows = append(parentRows, map[string]string{"sha": parent})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"sha":     oid,
-		"commit":  map[string]any{"message": strings.TrimSuffix(message, "\n"), "tree": map[string]string{"sha": tree}},
-		"parents": parentRows,
+		"sha":          oid,
+		"message":      strings.TrimSuffix(message, "\n"),
+		"tree":         map[string]string{"sha": tree},
+		"verification": map[string]any{"verified": false, "reason": "unsigned"},
+		"parents":      parentRows,
 	})
 }
 
