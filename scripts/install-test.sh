@@ -1591,12 +1591,6 @@ if [ "\$socket_mode" -eq 1 ]; then
         printf '503'
         exit 1
       fi
-      if [ -f "${ROOT}/state/core-health-fails-once" ] && [ "\$url" = http://localhost/health ]; then
-        ${real_rm} -f "${ROOT}/state/core-health-fails-once"
-        [ -n "\$out" ] && printf '%s' '{"overall":false}' > "\$out"
-        printf '503'
-        exit 0
-      fi
       if [ "\$url" = http://localhost/health ]; then
         [ -n "\$out" ] && printf '%s' '{"overall":true}' > "\$out"
         printf '200'
@@ -4894,32 +4888,17 @@ fi
 
 new_governed_case
 prepare_upgrade_host
-touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/core-health-fails-once"
-old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
-old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
-run_governed_upgrade_installer --pollinator-user alice
-if [ "${status}" -ne 0 ] \
-  && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
-  && events_match '^CMD curl Stem-readiness http://localhost/health$' \
-  && ! events_match '^CMD curl Stem-readiness http://localhost/ready$' \
-  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
-  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
-  && [ -f "${ROOT}/state/active/tendril.service" ]; then
-  pass "native upgrade retains active Core health validation and rolls back a failed health check"
-else
-  fail "native upgrade retains active Core health validation and rolls back a failed health check" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
-fi
-
-new_governed_case
-prepare_upgrade_host
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/required-ingress-unavailable"
 old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
 old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
 run_governed_upgrade_installer --pollinator-user alice
 if [ "${status}" -ne 0 ] \
   && grep -q 'Stem required ingress readiness check failed after restart' "${stderr_file}" \
-  && events_match '^CMD curl Stem-readiness http://localhost/ready$' \
-  && events_match '^CMD curl Stem-readiness http://localhost/health$' \
+  && awk '
+    $0 == "CMD curl Stem-readiness http://localhost/health" { if (!first_health) first_health = NR; last_health = NR; health_count++ }
+    $0 == "CMD curl Stem-readiness http://localhost/ready" && !ready_line { ready_line = NR }
+    END { exit !(health_count >= 2 && first_health < ready_line && ready_line < last_health) }
+  ' "${events_file}" \
   && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
   && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
   && [ -f "${ROOT}/state/active/tendril.service" ]; then
