@@ -3472,4 +3472,241 @@ test.describe("lifecycle inventory", () => {
     await expect(panel.getByTestId("lifecycle-delegated-row")).toContainText("it is retained");
     await expect(panel.getByRole("button", { name: /abandon|reconcile|delete|archive/i })).toHaveCount(0);
   });
+
+  test("inspects a clean RunWorkspace, requires confirmation, reconciles, and refreshes", async ({ page }) => {
+    let inventoryReads = 0;
+    let reconcileCalls = 0;
+    const report = {
+      allocationRunId: "alloc-clean",
+      repository: "/repo/demo",
+      path: "/tmp/run-workspaces/alloc-clean",
+      branch: "sprout/task-clean",
+      head: "deadbeef",
+      headKnown: true,
+      ownershipState: "matched",
+      historyState: "matched",
+      clean: true,
+      cleanKnown: true,
+      uniqueCommits: 0,
+      uniqueCommitsKnown: true,
+      autoReconcileable: true,
+      reason: "RunWorkspace is clean and terminal, and its owned branch has no commits beyond the recorded base",
+    };
+    let current = emptyLifecycleInventory();
+    current.sources = [
+      { source: "fruit", state: "available", itemCount: 0 },
+      { source: "run-workspace", state: "available", itemCount: 1 },
+      { source: "delegated-workspace", state: "available", itemCount: 0 },
+    ];
+    current.runWorkspaces = [report];
+
+    await mockStemBackend(page, { sessions: [], lifecycle: current });
+    await page.route("**/v1/lifecycle", async (route) => {
+      inventoryReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-clean", async (route) => {
+      await route.fulfill({ status: 200, json: report });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-clean/reconcile", async (route) => {
+      reconcileCalls += 1;
+      current = emptyLifecycleInventory();
+      await route.fulfill({
+        status: 200,
+        json: {
+          report,
+          workspaceRemoved: true,
+          branchDeleted: true,
+          branchPreserved: false,
+          branchReason: "owned branch had no commits beyond its recorded base",
+        },
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await page.getByTestId("lifecycle-toggle").click();
+    const beforeReads = inventoryReads;
+
+    await page.getByTestId("inspect-run-workspace-alloc-clean").click();
+    const inspectPanel = page.getByTestId("workspace-inspection-panel");
+    await expect(inspectPanel).toContainText("alloc-clean");
+    await expect(inspectPanel).toContainText("Consequences:");
+    await expect(page.getByTestId("confirm-reconcile-workspace")).toBeDisabled();
+    await expect(page.getByTestId("confirm-abandon-workspace")).toBeDisabled();
+
+    await page.getByTestId("workspace-confirm-checkbox").check();
+    await page.getByTestId("confirm-reconcile-workspace").click();
+
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("worktree removed");
+    await expect(page.getByTestId("lifecycle-empty-run-workspace")).toBeVisible();
+    expect(reconcileCalls).toBe(1);
+    expect(inventoryReads).toBeGreaterThan(beforeReads);
+  });
+
+  test("surfaces stale confirmation refusal, blocks dirty abandonment, and preserves Fruit", async ({ page }) => {
+    let inventoryReads = 0;
+    let abandonPayloads: Array<Record<string, unknown>> = [];
+    const cleanReport = {
+      allocationRunId: "alloc-fruit",
+      repository: "/repo/demo",
+      path: "/tmp/run-workspaces/alloc-fruit",
+      branch: "sprout/task-fruit",
+      head: "cafebabe",
+      headKnown: true,
+      ownershipState: "matched",
+      historyState: "matched",
+      clean: true,
+      cleanKnown: true,
+      uniqueCommits: 1,
+      uniqueCommitsKnown: true,
+      autoReconcileable: false,
+      reason: "execution-complete checkpoint is absent; automatic recovery is refused",
+    };
+    const dirtyReport = {
+      ...cleanReport,
+      clean: false,
+      reason: "RunWorkspace contains uncommitted, untracked, ignored, or submodule changes; it is retained",
+    };
+    let current = emptyLifecycleInventory();
+    current.sources = [
+      { source: "fruit", state: "available", itemCount: 0 },
+      { source: "run-workspace", state: "available", itemCount: 1 },
+      { source: "delegated-workspace", state: "available", itemCount: 0 },
+    ];
+    current.runWorkspaces = [cleanReport];
+    let inspectCount = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle: current });
+    await page.route("**/v1/lifecycle", async (route) => {
+      inventoryReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-fruit", async (route) => {
+      inspectCount += 1;
+      await route.fulfill({ status: 200, json: inspectCount === 2 ? dirtyReport : cleanReport });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-fruit/abandon", async (route) => {
+      abandonPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (abandonPayloads.length === 1) {
+        await route.fulfill({
+          status: 409,
+          body: "workspace evidence changed after inspection; inspect it again before abandonment",
+        });
+        return;
+      }
+      current = emptyLifecycleInventory();
+      await route.fulfill({
+        status: 200,
+        json: {
+          report: cleanReport,
+          workspaceRemoved: true,
+          branchDeleted: false,
+          branchPreserved: true,
+          branchReason: "branch carries committed Fruit and remains available for review",
+        },
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("inspect-run-workspace-alloc-fruit").click();
+    await page.getByTestId("workspace-confirm-checkbox").check();
+    const beforeStaleReads = inventoryReads;
+    await page.getByTestId("confirm-abandon-workspace").click();
+
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("409");
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("changed after inspection");
+    expect(abandonPayloads[0]?.confirm).toBe(true);
+    expect((abandonPayloads[0]?.expected as Record<string, unknown>)?.head).toBe("cafebabe");
+    expect(inventoryReads).toBeGreaterThan(beforeStaleReads);
+
+    await page.getByRole("button", { name: "Re-inspect" }).click();
+    await expect(page.getByTestId("workspace-abandon-blocked")).toContainText("dirty");
+    await expect(page.getByTestId("confirm-abandon-workspace")).toBeDisabled();
+
+    await page.getByRole("button", { name: "Re-inspect" }).click();
+    await page.getByTestId("workspace-confirm-checkbox").check();
+    await page.getByTestId("confirm-abandon-workspace").click();
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("branch preserved");
+    await expect(page.getByTestId("lifecycle-empty-run-workspace")).toBeVisible();
+  });
+
+  test("blocks dirty delegated workspace and confirms clean Fruit-preserving abandonment", async ({ page }) => {
+    let inventoryReads = 0;
+    let abandonCalls: Array<Record<string, unknown>> = [];
+    const dirtyDelegated = {
+      pollen: "claude",
+      substrate: "demo",
+      repository: "/repo/demo",
+      path: "/tmp/workspaces/demo/claude",
+      currentBranch: "tendril/claude/work",
+      head: "111111",
+      clean: false,
+      cleanKnown: true,
+      fruitState: "unverified",
+      fruitEvidence: "no forge credentials",
+      workspaceVerified: true,
+      branchOwned: true,
+      uniqueWork: true,
+      uniqueWorkKnown: true,
+      autoReclaimable: false,
+      reason: "workspace contains tracked, untracked, ignored, or submodule changes; it is retained",
+    };
+    const cleanDelegated = {
+      ...dirtyDelegated,
+      clean: true,
+      reason: "branch contains unique committed Fruit; it is retained",
+    };
+    let current = emptyLifecycleInventory();
+    current.sources = [
+      { source: "fruit", state: "available", itemCount: 0 },
+      { source: "run-workspace", state: "available", itemCount: 0 },
+      { source: "delegated-workspace", state: "available", itemCount: 1 },
+    ];
+    current.delegatedWorkspaces = [dirtyDelegated];
+    let inspectCount = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle: current });
+    await page.route("**/v1/lifecycle", async (route) => {
+      inventoryReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    await page.route("**/v1/lifecycle/delegated-workspaces/inspect", async (route) => {
+      inspectCount += 1;
+      await route.fulfill({ status: 200, json: inspectCount === 1 ? dirtyDelegated : cleanDelegated });
+    });
+    await page.route("**/v1/lifecycle/delegated-workspaces/abandon", async (route) => {
+      abandonCalls.push(route.request().postDataJSON() as Record<string, unknown>);
+      current = emptyLifecycleInventory();
+      await route.fulfill({
+        status: 200,
+        json: {
+          report: cleanDelegated,
+          worktreeRemoved: true,
+          branchDeleted: false,
+          branchPreserved: true,
+          branchReason: "branch contains unique Fruit without verified merged evidence",
+        },
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("inspect-delegated-workspace-demo-claude").click();
+    await expect(page.getByTestId("workspace-abandon-blocked")).toContainText("dirty");
+    await expect(page.getByTestId("confirm-abandon-workspace")).toBeDisabled();
+    expect(abandonCalls).toHaveLength(0);
+
+    await page.getByRole("button", { name: "Re-inspect" }).click();
+    const beforeReads = inventoryReads;
+    await page.getByTestId("workspace-confirm-checkbox").check();
+    await page.getByTestId("confirm-abandon-workspace").click();
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("branch preserved");
+    await expect(page.getByTestId("lifecycle-empty-delegated-workspace")).toBeVisible();
+    expect(abandonCalls).toHaveLength(1);
+    expect(abandonCalls[0]?.pollen).toBe("claude");
+    expect(abandonCalls[0]?.substrate).toBe("demo");
+    expect(abandonCalls[0]?.confirm).toBe(true);
+    expect(inventoryReads).toBeGreaterThan(beforeReads);
+  });
 });

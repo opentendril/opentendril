@@ -3,6 +3,7 @@ package conductor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+var (
+	// ErrWorkspaceEvidenceChanged refuses lifecycle mutation when target state
+	// changed after inspection.
+	ErrWorkspaceEvidenceChanged = errors.New("workspace physical state changed after inspection; inspect it again before mutation")
+	// ErrWorkspaceDirty refuses clean-only abandonment for a dirty workspace.
+	ErrWorkspaceDirty = errors.New("workspace contains uncommitted, untracked, ignored, or submodule changes; it cannot be abandoned")
+	// ErrWorkspaceCleanlinessUnknown refuses clean-only abandonment when
+	// cleanliness cannot be positively established.
+	ErrWorkspaceCleanlinessUnknown = errors.New("workspace cleanliness could not be established; it cannot be abandoned")
+	// ErrWorkspaceUnverified refuses lifecycle mutation when identity,
+	// ownership, containment, branch, or worktree proof fails.
+	ErrWorkspaceUnverified = errors.New("workspace identity or ownership could not be verified; nothing was removed")
+	// ErrWorkspaceInvalidIdentity refuses non-exact workspace identifiers.
+	ErrWorkspaceInvalidIdentity = errors.New("exact workspace identity is required")
 )
 
 const runWorkspaceAllocationFileName = "run-workspace-allocations.json"
@@ -435,9 +452,8 @@ func LoadRunWorkspaceAllocations() ([]RunWorkspaceAllocation, error) {
 }
 
 func runWorkspaceAllocationByID(allocationRunID string) (RunWorkspaceAllocation, error) {
-	allocationRunID = strings.TrimSpace(allocationRunID)
 	if allocationRunID == "" || allocationRunID != strings.TrimSpace(allocationRunID) {
-		return RunWorkspaceAllocation{}, fmt.Errorf("exact allocation RunID is required")
+		return RunWorkspaceAllocation{}, fmt.Errorf("%w: exact allocation RunID is required", ErrWorkspaceInvalidIdentity)
 	}
 	runWorkspaceAllocationsMu.Lock()
 	defer runWorkspaceAllocationsMu.Unlock()
@@ -770,7 +786,7 @@ func runWorkspaceRegistrationState(ctx context.Context, repository, path, branch
 // allocation. The full allocation and current physical facts are re-read
 // under the repository lock immediately before each mutation.
 func ReconcileRunWorkspace(ctx context.Context, allocationRunID string, expected RunWorkspaceSnapshot) (RunWorkspaceMutationResult, error) {
-	return mutateRunWorkspace(ctx, allocationRunID, expected, false)
+	return mutateRunWorkspace(ctx, allocationRunID, expected, false, false)
 }
 
 // AbandonRunWorkspace removes one exact allocation after Botanist confirmation.
@@ -779,16 +795,27 @@ func AbandonRunWorkspace(ctx context.Context, allocationRunID string, expected R
 	if !confirm {
 		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace abandonment requires explicit confirmation")
 	}
-	return mutateRunWorkspace(ctx, allocationRunID, expected, true)
+	return mutateRunWorkspace(ctx, allocationRunID, expected, true, false)
 }
 
-func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected RunWorkspaceSnapshot, abandon bool) (RunWorkspaceMutationResult, error) {
+// AbandonRunWorkspaceClean removes one exact clean allocation after Botanist
+// confirmation. Unlike CLI AbandonRunWorkspace, it refuses dirty workspaces
+// and workspaces whose cleanliness cannot be established under the repository
+// lock and never passes --force to git worktree remove.
+func AbandonRunWorkspaceClean(ctx context.Context, allocationRunID string, expected RunWorkspaceSnapshot, confirm bool) (RunWorkspaceMutationResult, error) {
+	if !confirm {
+		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace abandonment requires explicit confirmation")
+	}
+	return mutateRunWorkspace(ctx, allocationRunID, expected, true, true)
+}
+
+func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected RunWorkspaceSnapshot, abandon, requireClean bool) (RunWorkspaceMutationResult, error) {
 	allocation, err := runWorkspaceAllocationByID(allocationRunID)
 	if err != nil {
 		return RunWorkspaceMutationResult{}, err
 	}
 	if !sameRunWorkspaceAllocation(allocation, expected.Allocation) {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace allocation identity changed before mutation")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace allocation identity changed before mutation", ErrWorkspaceEvidenceChanged)
 	}
 	unlock := lockRunWorkspaceGit(allocation.Repository)
 	defer unlock()
@@ -797,11 +824,11 @@ func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected Ru
 		return RunWorkspaceMutationResult{}, err
 	}
 	if !sameRunWorkspaceAllocation(allocation, expected.Allocation) {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace allocation identity changed before mutation")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace allocation identity changed before mutation", ErrWorkspaceEvidenceChanged)
 	}
 	current := inspectRunWorkspaceUnlocked(ctx, allocation)
 	if !sameRunWorkspaceSnapshot(expected, current) {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace physical state changed after inspection; inspect it again before mutation")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace physical state changed after inspection; inspect it again before mutation", ErrWorkspaceEvidenceChanged)
 	}
 	emptyPendingReservation := abandon && allocation.State == RunWorkspaceAllocationPending &&
 		current.Ownership == OwnedRefEvidenceAbsent && current.PathState == RunWorkspacePathMissing &&
@@ -815,21 +842,21 @@ func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected Ru
 		current.WorktreeState == RunWorkspaceWorktreeInconsistent ||
 		current.WorktreeState == RunWorkspaceWorktreeUnknown ||
 		!current.BranchKnown {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("exact RunWorkspace identity, ownership, containment, branch, and worktree evidence are required")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: exact RunWorkspace identity, ownership, containment, branch, and worktree evidence are required", ErrWorkspaceUnverified)
 	}
 	if current.PathState == RunWorkspacePathPresent && current.WorktreeState != RunWorkspaceWorktreeMatched {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace path is not the exact registered linked worktree")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace path is not the exact registered linked worktree", ErrWorkspaceUnverified)
 	}
 	if current.PathState == RunWorkspacePathMissing &&
 		(!(allocation.WorkspaceRemoved || allocation.WorkspaceRemovalPending || pendingExactOwner || emptyPendingReservation) ||
 			current.WorktreeState != RunWorkspaceWorktreeAbsent) {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace path is missing without a durable completed-removal record")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace path is missing without a durable completed-removal record", ErrWorkspaceUnverified)
 	}
 	if !current.BranchExists && !(abandon && current.PathState == RunWorkspacePathMissing &&
 		current.WorktreeState == RunWorkspaceWorktreeAbsent &&
 		((allocation.State == RunWorkspaceAllocationPending && (current.Ownership == OwnedRefEvidenceMatched || emptyPendingReservation)) ||
 			((allocation.WorkspaceRemoved || allocation.WorkspaceRemovalPending) && current.Ownership == OwnedRefEvidenceMatched))) {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace branch absence is not covered by a confirmed incomplete teardown")
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace branch absence is not covered by a confirmed incomplete teardown", ErrWorkspaceUnverified)
 	}
 	if !abandon {
 		if (current.PathState == RunWorkspacePathPresent && current.WorktreeState != RunWorkspaceWorktreeMatched) ||
@@ -838,11 +865,18 @@ func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected Ru
 			(current.PathState != RunWorkspacePathPresent && current.PathState != RunWorkspacePathMissing) ||
 			!current.CleanKnown || !current.Clean || !current.UniqueCommitsKnown ||
 			!current.BaseAncestorKnown || !current.BaseIsAncestor {
-			return RunWorkspaceMutationResult{}, fmt.Errorf("clean linked worktree or durable teardown evidence and exact base/commit facts are required for automatic reconciliation")
+			return RunWorkspaceMutationResult{}, fmt.Errorf("%w: clean linked worktree or durable teardown evidence and exact base/commit facts are required for automatic reconciliation", ErrWorkspaceUnverified)
 		}
 	}
-	if abandon && current.PathState == RunWorkspacePathPresent && !current.CleanKnown {
-		return RunWorkspaceMutationResult{}, fmt.Errorf("RunWorkspace cleanliness is unknown; the current workspace cannot be abandoned")
+	if abandon && requireClean {
+		if !current.CleanKnown {
+			return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace cleanliness is unknown; the current workspace cannot be abandoned", ErrWorkspaceCleanlinessUnknown)
+		}
+		if !current.Clean {
+			return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace contains uncommitted, untracked, ignored, or submodule changes; it cannot be abandoned", ErrWorkspaceDirty)
+		}
+	} else if abandon && current.PathState == RunWorkspacePathPresent && !current.CleanKnown {
+		return RunWorkspaceMutationResult{}, fmt.Errorf("%w: RunWorkspace cleanliness is unknown; the current workspace cannot be abandoned", ErrWorkspaceCleanlinessUnknown)
 	}
 
 	result := RunWorkspaceMutationResult{}
@@ -854,7 +888,7 @@ func mutateRunWorkspace(ctx context.Context, allocationRunID string, expected Ru
 	}
 	if current.PathState == RunWorkspacePathPresent {
 		args := []string{"worktree", "remove"}
-		if abandon {
+		if abandon && !requireClean {
 			args = append(args, "--force")
 		}
 		args = append(args, allocation.Path)

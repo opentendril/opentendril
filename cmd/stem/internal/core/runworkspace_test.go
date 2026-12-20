@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -179,5 +180,142 @@ func TestRunWorkspaceCoreDoesNotExposeGovernedCapability(t *testing.T) {
 		if strings.Contains(name, "workspace") {
 			t.Fatalf("RunWorkspace lifecycle unexpectedly entered governed capabilities: %s", name)
 		}
+	}
+}
+
+func TestRunWorkspaceRejectsNonExactAllocationIDWithoutTrimming(t *testing.T) {
+	evidence := safeRunWorkspaceEvidence()
+	service := NewService(nil).WithRunWorkspace(RunWorkspaceOperations{
+		ListAllocations: func(context.Context) ([]RunWorkspaceAllocation, error) {
+			return []RunWorkspaceAllocation{evidence.Allocation}, nil
+		},
+		Inspect: func(context.Context, RunWorkspaceAllocation) (RunWorkspaceEvidence, error) {
+			t.Fatal("non-exact allocation ID reached Inspect")
+			return RunWorkspaceEvidence{}, nil
+		},
+	})
+	for _, badID := range []string{"", " ", " allocation-9", "allocation-9 ", "\tallocation-9"} {
+		if _, err := service.InspectRunWorkspace(context.Background(), RunWorkspaceInput{AllocationRunID: badID}); !errors.Is(err, ErrWorkspaceInvalidIdentity) {
+			t.Fatalf("Inspect(%q) = %v, want ErrWorkspaceInvalidIdentity", badID, err)
+		}
+		if _, err := service.ReconcileRunWorkspace(context.Background(), RunWorkspaceInput{AllocationRunID: badID}); !errors.Is(err, ErrWorkspaceInvalidIdentity) {
+			t.Fatalf("Reconcile(%q) = %v, want ErrWorkspaceInvalidIdentity", badID, err)
+		}
+		if _, err := service.AbandonRunWorkspace(context.Background(), RunWorkspaceAbandonInput{AllocationRunID: badID, Confirm: true}); !errors.Is(err, ErrWorkspaceInvalidIdentity) {
+			t.Fatalf("Abandon(%q) = %v, want ErrWorkspaceInvalidIdentity", badID, err)
+		}
+	}
+}
+
+func TestAbandonRunWorkspaceConfirmedEnforcesCleanlinessEvidenceAndAdmission(t *testing.T) {
+	current := safeRunWorkspaceEvidence()
+	gate := NewWorkAdmission()
+	forceCalls := 0
+	cleanCalls := 0
+	service := NewService(nil).WithWorkAdmission(gate).WithRunWorkspace(RunWorkspaceOperations{
+		ListAllocations: func(context.Context) ([]RunWorkspaceAllocation, error) {
+			return []RunWorkspaceAllocation{current.Allocation}, nil
+		},
+		Inspect: func(context.Context, RunWorkspaceAllocation) (RunWorkspaceEvidence, error) {
+			return current, nil
+		},
+		Abandon: func(context.Context, RunWorkspaceEvidence, bool) (RunWorkspaceMutation, error) {
+			forceCalls++
+			return RunWorkspaceMutation{WorkspaceRemoved: true}, nil
+		},
+		AbandonClean: func(_ context.Context, _ RunWorkspaceEvidence, confirm bool) (RunWorkspaceMutation, error) {
+			cleanCalls++
+			if !confirm {
+				t.Fatal("AbandonClean called without confirmation")
+			}
+			return RunWorkspaceMutation{WorkspaceRemoved: true, BranchPreserved: true, BranchReason: "committed Fruit"}, nil
+		},
+	})
+
+	expected := ClassifyRunWorkspace(current)
+	in := RunWorkspaceAbandonInput{AllocationRunID: expected.AllocationRunID, Confirm: true}
+
+	// Stale evidence rejection.
+	stale := expected
+	stale.Head = "other-oid"
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, stale); !errors.Is(err, ErrWorkspaceEvidenceChanged) {
+		t.Fatalf("stale head = %v, want ErrWorkspaceEvidenceChanged", err)
+	}
+	staleHistory := expected
+	staleHistory.SproutStatus = "withered"
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, staleHistory); !errors.Is(err, ErrWorkspaceEvidenceChanged) {
+		t.Fatalf("stale history = %v, want ErrWorkspaceEvidenceChanged", err)
+	}
+
+	// Active execution blocks reconcile and abandon.
+	execLease, err := gate.admit()
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if _, err := service.ReconcileRunWorkspace(context.Background(), RunWorkspaceInput{AllocationRunID: expected.AllocationRunID}); !errors.Is(err, ErrWorkAdmissionActive) {
+		t.Fatalf("reconcile during active execution = %v, want ErrWorkAdmissionActive", err)
+	}
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, expected); !errors.Is(err, ErrWorkAdmissionActive) {
+		t.Fatalf("abandon during active execution = %v, want ErrWorkAdmissionActive", err)
+	}
+	execLease.release()
+
+	// Upgrade quiescence blocks reconcile and abandon.
+	if _, err := gate.CloseForUpgrade("upgrade-owner"); err != nil {
+		t.Fatalf("close for upgrade: %v", err)
+	}
+	if _, err := service.ReconcileRunWorkspace(context.Background(), RunWorkspaceInput{AllocationRunID: expected.AllocationRunID}); !errors.Is(err, ErrWorkAdmissionClosed) {
+		t.Fatalf("reconcile during quiescence = %v, want ErrWorkAdmissionClosed", err)
+	}
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, expected); !errors.Is(err, ErrWorkAdmissionClosed) {
+		t.Fatalf("abandon during quiescence = %v, want ErrWorkAdmissionClosed", err)
+	}
+	if err := gate.Resume("upgrade-owner"); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	// Dirty workspace refused even when caller confirms exact dirty report.
+	current.CleanKnown = true
+	current.Clean = false
+	dirtyReport := ClassifyRunWorkspace(current)
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, dirtyReport); !errors.Is(err, ErrWorkspaceDirty) {
+		t.Fatalf("dirty abandon = %v, want ErrWorkspaceDirty", err)
+	}
+
+	// Unknown cleanliness refused even when caller confirms exact unknown report.
+	current.CleanKnown = false
+	unknownReport := ClassifyRunWorkspace(current)
+	if _, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, unknownReport); !errors.Is(err, ErrWorkspaceCleanlinessUnknown) {
+		t.Fatalf("unknown cleanliness abandon = %v, want ErrWorkspaceCleanlinessUnknown", err)
+	}
+
+	// Missing AbandonClean port fails closed without falling back to Abandon.
+	current.CleanKnown = true
+	current.Clean = true
+	cleanReport := ClassifyRunWorkspace(current)
+	unwired := NewService(nil).WithRunWorkspace(RunWorkspaceOperations{
+		ListAllocations: func(context.Context) ([]RunWorkspaceAllocation, error) {
+			return []RunWorkspaceAllocation{current.Allocation}, nil
+		},
+		Inspect: func(context.Context, RunWorkspaceAllocation) (RunWorkspaceEvidence, error) {
+			return current, nil
+		},
+		Abandon: func(context.Context, RunWorkspaceEvidence, bool) (RunWorkspaceMutation, error) {
+			forceCalls++
+			return RunWorkspaceMutation{WorkspaceRemoved: true}, nil
+		},
+	})
+	if _, err := unwired.AbandonRunWorkspaceConfirmed(context.Background(), in, cleanReport); !errors.Is(err, ErrWorkspaceNotWired) {
+		t.Fatalf("unwired AbandonClean = %v, want ErrWorkspaceNotWired", err)
+	}
+
+	if cleanCalls != 0 || forceCalls != 0 {
+		t.Fatalf("refused calls invoked ports: clean=%d force=%d", cleanCalls, forceCalls)
+	}
+
+	// Clean matching workspace calls AbandonClean only.
+	res, err := service.AbandonRunWorkspaceConfirmed(context.Background(), in, cleanReport)
+	if err != nil || !res.WorkspaceRemoved || !res.BranchPreserved || cleanCalls != 1 || forceCalls != 0 {
+		t.Fatalf("clean confirmed abandon = %+v err=%v clean=%d force=%d", res, err, cleanCalls, forceCalls)
 	}
 }

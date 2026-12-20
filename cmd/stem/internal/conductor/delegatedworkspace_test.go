@@ -583,3 +583,140 @@ func delegatedWorkspaceEntries(t *testing.T) []string {
 	}
 	return names
 }
+
+func TestAbandonDelegatedWorkspaceCleanSafetyAndFruitPreservation(t *testing.T) {
+	t.Run("refuses dirty workspace without mutating pending ownership", func(t *testing.T) {
+		repository, path, workspace := newDelegatedWorkspaceLifecycleFixture(t)
+		target := DelegatedWorkspaceTarget{Pollen: "pollen", Substrate: "demo", Repository: repository, ConfiguredBranch: "main"}
+		pending, ok := delegatedOwnedRef(repository, workspace.Branch, "pollen")
+		if !ok {
+			t.Fatal("missing owned ref")
+		}
+		if err := ForgetOwnedRef(repository, workspace.Branch); err != nil {
+			t.Fatal(err)
+		}
+		pending.Pending = true
+		if err := reserveDelegatedOwnedRef(pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "dirty.txt"), []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		report, err := InspectDelegatedWorkspace(context.Background(), target)
+		if err != nil {
+			t.Fatalf("inspect dirty: %v", err)
+		}
+		if _, err := AbandonDelegatedWorkspaceClean(context.Background(), target, report, true); !errors.Is(err, ErrWorkspaceDirty) {
+			t.Fatalf("clean abandon dirty = %v, want ErrWorkspaceDirty", err)
+		}
+		if _, err := os.Stat(filepath.Join(path, "dirty.txt")); err != nil {
+			t.Fatalf("dirty file lost: %v", err)
+		}
+		stillPending := false
+		for _, ref := range OwnedRefsFor(repository) {
+			if ref.Branch == workspace.Branch && ref.Pending {
+				stillPending = true
+			}
+		}
+		if !stillPending {
+			t.Fatal("refused clean abandonment mutated pending ownership")
+		}
+	})
+
+	t.Run("rejects stale evidence and preserves worktree and branch", func(t *testing.T) {
+		repository, path, workspace := newDelegatedWorkspaceLifecycleFixture(t)
+		target := DelegatedWorkspaceTarget{Pollen: "pollen", Substrate: "demo", Repository: repository, ConfiguredBranch: "main"}
+		report, err := InspectDelegatedWorkspace(context.Background(), target)
+		if err != nil {
+			t.Fatalf("inspect: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "late.txt"), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := AbandonDelegatedWorkspaceClean(context.Background(), target, report, true); !errors.Is(err, ErrWorkspaceEvidenceChanged) {
+			t.Fatalf("stale clean abandon = %v, want ErrWorkspaceEvidenceChanged", err)
+		}
+		if _, err := os.Stat(filepath.Join(path, "late.txt")); err != nil {
+			t.Fatalf("late file lost: %v", err)
+		}
+		if !branchExists(t, repository, workspace.Branch) {
+			t.Fatal("branch deleted on stale refusal")
+		}
+	})
+
+	t.Run("removes clean workspace and preserves committed Fruit branch", func(t *testing.T) {
+		repository, path, workspace := newDelegatedWorkspaceLifecycleFixture(t)
+		if err := os.WriteFile(filepath.Join(path, "fruit.txt"), []byte("review me\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, path, "add", "fruit.txt")
+		gitIn(t, path, "commit", "-q", "-m", "committed fruit")
+		target := DelegatedWorkspaceTarget{Pollen: "pollen", Substrate: "demo", Repository: repository, ConfiguredBranch: "main"}
+		report, err := InspectDelegatedWorkspace(context.Background(), target)
+		if err != nil {
+			t.Fatalf("inspect clean fruit: %v", err)
+		}
+		result, err := AbandonDelegatedWorkspaceClean(context.Background(), target, report, true)
+		if err != nil {
+			t.Fatalf("abandon clean fruit: %v", err)
+		}
+		if !result.WorktreeRemoved || result.BranchDeleted || !result.BranchPreserved {
+			t.Fatalf("result = %+v, want worktree removed and Fruit branch preserved", result)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("worktree remained: %v", err)
+		}
+		if content := gitIn(t, repository, "show", "refs/heads/"+workspace.Branch+":fruit.txt"); content != "review me" {
+			t.Fatalf("preserved Fruit = %q, want review me", content)
+		}
+	})
+
+	t.Run("refuses unverified workspace without retiring pending ownership", func(t *testing.T) {
+		repository, path, workspace := newDelegatedWorkspaceLifecycleFixture(t)
+		pending, ok := delegatedOwnedRef(repository, workspace.Branch, "pollen")
+		if !ok {
+			t.Fatal("missing owned ref")
+		}
+		if err := ForgetOwnedRef(repository, workspace.Branch); err != nil {
+			t.Fatal(err)
+		}
+		pending.Pending = true
+		if err := reserveDelegatedOwnedRef(pending); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, repository, "worktree", "remove", "--force", path)
+		target := DelegatedWorkspaceTarget{Pollen: "pollen", Substrate: "demo", Repository: repository, ConfiguredBranch: "main"}
+		if _, err := AbandonDelegatedWorkspaceClean(context.Background(), target, DelegatedWorkspaceReport{Pollen: "pollen", Substrate: "demo"}, true); !errors.Is(err, ErrWorkspaceUnverified) {
+			t.Fatalf("unverified clean abandon = %v, want ErrWorkspaceUnverified", err)
+		}
+		stillPending := false
+		for _, ref := range OwnedRefsFor(repository) {
+			if ref.Branch == workspace.Branch && ref.Pending {
+				stillPending = true
+			}
+		}
+		if !stillPending {
+			t.Fatal("unverified clean abandonment retired pending ownership")
+		}
+	})
+
+	t.Run("respects workspace lifecycle lock", func(t *testing.T) {
+		repository, path, _ := newDelegatedWorkspaceLifecycleFixture(t)
+		target := DelegatedWorkspaceTarget{Pollen: "pollen", Substrate: "demo", Repository: repository, ConfiguredBranch: "main"}
+		report, err := InspectDelegatedWorkspace(context.Background(), target)
+		if err != nil {
+			t.Fatalf("inspect: %v", err)
+		}
+		orig := lockWorkspaceAcrossProcessesFn
+		lockWorkspaceAcrossProcessesFn = func(ctx context.Context, _ string) (func(), error) {
+			return nil, context.Canceled
+		}
+		t.Cleanup(func() { lockWorkspaceAcrossProcessesFn = orig })
+		if _, err := AbandonDelegatedWorkspaceClean(context.Background(), target, report, true); !errors.Is(err, context.Canceled) {
+			t.Fatalf("abandon under failed/canceled lock = %v, want context.Canceled", err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("workspace removed while lock unavailable: %v", err)
+		}
+	})
+}

@@ -7,13 +7,17 @@ import type {
   ChatMessage,
   ContinuationRequest,
   ContinuationResult,
+  DelegatedWorkspaceAbandonResult,
   EventRecord,
   FruitInventory,
+  LifecycleDelegatedWorkspace,
   LifecycleInventory,
+  LifecycleRunWorkspace,
   PendingConfirmation,
   PendingConfirmationActionResult,
   PhytomerObservation,
   Preferences,
+  RunWorkspaceResult,
   SeedDispatchResult,
   SeedGrowRequest,
   SeedRun,
@@ -197,6 +201,67 @@ export const stemApi = {
 
   lifecycleInventory(conn: StemConnection) {
     return request<LifecycleInventory>(conn, "/v1/lifecycle");
+  },
+
+  inspectRunWorkspace(conn: StemConnection, allocationRunId: string) {
+    return request<LifecycleRunWorkspace>(
+      conn,
+      `/v1/lifecycle/run-workspaces/${encodeURIComponent(allocationRunId)}`,
+    );
+  },
+
+  reconcileRunWorkspace(conn: StemConnection, allocationRunId: string) {
+    return request<RunWorkspaceResult>(
+      conn,
+      `/v1/lifecycle/run-workspaces/${encodeURIComponent(allocationRunId)}/reconcile`,
+      { method: "POST" },
+    );
+  },
+
+  abandonRunWorkspace(
+    conn: StemConnection,
+    allocationRunId: string,
+    expected: LifecycleRunWorkspace,
+  ) {
+    return request<RunWorkspaceResult>(
+      conn,
+      `/v1/lifecycle/run-workspaces/${encodeURIComponent(allocationRunId)}/abandon`,
+      {
+        method: "POST",
+        body: JSON.stringify({ confirm: true, expected }),
+      },
+    );
+  },
+
+  inspectDelegatedWorkspace(
+    conn: StemConnection,
+    pollen: string,
+    substrate: string,
+  ) {
+    return request<LifecycleDelegatedWorkspace>(
+      conn,
+      "/v1/lifecycle/delegated-workspaces/inspect",
+      {
+        method: "POST",
+        body: JSON.stringify({ pollen, substrate }),
+      },
+    );
+  },
+
+  abandonDelegatedWorkspace(
+    conn: StemConnection,
+    pollen: string,
+    substrate: string,
+    expected: LifecycleDelegatedWorkspace,
+  ) {
+    return request<DelegatedWorkspaceAbandonResult>(
+      conn,
+      "/v1/lifecycle/delegated-workspaces/abandon",
+      {
+        method: "POST",
+        body: JSON.stringify({ pollen, substrate, confirm: true, expected }),
+      },
+    );
   },
 
   pendingConfirmations(conn: StemConnection) {

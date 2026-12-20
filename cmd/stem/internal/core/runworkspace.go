@@ -2,10 +2,41 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+)
+
+var (
+	// ErrWorkspaceBotanistOnly refuses Pollinator contexts on Botanist-only
+	// workspace lifecycle control-plane methods.
+	ErrWorkspaceBotanistOnly = errors.New("workspace lifecycle operation is Botanist-only")
+	// ErrWorkspaceInvalidIdentity refuses missing, whitespace-padded, or
+	// otherwise non-exact workspace identifiers.
+	ErrWorkspaceInvalidIdentity = errors.New("exact workspace identity is required")
+	// ErrWorkspaceConfirmationRequired refuses abandonment without explicit
+	// confirmation.
+	ErrWorkspaceConfirmationRequired = errors.New("explicit confirmation is required (--confirm)")
+	// ErrWorkspaceNotFound indicates that the exact requested workspace target
+	// does not exist or is not a configured Substrate.
+	ErrWorkspaceNotFound = errors.New("workspace target was not found")
+	// ErrWorkspaceEvidenceChanged refuses abandonment when fresh inspection
+	// evidence no longer matches the target facts confirmed by the Botanist.
+	ErrWorkspaceEvidenceChanged = errors.New("workspace evidence changed after inspection; inspect it again before abandonment")
+	// ErrWorkspaceDirty refuses clean-only abandonment when the workspace has
+	// tracked, untracked, ignored, or submodule changes.
+	ErrWorkspaceDirty = errors.New("workspace contains uncommitted, untracked, ignored, or submodule changes; it cannot be abandoned")
+	// ErrWorkspaceCleanlinessUnknown refuses clean-only abandonment when
+	// workspace cleanliness cannot be positively established.
+	ErrWorkspaceCleanlinessUnknown = errors.New("workspace cleanliness could not be established; it cannot be abandoned")
+	// ErrWorkspaceUnverified refuses workspace lifecycle mutation when exact
+	// identity, ownership, containment, worktree, history, or branch evidence
+	// cannot be established.
+	ErrWorkspaceUnverified = errors.New("workspace identity or ownership could not be verified; nothing was removed")
+	// ErrWorkspaceNotWired indicates a missing local control-plane port.
+	ErrWorkspaceNotWired = errors.New("workspace lifecycle operation is not wired")
 )
 
 const (
@@ -192,6 +223,7 @@ type RunWorkspaceOperations struct {
 	Inspect         func(ctx context.Context, allocation RunWorkspaceAllocation) (RunWorkspaceEvidence, error)
 	Reconcile       func(ctx context.Context, evidence RunWorkspaceEvidence) (RunWorkspaceMutation, error)
 	Abandon         func(ctx context.Context, evidence RunWorkspaceEvidence, confirm bool) (RunWorkspaceMutation, error)
+	AbandonClean    func(ctx context.Context, evidence RunWorkspaceEvidence, confirm bool) (RunWorkspaceMutation, error)
 }
 
 func (s *Service) WithRunWorkspace(operations RunWorkspaceOperations) *Service {
@@ -201,7 +233,7 @@ func (s *Service) WithRunWorkspace(operations RunWorkspaceOperations) *Service {
 
 func (s *Service) ListRunWorkspaces(ctx context.Context) ([]RunWorkspaceReport, error) {
 	if PollenFromContext(ctx) != "" {
-		return nil, fmt.Errorf("RunWorkspace listing is Botanist-only")
+		return nil, fmt.Errorf("%w: RunWorkspace listing is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
 	allocations, err := s.listRunWorkspaceAllocations(ctx)
 	if err != nil {
@@ -231,7 +263,7 @@ func (s *Service) ListRunWorkspaces(ctx context.Context) ([]RunWorkspaceReport, 
 
 func (s *Service) InspectRunWorkspace(ctx context.Context, input RunWorkspaceInput) (RunWorkspaceReport, error) {
 	if PollenFromContext(ctx) != "" {
-		return RunWorkspaceReport{}, fmt.Errorf("RunWorkspace inspection is Botanist-only")
+		return RunWorkspaceReport{}, fmt.Errorf("%w: RunWorkspace inspection is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
 	evidence, err := s.findAndInspectRunWorkspace(ctx, input.AllocationRunID)
 	if err != nil {
@@ -242,8 +274,16 @@ func (s *Service) InspectRunWorkspace(ctx context.Context, input RunWorkspaceInp
 
 func (s *Service) ReconcileRunWorkspace(ctx context.Context, input RunWorkspaceInput) (RunWorkspaceResult, error) {
 	if PollenFromContext(ctx) != "" {
-		return RunWorkspaceResult{}, fmt.Errorf("RunWorkspace reconciliation is Botanist-only")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: RunWorkspace reconciliation is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
+	if err := validateExactAllocationRunID(input.AllocationRunID); err != nil {
+		return RunWorkspaceResult{}, err
+	}
+	lease, err := s.admitExclusiveWork()
+	if err != nil {
+		return RunWorkspaceResult{}, err
+	}
+	defer lease.release()
 	evidence, err := s.findAndInspectRunWorkspace(ctx, input.AllocationRunID)
 	if err != nil {
 		return RunWorkspaceResult{}, err
@@ -254,7 +294,7 @@ func (s *Service) ReconcileRunWorkspace(ctx context.Context, input RunWorkspaceI
 		return result, nil
 	}
 	if s.runWorkspace.Reconcile == nil {
-		return RunWorkspaceResult{}, fmt.Errorf("RunWorkspace reconciliation is not wired")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: RunWorkspace reconciliation is not wired", ErrWorkspaceNotWired)
 	}
 	mutation, err := s.runWorkspace.Reconcile(ctx, evidence)
 	if err != nil {
@@ -268,24 +308,49 @@ func (s *Service) ReconcileRunWorkspace(ctx context.Context, input RunWorkspaceI
 }
 
 func (s *Service) AbandonRunWorkspace(ctx context.Context, input RunWorkspaceAbandonInput) (RunWorkspaceResult, error) {
+	return s.abandonRunWorkspace(ctx, input, nil, false)
+}
+
+// AbandonRunWorkspaceConfirmed performs Botanist-confirmed abandonment for
+// surfaces that require a clean workspace and unchanged target evidence since
+// the fresh inspection presented to the Botanist.
+func (s *Service) AbandonRunWorkspaceConfirmed(ctx context.Context, input RunWorkspaceAbandonInput, expected RunWorkspaceReport) (RunWorkspaceResult, error) {
+	return s.abandonRunWorkspace(ctx, input, &expected, true)
+}
+
+func (s *Service) abandonRunWorkspace(ctx context.Context, input RunWorkspaceAbandonInput, expected *RunWorkspaceReport, requireClean bool) (RunWorkspaceResult, error) {
 	if PollenFromContext(ctx) != "" {
-		return RunWorkspaceResult{}, fmt.Errorf("RunWorkspace abandonment is Botanist-only")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: RunWorkspace abandonment is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
 	if !input.Confirm {
-		return RunWorkspaceResult{}, fmt.Errorf("RunWorkspace abandonment requires --confirm")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: RunWorkspace abandonment requires --confirm", ErrWorkspaceConfirmationRequired)
 	}
+	if err := validateExactAllocationRunID(input.AllocationRunID); err != nil {
+		return RunWorkspaceResult{}, err
+	}
+	if expected != nil && expected.AllocationRunID != input.AllocationRunID {
+		return RunWorkspaceResult{}, fmt.Errorf("%w: confirmed allocation RunID does not match requested target", ErrWorkspaceInvalidIdentity)
+	}
+	lease, err := s.admitExclusiveWork()
+	if err != nil {
+		return RunWorkspaceResult{}, err
+	}
+	defer lease.release()
 	evidence, err := s.findAndInspectRunWorkspace(ctx, input.AllocationRunID)
 	if err != nil {
 		return RunWorkspaceResult{}, err
 	}
 	report := ClassifyRunWorkspace(evidence)
+	if expected != nil && !sameRunWorkspaceReport(*expected, report) {
+		return RunWorkspaceResult{Report: report}, ErrWorkspaceEvidenceChanged
+	}
 	allocationPending := evidence.Allocation.State == "pending"
 	if evidence.Allocation.Historical || (!allocationPending && evidence.Allocation.State != "finalized") ||
 		strings.TrimSpace(evidence.Allocation.AllocationRunID) == "" {
-		return RunWorkspaceResult{}, fmt.Errorf("an exact current allocation identity is required for abandonment")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: an exact current allocation identity is required for abandonment", ErrWorkspaceUnverified)
 	}
 	if report.HistoryState == "contradictory" {
-		return RunWorkspaceResult{}, fmt.Errorf("contradictory Sprout history relation prevents RunWorkspace abandonment")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: contradictory Sprout history relation prevents RunWorkspace abandonment", ErrWorkspaceUnverified)
 	}
 	emptyPendingReservation := allocationPending && evidence.OwnershipState == RunWorkspaceOwnershipAbsent &&
 		evidence.PathState == RunWorkspacePathMissing && evidence.WorktreeState == RunWorkspaceWorktreeAbsent &&
@@ -304,10 +369,30 @@ func (s *Service) AbandonRunWorkspace(ctx context.Context, input RunWorkspaceAba
 			evidence.PathState == RunWorkspacePathMissing && evidence.WorktreeState == RunWorkspaceWorktreeAbsent)) ||
 		(evidence.PathState == RunWorkspacePathPresent && (!evidence.HeadKnown || evidence.CurrentBranch != evidence.Allocation.Branch)) ||
 		(evidence.PathState == RunWorkspacePathMissing && (!allowMissingPath || evidence.WorktreeState != RunWorkspaceWorktreeAbsent)) {
-		return RunWorkspaceResult{}, fmt.Errorf("exact allocation, ownership, containment, branch, and worktree evidence are required for abandonment")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: exact allocation, ownership, containment, branch, and worktree evidence are required for abandonment", ErrWorkspaceUnverified)
+	}
+	if requireClean {
+		if !evidence.CleanKnown {
+			return RunWorkspaceResult{Report: report}, ErrWorkspaceCleanlinessUnknown
+		}
+		if !evidence.Clean {
+			return RunWorkspaceResult{Report: report}, ErrWorkspaceDirty
+		}
+		if s.runWorkspace.AbandonClean == nil {
+			return RunWorkspaceResult{}, fmt.Errorf("%w: clean RunWorkspace abandonment is not wired", ErrWorkspaceNotWired)
+		}
+		mutation, abandonErr := s.runWorkspace.AbandonClean(ctx, evidence, input.Confirm)
+		if abandonErr != nil {
+			return RunWorkspaceResult{Report: report}, abandonErr
+		}
+		return RunWorkspaceResult{
+			Report: report, WorkspaceRemoved: mutation.WorkspaceRemoved,
+			BranchDeleted: mutation.BranchDeleted, BranchPreserved: mutation.BranchPreserved,
+			BranchReason: mutation.BranchReason,
+		}, nil
 	}
 	if s.runWorkspace.Abandon == nil {
-		return RunWorkspaceResult{}, fmt.Errorf("RunWorkspace abandonment is not wired")
+		return RunWorkspaceResult{}, fmt.Errorf("%w: RunWorkspace abandonment is not wired", ErrWorkspaceNotWired)
 	}
 	mutation, err := s.runWorkspace.Abandon(ctx, evidence, input.Confirm)
 	if err != nil {
@@ -320,17 +405,66 @@ func (s *Service) AbandonRunWorkspace(ctx context.Context, input RunWorkspaceAba
 	}, nil
 }
 
+func validateExactAllocationRunID(allocationRunID string) error {
+	if allocationRunID == "" || allocationRunID != strings.TrimSpace(allocationRunID) {
+		return fmt.Errorf("%w: exact allocation RunID is required", ErrWorkspaceInvalidIdentity)
+	}
+	return nil
+}
+
+func sameRunWorkspaceReport(first, second RunWorkspaceReport) bool {
+	return first.AllocationRunID == second.AllocationRunID &&
+		first.SproutRunID == second.SproutRunID &&
+		first.StepID == second.StepID &&
+		first.Repository == second.Repository &&
+		first.Path == second.Path &&
+		first.Branch == second.Branch &&
+		first.BaseCommit == second.BaseCommit &&
+		first.Substrate == second.Substrate &&
+		first.PhytomerID == second.PhytomerID &&
+		first.Pollen == second.Pollen &&
+		first.CreatedAt.Equal(second.CreatedAt) &&
+		first.AllocationState == second.AllocationState &&
+		first.WorkspaceRemovalPending == second.WorkspaceRemovalPending &&
+		first.WorkspaceRemoved == second.WorkspaceRemoved &&
+		first.Historical == second.Historical &&
+		first.OwnedRefRunID == second.OwnedRefRunID &&
+		first.HistoryState == second.HistoryState &&
+		first.SproutStatus == second.SproutStatus &&
+		first.OwnershipState == second.OwnershipState &&
+		first.OwnershipPending == second.OwnershipPending &&
+		first.PathState == second.PathState &&
+		first.PathContained == second.PathContained &&
+		first.WorktreeState == second.WorktreeState &&
+		first.CurrentBranch == second.CurrentBranch &&
+		first.Head == second.Head &&
+		first.HeadKnown == second.HeadKnown &&
+		first.BranchKnown == second.BranchKnown &&
+		first.BranchExists == second.BranchExists &&
+		first.BranchHead == second.BranchHead &&
+		first.Clean == second.Clean &&
+		first.CleanKnown == second.CleanKnown &&
+		first.UniqueCommits == second.UniqueCommits &&
+		first.UniqueCommitsKnown == second.UniqueCommitsKnown &&
+		first.FruitRepository == second.FruitRepository &&
+		first.FruitBranch == second.FruitBranch &&
+		first.FruitCommit == second.FruitCommit &&
+		first.FruitPublicationState == second.FruitPublicationState &&
+		first.FruitCreatedAt.Equal(second.FruitCreatedAt) &&
+		first.AutoReconcileable == second.AutoReconcileable &&
+		first.Reason == second.Reason
+}
+
 func (s *Service) listRunWorkspaceAllocations(ctx context.Context) ([]RunWorkspaceAllocation, error) {
 	if s.runWorkspace.ListAllocations == nil {
-		return nil, fmt.Errorf("RunWorkspace listing is not wired")
+		return nil, fmt.Errorf("%w: RunWorkspace listing is not wired", ErrWorkspaceNotWired)
 	}
 	return s.runWorkspace.ListAllocations(ctx)
 }
 
 func (s *Service) findAndInspectRunWorkspace(ctx context.Context, allocationRunID string) (RunWorkspaceEvidence, error) {
-	allocationRunID = strings.TrimSpace(allocationRunID)
-	if allocationRunID == "" || allocationRunID != strings.TrimSpace(allocationRunID) {
-		return RunWorkspaceEvidence{}, fmt.Errorf("exact allocation RunID is required")
+	if err := validateExactAllocationRunID(allocationRunID); err != nil {
+		return RunWorkspaceEvidence{}, err
 	}
 	allocations, err := s.listRunWorkspaceAllocations(ctx)
 	if err != nil {
@@ -342,20 +476,20 @@ func (s *Service) findAndInspectRunWorkspace(ctx context.Context, allocationRunI
 			continue
 		}
 		if match != nil {
-			return RunWorkspaceEvidence{}, fmt.Errorf("allocation RunID %q is ambiguous", allocationRunID)
+			return RunWorkspaceEvidence{}, fmt.Errorf("%w: allocation RunID %q is ambiguous", ErrWorkspaceUnverified, allocationRunID)
 		}
 		copy := allocations[index]
 		match = &copy
 	}
 	if match == nil {
-		return RunWorkspaceEvidence{}, fmt.Errorf("RunWorkspace allocation %q was not found", allocationRunID)
+		return RunWorkspaceEvidence{}, fmt.Errorf("%w: RunWorkspace allocation %q was not found", ErrWorkspaceNotFound, allocationRunID)
 	}
 	return s.inspectRunWorkspace(ctx, *match)
 }
 
 func (s *Service) inspectRunWorkspace(ctx context.Context, allocation RunWorkspaceAllocation) (RunWorkspaceEvidence, error) {
 	if s.runWorkspace.Inspect == nil {
-		return RunWorkspaceEvidence{}, fmt.Errorf("RunWorkspace inspection is not wired")
+		return RunWorkspaceEvidence{}, fmt.Errorf("%w: RunWorkspace inspection is not wired", ErrWorkspaceNotWired)
 	}
 	return s.runWorkspace.Inspect(ctx, allocation)
 }

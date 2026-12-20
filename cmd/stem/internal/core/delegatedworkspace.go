@@ -67,9 +67,10 @@ type DelegatedWorkspaceAbandonResult struct {
 // List is read-only enumeration. Inspect and Abandon stay exact-identity
 // operations and are not invoked by inventory observation.
 type DelegatedWorkspaceOperations struct {
-	List    func(ctx context.Context) ([]DelegatedWorkspaceReport, error)
-	Inspect func(ctx context.Context, target DelegatedWorkspaceTargetSpec) (DelegatedWorkspaceReport, error)
-	Abandon func(ctx context.Context, target DelegatedWorkspaceTargetSpec, confirm bool) (DelegatedWorkspaceAbandonResult, error)
+	List         func(ctx context.Context) ([]DelegatedWorkspaceReport, error)
+	Inspect      func(ctx context.Context, target DelegatedWorkspaceTargetSpec) (DelegatedWorkspaceReport, error)
+	Abandon      func(ctx context.Context, target DelegatedWorkspaceTargetSpec, confirm bool) (DelegatedWorkspaceAbandonResult, error)
+	AbandonClean func(ctx context.Context, target DelegatedWorkspaceTargetSpec, expected DelegatedWorkspaceReport, confirm bool) (DelegatedWorkspaceAbandonResult, error)
 }
 
 func (s *Service) WithDelegatedWorkspace(operations DelegatedWorkspaceOperations) *Service {
@@ -79,29 +80,61 @@ func (s *Service) WithDelegatedWorkspace(operations DelegatedWorkspaceOperations
 
 func (s *Service) InspectDelegatedWorkspace(ctx context.Context, in DelegatedWorkspaceInput) (DelegatedWorkspaceReport, error) {
 	if PollenFromContext(ctx) != "" {
-		return DelegatedWorkspaceReport{}, fmt.Errorf("delegated workspace inspection is Botanist-only")
+		return DelegatedWorkspaceReport{}, fmt.Errorf("%w: delegated workspace inspection is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
 	if strings.TrimSpace(in.Pollen) == "" || strings.TrimSpace(in.Substrate) == "" || in.Pollen != strings.TrimSpace(in.Pollen) || in.Substrate != strings.TrimSpace(in.Substrate) {
-		return DelegatedWorkspaceReport{}, fmt.Errorf("exact Pollen and Substrate identifiers are required")
+		return DelegatedWorkspaceReport{}, fmt.Errorf("%w: exact Pollen and Substrate identifiers are required", ErrWorkspaceInvalidIdentity)
 	}
 	if s.delegatedWorkspace.Inspect == nil {
-		return DelegatedWorkspaceReport{}, fmt.Errorf("delegated workspace inspection is not wired")
+		return DelegatedWorkspaceReport{}, fmt.Errorf("%w: delegated workspace inspection is not wired", ErrWorkspaceNotWired)
 	}
 	return s.delegatedWorkspace.Inspect(ctx, DelegatedWorkspaceTargetSpec{Pollen: in.Pollen, Substrate: in.Substrate})
 }
 
 func (s *Service) AbandonDelegatedWorkspace(ctx context.Context, in DelegatedWorkspaceAbandonInput) (DelegatedWorkspaceAbandonResult, error) {
 	if PollenFromContext(ctx) != "" {
-		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("delegated workspace abandonment is Botanist-only")
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: delegated workspace abandonment is Botanist-only", ErrWorkspaceBotanistOnly)
 	}
 	if strings.TrimSpace(in.Pollen) == "" || strings.TrimSpace(in.Substrate) == "" || in.Pollen != strings.TrimSpace(in.Pollen) || in.Substrate != strings.TrimSpace(in.Substrate) {
-		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("exact Pollen and Substrate identifiers are required")
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: exact Pollen and Substrate identifiers are required", ErrWorkspaceInvalidIdentity)
 	}
 	if !in.Confirm {
-		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("delegated workspace abandonment requires --confirm")
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: delegated workspace abandonment requires --confirm", ErrWorkspaceConfirmationRequired)
 	}
+	lease, err := s.admitExclusiveWork()
+	if err != nil {
+		return DelegatedWorkspaceAbandonResult{}, err
+	}
+	defer lease.release()
 	if s.delegatedWorkspace.Abandon == nil {
-		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("delegated workspace abandonment is not wired")
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: delegated workspace abandonment is not wired", ErrWorkspaceNotWired)
 	}
 	return s.delegatedWorkspace.Abandon(ctx, DelegatedWorkspaceTargetSpec{Pollen: in.Pollen, Substrate: in.Substrate}, in.Confirm)
+}
+
+// AbandonDelegatedWorkspaceConfirmed performs Botanist-confirmed abandonment
+// for surfaces that require a clean, verified workspace whose inspected facts
+// have not changed. It never falls back to the force-capable CLI port.
+func (s *Service) AbandonDelegatedWorkspaceConfirmed(ctx context.Context, in DelegatedWorkspaceAbandonInput, expected DelegatedWorkspaceReport) (DelegatedWorkspaceAbandonResult, error) {
+	if PollenFromContext(ctx) != "" {
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: delegated workspace abandonment is Botanist-only", ErrWorkspaceBotanistOnly)
+	}
+	if strings.TrimSpace(in.Pollen) == "" || strings.TrimSpace(in.Substrate) == "" || in.Pollen != strings.TrimSpace(in.Pollen) || in.Substrate != strings.TrimSpace(in.Substrate) {
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: exact Pollen and Substrate identifiers are required", ErrWorkspaceInvalidIdentity)
+	}
+	if expected.Pollen != in.Pollen || expected.Substrate != in.Substrate {
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: confirmed Pollen and Substrate do not match requested target", ErrWorkspaceInvalidIdentity)
+	}
+	if !in.Confirm {
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: delegated workspace abandonment requires --confirm", ErrWorkspaceConfirmationRequired)
+	}
+	lease, err := s.admitExclusiveWork()
+	if err != nil {
+		return DelegatedWorkspaceAbandonResult{}, err
+	}
+	defer lease.release()
+	if s.delegatedWorkspace.AbandonClean == nil {
+		return DelegatedWorkspaceAbandonResult{}, fmt.Errorf("%w: clean delegated workspace abandonment is not wired", ErrWorkspaceNotWired)
+	}
+	return s.delegatedWorkspace.AbandonClean(ctx, DelegatedWorkspaceTargetSpec{Pollen: in.Pollen, Substrate: in.Substrate}, expected, in.Confirm)
 }

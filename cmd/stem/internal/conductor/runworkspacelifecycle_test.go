@@ -3,6 +3,7 @@ package conductor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -362,5 +363,90 @@ func TestRunWorkspaceLifecycleStaleAllocationCannotTargetReplacement(t *testing.
 	}
 	if err := second.Cleanup(ctx, ResolvedCredential{}); err != nil {
 		t.Fatalf("cleanup replacement workspace: %v", err)
+	}
+}
+
+func TestAbandonRunWorkspaceCleanSafetyAndExactID(t *testing.T) {
+	ctx := context.Background()
+	repo, base := prepareRunWorkspaceTest(t)
+	workspace, err := CreateRunWorkspace(ctx, repo, "clean-abandon", base)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	// Exact allocation ID refuses surrounding whitespace without normalizing.
+	for _, badID := range []string{" " + workspace.RunID, workspace.RunID + " ", ""} {
+		if _, err := runWorkspaceAllocationByID(badID); !errors.Is(err, ErrWorkspaceInvalidIdentity) {
+			t.Fatalf("runWorkspaceAllocationByID(%q) = %v, want ErrWorkspaceInvalidIdentity", badID, err)
+		}
+	}
+
+	// Dirty workspace is refused by clean abandonment while CLI semantics remain unaffected.
+	if err := os.WriteFile(filepath.Join(workspace.Path, "dirty.txt"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirtySnapshot, err := InspectRunWorkspace(ctx, workspace.RunID)
+	if err != nil {
+		t.Fatalf("inspect dirty: %v", err)
+	}
+	if _, err := AbandonRunWorkspaceClean(ctx, workspace.RunID, dirtySnapshot, true); !errors.Is(err, ErrWorkspaceDirty) {
+		t.Fatalf("AbandonRunWorkspaceClean on dirty = %v, want ErrWorkspaceDirty", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace.Path, "dirty.txt")); err != nil {
+		t.Fatalf("dirty file removed: %v", err)
+	}
+
+	// Stale snapshot is refused.
+	if err := os.Remove(filepath.Join(workspace.Path, "dirty.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AbandonRunWorkspaceClean(ctx, workspace.RunID, dirtySnapshot, true); !errors.Is(err, ErrWorkspaceEvidenceChanged) {
+		t.Fatalf("AbandonRunWorkspaceClean with stale snapshot = %v, want ErrWorkspaceEvidenceChanged", err)
+	}
+
+	// Committed Fruit branch is preserved after clean abandonment.
+	if err := os.WriteFile(filepath.Join(workspace.Path, "fruit.txt"), []byte("review me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "fruit.txt"}, {"commit", "-m", "Fruit"}} {
+		if _, err := runGitCommand(ctx, workspace.Path, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	cleanFruit, err := InspectRunWorkspace(ctx, workspace.RunID)
+	if err != nil {
+		t.Fatalf("inspect clean Fruit: %v", err)
+	}
+	result, err := AbandonRunWorkspaceClean(ctx, workspace.RunID, cleanFruit, true)
+	if err != nil {
+		t.Fatalf("AbandonRunWorkspaceClean on clean Fruit: %v", err)
+	}
+	if !result.WorkspaceRemoved || result.BranchDeleted || !result.BranchPreserved {
+		t.Fatalf("result = %+v, want worktree removed and Fruit branch preserved", result)
+	}
+	if fruit, err := runGitCommand(ctx, repo, "show", "refs/heads/"+workspace.Branch+":fruit.txt"); err != nil || strings.TrimSpace(fruit) != "review me" {
+		t.Fatalf("preserved Fruit = %q err=%v", fruit, err)
+	}
+
+	// Missing path without durable teardown record has unknown cleanliness and is refused.
+	missingWS, err := CreateRunWorkspace(ctx, repo, "unknown-cleanliness", base)
+	if err != nil {
+		t.Fatalf("create missing workspace: %v", err)
+	}
+	if err := os.RemoveAll(missingWS.Path); err != nil {
+		t.Fatal(err)
+	}
+	missingSnap, err := InspectRunWorkspace(ctx, missingWS.RunID)
+	if err != nil {
+		t.Fatalf("inspect missing: %v", err)
+	}
+	if missingSnap.CleanKnown {
+		t.Fatalf("missing path without teardown record reported CleanKnown=true: %+v", missingSnap)
+	}
+	if _, err := AbandonRunWorkspaceClean(ctx, missingWS.RunID, missingSnap, true); !errors.Is(err, ErrWorkspaceUnverified) && !errors.Is(err, ErrWorkspaceCleanlinessUnknown) {
+		t.Fatalf("AbandonRunWorkspaceClean on missing path without teardown record = %v, want ErrWorkspaceUnverified or ErrWorkspaceCleanlinessUnknown", err)
+	}
+	if err := missingWS.Cleanup(ctx, ResolvedCredential{}); err != nil {
+		t.Fatalf("cleanup fixture: %v", err)
 	}
 }

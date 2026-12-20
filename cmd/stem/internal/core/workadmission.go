@@ -9,6 +9,9 @@ var (
 	// ErrWorkAdmissionClosed means the Stem is quiescing for an installation
 	// upgrade and will not admit new execution work.
 	ErrWorkAdmissionClosed = errors.New("Stem work admission is closed for upgrade")
+	// ErrWorkAdmissionActive means active execution or an exclusive workspace
+	// mutation prevents admitting conflicting work right now.
+	ErrWorkAdmissionActive = errors.New("active execution or workspace mutation prevents conflicting work")
 	// ErrWorkInProgress means upgrade admission was closed, but already-admitted
 	// work remains active. The gate has been reopened before this error returns.
 	ErrWorkInProgress = errors.New("active work prevents upgrade")
@@ -23,10 +26,11 @@ var (
 // WorkAdmission is Stem-owned lifecycle state for long-running execution.
 // It is not a governed capability and grants no installation authority.
 type WorkAdmission struct {
-	mu     sync.Mutex
-	closed bool
-	active int
-	owner  string
+	mu       sync.Mutex
+	closed   bool
+	mutating bool
+	active   int
+	owner    string
 }
 
 // WorkAdmissionSnapshot is the read-only state included in the Botanist
@@ -50,8 +54,32 @@ func (g *WorkAdmission) admit() (*workLease, error) {
 	if g.closed {
 		return nil, ErrWorkAdmissionClosed
 	}
+	if g.mutating {
+		return nil, ErrWorkAdmissionActive
+	}
 	g.active++
 	return &workLease{gate: g, refs: 1}, nil
+}
+
+// admitExclusive admits a short-lived workspace mutation only when upgrade
+// quiescence is not active and no other execution or mutation lease is held.
+// While held, new execution work, competing mutations, and upgrade quiescence
+// are refused atomically.
+func (g *WorkAdmission) admitExclusive() (*workLease, error) {
+	if g == nil {
+		return &workLease{}, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil, ErrWorkAdmissionClosed
+	}
+	if g.active != 0 || g.mutating {
+		return nil, ErrWorkAdmissionActive
+	}
+	g.mutating = true
+	g.active++
+	return &workLease{gate: g, refs: 1, mutating: true}, nil
 }
 
 // CloseForUpgrade prevents new work admission before checking the active
@@ -113,9 +141,10 @@ func (g *WorkAdmission) Snapshot() WorkAdmissionSnapshot {
 }
 
 type workLease struct {
-	gate *WorkAdmission
-	mu   sync.Mutex
-	refs int
+	gate     *WorkAdmission
+	mu       sync.Mutex
+	refs     int
+	mutating bool
 }
 
 // retain transfers a live admission lease to asynchronous work without
@@ -145,6 +174,9 @@ func (l *workLease) release() {
 		return
 	}
 	l.gate.mu.Lock()
+	if l.mutating {
+		l.gate.mutating = false
+	}
 	if l.gate.active > 0 {
 		l.gate.active--
 	}
@@ -164,4 +196,11 @@ func (s *Service) admitWork() (*workLease, error) {
 		return &workLease{}, nil
 	}
 	return s.workAdmission.admit()
+}
+
+func (s *Service) admitExclusiveWork() (*workLease, error) {
+	if s == nil || s.workAdmission == nil {
+		return &workLease{}, nil
+	}
+	return s.workAdmission.admitExclusive()
 }
