@@ -38,7 +38,6 @@
 #   2026-12-21 - Record full posture before upgrade restart so Stem startup
 #                resolves the intended posture and rollback stays consistent.
 
-
 set -eu
 
 RELEASE_ROOT="https://github.com/opentendril/opentendril/releases"
