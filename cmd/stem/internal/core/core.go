@@ -231,13 +231,14 @@ type Service struct {
 	deploymentPosture string
 	workAdmission     *WorkAdmission
 
-	seedPersist    SeedPersistence
-	observation    PhytomerObservationSource
-	fruitInventory FruitInventoryObservationSource
-	continuation   ContinuationPersistence
-	seedMu         sync.Mutex
-	seedOpenMu     sync.Mutex
-	preparedSeeds  map[string]*preparedSeed
+	seedPersist      SeedPersistence
+	observation      PhytomerObservationSource
+	fruitInventory   FruitInventoryObservationSource
+	fruitDisposition FruitDispositionStore
+	continuation     ContinuationPersistence
+	seedMu           sync.Mutex
+	seedOpenMu       sync.Mutex
+	preparedSeeds    map[string]*preparedSeed
 	// newPreparedSeedToken, when set, replaces crypto/rand token minting.
 	// Tests inject a failing seam; production leaves it nil.
 	newPreparedSeedToken func() (string, error)

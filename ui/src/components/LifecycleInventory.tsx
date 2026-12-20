@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { useStem, type WorkspaceInspection } from "../state/store";
 import type {
+  FruitDispositionExpected,
+  FruitDispositionInput,
   FruitInventoryItem,
+  FruitVisibilityFilter,
   LifecycleDelegatedWorkspace,
   LifecycleInventory,
   LifecycleRunWorkspace,
@@ -47,18 +50,207 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
-function FruitRow({ item }: { item: FruitInventoryItem }) {
+interface FruitDispositionSelection {
+  fruitId: string;
+  action: "keep" | "archive";
+  item: FruitInventoryItem;
+  expected: FruitDispositionExpected;
+}
+
+function fruitExpectedSnapshot(item: FruitInventoryItem): FruitDispositionExpected {
+  return {
+    producerKind: item.producerKind,
+    producerIdentity: item.producerIdentity,
+    repository: item.repository,
+    branch: item.branch,
+    commit: item.commit,
+    reviewState: item.reviewState,
+    ...(item.unknownReason ? { unknownReason: item.unknownReason } : {}),
+    ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}),
+    disposition: item.disposition || "",
+    visibility: item.visibility || "",
+    lastEventId: item.dispositionEvent?.eventId ?? 0,
+  };
+}
+
+function FruitRow({
+  item,
+  busy,
+  onSelectDisposition,
+}: {
+  item: FruitInventoryItem;
+  busy: boolean;
+  onSelectDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
+}) {
+  const canMutate = Boolean(item.fruitId && item.disposition && item.visibility);
+  const event = item.dispositionEvent;
   return (
-    <article className="lifecycle-row" data-testid="lifecycle-fruit-row">
+    <article
+      className="lifecycle-row"
+      data-testid="lifecycle-fruit-row"
+      data-fruit-id={item.fruitId || undefined}
+      data-visibility={item.visibility || undefined}
+    >
       <dl className="lifecycle-facts">
+        {item.fruitId ? <Fact label="Fruit ID" value={item.fruitId} /> : null}
         <Fact label="Producer" value={`${item.producerKind} ${item.producerIdentity}`.trim()} />
-        <Fact label="Repository" value={item.repository} />
+        <Fact label="Repository" value={item.repository || "unreported"} />
         <Fact label="Branch" value={item.branch} />
         <Fact label="Commit" value={item.commit} />
-        <Fact label="Review" value={item.reviewState} />
+        <Fact label="Git review" value={item.reviewState} />
         {item.unknownReason ? <Fact label="Unknown" value={item.unknownReason} /> : null}
+        {item.pullRequest ? <Fact label="Pull request" value={`#${item.pullRequest}`} /> : null}
+        {item.disposition ? <Fact label="Disposition" value={item.disposition} /> : null}
+        {item.visibility ? <Fact label="Visibility" value={item.visibility} /> : null}
+        {event ? (
+          <>
+            <Fact label="Recorded at" value={event.recordedAt} />
+            <Fact label="Decision event" value={String(event.eventId)} />
+            {event.actor ? <Fact label="Actor" value={event.actor} /> : null}
+            <Fact
+              label="Decision review"
+              value={
+                event.observedUnknownReason
+                  ? `${event.observedReviewState} (${event.observedUnknownReason})`
+                  : event.observedReviewState
+              }
+            />
+            {event.acknowledgeGitStateUnverified ? (
+              <Fact label="Unverified ack" value="acknowledged" />
+            ) : null}
+          </>
+        ) : null}
       </dl>
+      {canMutate ? (
+        <div className="lifecycle-actions">
+          {item.visibility !== "archived" ? (
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={busy}
+              data-testid={`archive-fruit-${item.fruitId}`}
+              onClick={() => onSelectDisposition(item, "archive")}
+            >
+              Archive
+            </button>
+          ) : null}
+          {item.visibility === "archived" || item.disposition === "unreviewed" ? (
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={busy}
+              data-testid={`keep-fruit-${item.fruitId}`}
+              onClick={() => onSelectDisposition(item, "keep")}
+            >
+              {item.visibility === "archived" ? "Restore (keep)" : "Keep"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
+  );
+}
+
+function FruitDispositionPanel({
+  selection,
+  busy,
+  onSubmit,
+  onClose,
+}: {
+  selection: FruitDispositionSelection;
+  busy: boolean;
+  onSubmit: (fruitId: string, input: FruitDispositionInput) => void;
+  onClose: () => void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [ackUnverified, setAckUnverified] = useState(false);
+  const { item, action, expected, fruitId } = selection;
+  const requiresUnknownAck = action === "archive" && expected.reviewState === "unknown";
+
+  useEffect(() => {
+    setConfirmed(false);
+    setAckUnverified(false);
+  }, [selection]);
+
+  return (
+    <section
+      className="lifecycle-inspect-panel"
+      aria-label="Fruit disposition confirmation"
+      data-testid="fruit-disposition-panel"
+    >
+      <h2>{action === "archive" ? "Archive Fruit claim" : "Keep Fruit claim"}</h2>
+      <dl className="lifecycle-facts">
+        <Fact label="Fruit ID" value={fruitId} />
+        <Fact label="Producer" value={`${expected.producerKind} ${expected.producerIdentity}`.trim()} />
+        <Fact label="Repository" value={expected.repository || "unreported"} />
+        <Fact label="Branch" value={expected.branch} />
+        <Fact label="Commit" value={expected.commit} />
+        <Fact label="Git review" value={expected.reviewState} />
+        {expected.unknownReason ? <Fact label="Unknown" value={expected.unknownReason} /> : null}
+        <Fact label="Current disposition" value={expected.disposition} />
+        <Fact label="Current visibility" value={expected.visibility} />
+        <Fact label="Last event" value={String(expected.lastEventId)} />
+        <Fact label="Target disposition" value={action} />
+      </dl>
+      <p className="lifecycle-consequences">
+        {action === "archive"
+          ? "Consequences: archiving changes inventory visibility to archived only. It does not change Git review state, and it does not delete or modify Git refs, commits, pull requests, workspaces, the original Fruit claim, provenance, or prior audit history. Archived Fruit remains discoverable in the Archived and All views and can be restored with Keep."
+          : "Consequences: recording Keep sets disposition to keep and visibility to active (restoring archived Fruit to active inventory). It does not accept, merge, or modify any Git ref, commit, pull request, or workspace."}
+      </p>
+      {requiresUnknownAck ? (
+        <>
+          <p className="lifecycle-unavailable" data-testid="fruit-unknown-warning" role="status">
+            Git review state is unknown ({expected.unknownReason || "unverified"}). Archiving is
+            not proof of merge, absence, or deletion; the unknown review state and reason remain
+            recorded.
+          </p>
+          <label className="lifecycle-confirm-label">
+            <input
+              type="checkbox"
+              data-testid="fruit-ack-unverified-checkbox"
+              checked={ackUnverified}
+              disabled={busy}
+              onChange={(event) => setAckUnverified(event.target.checked)}
+            />
+            <span>
+              I acknowledge that Git review state is unverified and remains unknown
+              {item.unknownReason ? ` (${item.unknownReason})` : ""}.
+            </span>
+          </label>
+        </>
+      ) : null}
+      <label className="lifecycle-confirm-label">
+        <input
+          type="checkbox"
+          data-testid="fruit-confirm-checkbox"
+          checked={confirmed}
+          disabled={busy}
+          onChange={(event) => setConfirmed(event.target.checked)}
+        />
+        <span>I confirm this exact Fruit target and its consequences.</span>
+      </label>
+      <div className="lifecycle-actions">
+        <button
+          type="button"
+          className="btn-ghost"
+          data-testid="confirm-fruit-disposition"
+          disabled={busy || !confirmed || (requiresUnknownAck && !ackUnverified)}
+          onClick={() =>
+            onSubmit(fruitId, {
+              disposition: action,
+              confirm: true,
+              acknowledgeGitStateUnverified: requiresUnknownAck ? ackUnverified : false,
+              expected,
+            })
+          }
+        >
+          {action === "archive" ? "Confirm archive" : "Confirm keep"}
+        </button>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -337,16 +529,31 @@ function WorkspaceInspectionPanel({
   );
 }
 
+function filterFruitItems(
+  items: FruitInventoryItem[],
+  filter: FruitVisibilityFilter,
+): FruitInventoryItem[] {
+  if (filter === "all") return items;
+  if (filter === "archived") {
+    return items.filter((item) => item.visibility === "archived");
+  }
+  return items.filter((item) => item.visibility !== "archived");
+}
+
 function SectionRows({
   source,
   inventory,
   busy,
+  fruitFilter,
+  onSelectFruitDisposition,
   onInspectRun,
   onInspectDelegated,
 }: {
   source: (typeof sections)[number]["source"];
   inventory: LifecycleInventory | null;
   busy: boolean;
+  fruitFilter: FruitVisibilityFilter;
+  onSelectFruitDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
   onInspectRun: (allocationRunId: string) => void;
   onInspectDelegated: (pollen: string, substrate: string) => void;
 }) {
@@ -368,8 +575,23 @@ function SectionRows({
       );
     }
     if (items.length === 0) return <p data-testid="lifecycle-empty-fruit">{sections[0].empty}</p>;
-    return items.map((item) => (
-      <FruitRow key={`${item.producerKind}:${item.producerIdentity}:${item.commit}`} item={item} />
+    const visible = filterFruitItems(items, fruitFilter);
+    if (visible.length === 0) {
+      return (
+        <p data-testid="lifecycle-empty-fruit-filter">
+          {fruitFilter === "archived"
+            ? "No archived Fruit entries."
+            : "No active Fruit entries."}
+        </p>
+      );
+    }
+    return visible.map((item) => (
+      <FruitRow
+        key={item.fruitId || `${item.producerKind}:${item.producerIdentity}:${item.repository}:${item.branch}:${item.commit}`}
+        item={item}
+        busy={busy}
+        onSelectDisposition={onSelectFruitDisposition}
+      />
     ));
   }
   if (source === "run-workspace") {
@@ -423,6 +645,9 @@ export function LifecycleInventory() {
   const inspecting = useStem((s) => s.workspaceInspecting);
   const busy = useStem((s) => s.workspaceActionBusy);
   const notice = useStem((s) => s.workspaceNotice);
+  const fruitBusy = useStem((s) => s.fruitDispositionBusy);
+  const fruitNotice = useStem((s) => s.fruitDispositionNotice);
+  const recordFruitDisposition = useStem((s) => s.recordFruitDisposition);
   const inspectRun = useStem((s) => s.inspectRunWorkspace);
   const reconcileRun = useStem((s) => s.reconcileRunWorkspace);
   const abandonRun = useStem((s) => s.abandonRunWorkspace);
@@ -430,6 +655,14 @@ export function LifecycleInventory() {
   const abandonDelegated = useStem((s) => s.abandonDelegatedWorkspace);
   const clearInspection = useStem((s) => s.clearWorkspaceInspection);
   const [open, setOpen] = useState(false);
+  const [fruitFilter, setFruitFilter] = useState<FruitVisibilityFilter>("active");
+  const [fruitSelection, setFruitSelection] = useState<FruitDispositionSelection | null>(null);
+
+  const fruitItems = inventory?.fruit ?? null;
+  const activeCount = fruitItems ? filterFruitItems(fruitItems, "active").length : 0;
+  const archivedCount = fruitItems ? filterFruitItems(fruitItems, "archived").length : 0;
+  const allCount = fruitItems ? fruitItems.length : 0;
+  const fruitCounts = inventory?.fruitCounts;
 
   return (
     <div className="lifecycle-attention">
@@ -516,10 +749,86 @@ export function LifecycleInventory() {
               {sections.map((section) => (
                 <section key={section.source} aria-label={section.title}>
                   <h2>{section.title}</h2>
+                  {section.source === "fruit" ? (
+                    <>
+                      {fruitNotice ? (
+                        <p
+                          className={
+                            fruitNotice.kind === "error"
+                              ? "lifecycle-unavailable"
+                              : "lifecycle-notice-ok"
+                          }
+                          data-testid="fruit-action-notice"
+                          role={fruitNotice.kind === "error" ? "alert" : "status"}
+                        >
+                          {fruitNotice.message}
+                        </p>
+                      ) : null}
+                      {fruitCounts ? (
+                        <p className="lifecycle-consequences" data-testid="fruit-review-pressure">
+                          All claims review pressure: {fruitCounts.outstanding} outstanding,{" "}
+                          {fruitCounts.unknown} unknown, {fruitCounts.closedUnmerged}{" "}
+                          closed-unmerged, {fruitCounts.merged} merged ({fruitCounts.total} total)
+                        </p>
+                      ) : null}
+                      {fruitItems && fruitItems.length > 0 ? (
+                        <div
+                          className="lifecycle-filter-bar"
+                          role="group"
+                          aria-label="Fruit inventory visibility view"
+                        >
+                          {(
+                            [
+                              { id: "active", label: `Active (${activeCount})` },
+                              { id: "archived", label: `Archived (${archivedCount})` },
+                              { id: "all", label: `All (${allCount})` },
+                            ] as const
+                          ).map((option) => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              className={
+                                fruitFilter === option.id
+                                  ? "btn-ghost lifecycle-filter-active"
+                                  : "btn-ghost"
+                              }
+                              aria-pressed={fruitFilter === option.id}
+                              data-testid={`fruit-view-${option.id}`}
+                              onClick={() => setFruitFilter(option.id)}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {fruitSelection ? (
+                        <FruitDispositionPanel
+                          selection={fruitSelection}
+                          busy={fruitBusy}
+                          onSubmit={(fruitId, input) => {
+                            void recordFruitDisposition(fruitId, input).then((ok) => {
+                              if (ok) setFruitSelection(null);
+                            });
+                          }}
+                          onClose={() => setFruitSelection(null)}
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
                   <SectionRows
                     source={section.source}
                     inventory={inventory}
-                    busy={busy || inspecting}
+                    busy={busy || inspecting || fruitBusy}
+                    fruitFilter={fruitFilter}
+                    onSelectFruitDisposition={(item, action) => {
+                      if (!item.fruitId) return;
+                      setFruitSelection({
+                        fruitId: item.fruitId,
+                        action,
+                        item,
+                        expected: fruitExpectedSnapshot(item),
+                      });
+                    }}
                     onInspectRun={(id) => void inspectRun(id)}
                     onInspectDelegated={(pollen, substrate) => void inspectDelegated(pollen, substrate)}
                   />

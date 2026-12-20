@@ -168,6 +168,7 @@ func TestBuildRemoteServeMuxProjectsOnlyPollinatorRoutes(t *testing.T) {
 		{http.MethodPost, "/v1/lifecycle/run-workspaces/allocation-1/abandon"},
 		{http.MethodPost, "/v1/lifecycle/delegated-workspaces/inspect"},
 		{http.MethodPost, "/v1/lifecycle/delegated-workspaces/abandon"},
+		{http.MethodPost, "/v1/lifecycle/fruit/fruit-" + strings.Repeat("0", 64) + "/disposition"},
 		{http.MethodGet, "/ws"},
 		{http.MethodPost, "/v1/phytomers"},
 		{http.MethodGet, "/v1/phytomers/phytomer-1"},

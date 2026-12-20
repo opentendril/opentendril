@@ -114,11 +114,16 @@ The Botanist Fruit inventory is also a control-plane observation outside the
 governed registry and parity set. `tendril fruit list` and
 `tendril fruit list --json` call `ObserveFruitInventory`; private
 `GET /v1/fruit` returns the same Core model through the Botanist lane. It
-reports durable Fruit provenance, deterministic review states, and
-review-pressure counts. It does not accept, merge, delete, block, or otherwise
-mutate Fruit. It is not a `CapabilityNames()` entry, a DelegationGrant
-operation-class, or an MCP tool/view, and it is absent from the public
-Pollinator REST and MCP projections.
+reports stable opaque Fruit identifiers derived from exact persisted claim
+identity, durable Fruit provenance, deterministic review states, review-pressure
+counts, Botanist disposition (`unreviewed`, `keep`, or `archive`), inventory
+visibility (`active` or `archived`), and the latest append-only disposition
+event when present. Git review state, disposition, and visibility remain
+independent. Observation does not accept, merge, delete, block, or otherwise
+mutate Fruit. Persistence or wiring failure for disposition state fails
+explicitly rather than substituting defaults. It is not a `CapabilityNames()`
+entry, a DelegationGrant operation-class, or an MCP tool/view, and it is
+absent from the public Pollinator REST and MCP projections.
 
 Private Botanist workspace lifecycle control-plane routes are likewise outside
 `CapabilityNames()`, delegation grants, public Pollinator REST, and MCP. They
@@ -137,6 +142,28 @@ the Conductor mutation guard, and refuse mutations during active execution or
 upgrade quiescence through `WorkAdmission`. Committed reviewable Fruit branches
 remain preserved. Existing CLI `tendril workspace abandon` semantics are
 unchanged.
+
+Fruit disposition and archival uses one private Botanist-only control-plane
+route outside `CapabilityNames()`, delegation grants, public Pollinator REST,
+and MCP:
+
+- `POST /v1/lifecycle/fruit/{fruitId}/disposition`
+
+It validates an exact opaque `fruitId` without normalization, rejects
+Pollinator contexts in Core, coordinates with upgrade quiescence via
+`WorkAdmission`, re-observes fresh Git/forge evidence for that exact claim,
+requires `confirm: true` and matching `expected` claim identity, review
+evidence, and disposition cursor, and requires
+`acknowledgeGitStateUnverified: true` when archiving Fruit whose fresh Git
+review state is `unknown`. HistoryDB records decisions in the transactional,
+append-only `fruitDispositions` table with exact claim identity, disposition,
+visibility, timestamps, available authenticated Botanist attribution,
+acknowledgement, and decision-time review evidence. Repeated equivalent
+requests are idempotent and stale requests cannot overwrite intervening
+decisions. Explicit `keep` restores archived Fruit to `active` visibility.
+Archival changes inventory visibility only and never modifies or deletes Git
+refs, commits, pull requests, workspaces, original Fruit claims, provenance,
+or prior audit history.
 
 The parity test `TestControlPlaneCapabilitiesExcluded` asserts that no
 capability name in `CapabilityNames()` carries a control-plane prefix. The
