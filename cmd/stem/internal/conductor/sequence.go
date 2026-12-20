@@ -44,6 +44,7 @@ type SequenceRunOptions struct {
 	Manual             bool
 	Bump               string
 	ReleaseSubstrate   string
+	Verify             string
 }
 
 type sequenceRunner struct {
