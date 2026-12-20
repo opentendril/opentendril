@@ -118,7 +118,7 @@ Further terminal input during an active Seed reaches `phytomer.continue` on that
 
 Observation is the safe `PhytomerObservation` projection (`sprout.watch`). It does not expose raw intent, reasoning, or credentials. Fruit is Git-reviewable output reported on a branch; the default branch remains unchanged until a human merges.
 
-`PORT` controls the local Stem endpoint, defaulting to `18881` for new installations. The Stem and local client read the same environment variable. Upgrades preserve the service's effective endpoint, including the historical implicit `8080` default, by carrying it into the existing systemd environment; saved client connection settings remain untouched.
+`PORT` controls the local Stem endpoint, defaulting to `18881` for new installations. The Stem and local client read the same environment variable. Upgrades preserve the effective endpoint and leave saved client connection settings untouched. An administrator-owned full-unit override relying on the historical implicit `8080` must explicitly set Environment=PORT=8080 before upgrading; the installer refuses it otherwise rather than changing administrator-owned configuration.
 
 Continued intent follows this implemented path:
 

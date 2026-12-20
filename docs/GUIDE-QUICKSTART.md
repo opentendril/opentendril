@@ -500,8 +500,10 @@ tendril serve
 
 `PORT` controls the bind endpoint and defaults to `18881` for new installations.
 Both the Stem and the local client read the same environment variable. Upgrades
-preserve the service endpoint, including the historical implicit `8080` default,
-while saved client connection settings remain unchanged:
+preserve the service endpoint while saved client connection settings remain
+unchanged. An administrator-owned full-unit override relying on historical
+implicit `8080` must explicitly set Environment=PORT=8080 before upgrading;
+the installer refuses otherwise rather than changing administrator-owned configuration:
 
 ```bash
 PORT=18080 tendril serve

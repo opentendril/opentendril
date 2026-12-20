@@ -1,9 +1,13 @@
 #!/bin/bash
-# Deploy the Stem, the MCP client, and Greenhouse from one clean checkout.
+# File: scripts/dev-deploy.sh
+# Purpose: Deploy the Stem, the MCP client, and Greenhouse from one clean checkout.
 # Container start, stop, health, and the fixed runtime contract come from
 # scripts/greenhouse-lifecycle.sh, the same text the governed installer
 # embeds in the Greenhouse wrapper. This command does not retag a verified
 # release image and does not modify the governed wrapper.
+#
+# Revision history:
+#   2026-12-20 - Document the deployment script and its PORT-aware checks.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)

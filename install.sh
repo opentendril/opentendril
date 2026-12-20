@@ -2385,6 +2385,11 @@ resolve_upgrade_port() {
 ${_effective_environment}
 EOF
   if [ "$_port_seen" -eq 0 ]; then
+    if [ "${admin_override:-0}" -eq 1 ]; then
+      printf '%s\n' \
+        "administrator-owned full-unit override relies on the old implicit PORT=8080; add Environment=PORT=8080 to ${LEGACY_UNIT_PATH}, run systemctl daemon-reload, and retry" >&2
+      return 1
+    fi
     printf '%s\n' 8080
     return 0
   fi
@@ -2966,12 +2971,7 @@ validate_effective_port() {
   if eff_has_assignment Environment "PORT=${upgrade_port}"; then
     return 0
   fi
-  # A full administrator-owned unit may intentionally rely on the previous
-  # binary's implicit 8080 default. It remains the effective endpoint when no
-  # PORT assignment is present, even though the release-owned unit is updated.
-  if [ "${upgrade_port}" = 8080 ] && ! eff_has_assignment Environment "PORT="; then
-    return 0
-  fi
+  # Missing PORT now uses the new binary default, not the legacy 8080 endpoint.
   die_effective "effective Stem port does not match preserved PORT=${upgrade_port}"
 }
 

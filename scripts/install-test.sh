@@ -4624,6 +4624,33 @@ new_governed_case
 prepare_upgrade_host
 write_tendril_unit_file "${HOSTFS}/etc/systemd/system/tendril.service" 2001
 administrator_unit_hash="$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")"
+old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+mkdir -p "${HOSTFS}/home/alice/.config/tendril"
+printf 'version: 1\ndefault: local\nconnections:\n  local:\n    endpoint: http://127.0.0.1:8080\n    credential: codex\n' >"${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+chmod 0600 "${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+cp "${HOSTFS}/home/alice/.config/tendril/connections.yaml" "${ROOT}/expected-connections.yaml"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -ne 0 ] \
+  && grep -q 'administrator-owned full-unit override relies on the old implicit PORT=8080' "${stderr_file}" \
+  && grep -q 'Environment=PORT=8080' "${stderr_file}" \
+  && [ "$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")" = "${administrator_unit_hash}" ] \
+  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && cmp -s "${ROOT}/expected-connections.yaml" "${HOSTFS}/home/alice/.config/tendril/connections.yaml"; then
+  if assert_upgrade_preflight_unmutated "administrator full-unit override requires explicit legacy PORT"; then
+    pass "administrator full-unit override requires explicit PORT=8080 before preserving legacy clients"
+  fi
+else
+  fail "administrator full-unit override requires explicit legacy PORT before mutation" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+write_tendril_unit_file "${HOSTFS}/etc/systemd/system/tendril.service" 2001
+printf 'Environment=PORT=8080\n' >>"${HOSTFS}/etc/systemd/system/tendril.service"
+sed -i 's#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock PORT=8080#' "${ROOT}/state/systemctl-show-tendril.service"
+administrator_unit_hash="$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")"
 mkdir -p "${HOSTFS}/home/alice/.config/tendril"
 printf 'version: 1\ndefault: local\nconnections:\n  local:\n    endpoint: http://127.0.0.1:8080\n    credential: codex\n' >"${HOSTFS}/home/alice/.config/tendril/connections.yaml"
 chmod 0600 "${HOSTFS}/home/alice/.config/tendril/connections.yaml"
@@ -4633,9 +4660,9 @@ if [ "${status}" -eq 0 ] \
   && grep -q '^Environment=PORT=8080$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
   && [ "$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")" = "${administrator_unit_hash}" ] \
   && cmp -s "${ROOT}/expected-connections.yaml" "${HOSTFS}/home/alice/.config/tendril/connections.yaml"; then
-  pass "administrator full-unit override preserves implicit legacy 8080 and saved Pollinator endpoint"
+  pass "administrator full-unit override preserves explicit PORT=8080 and saved Pollinator endpoint"
 else
-  fail "administrator full-unit override preserves implicit legacy 8080 and saved Pollinator endpoint" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fail "administrator full-unit override preserves explicit PORT=8080 and saved Pollinator endpoint" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case

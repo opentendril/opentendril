@@ -1517,7 +1517,12 @@ Administrator drop-ins under `/etc/systemd/system/tendril.service.d/*.conf` are
 left in place. A full unit at `/etc/systemd/system/tendril.service` is treated
 as an administrator override that shadows the release baseline: it is preserved
 and reported, and the resulting effective service must still satisfy the
-governed floor. An exact known historical unit at that `/etc` path is migrated
+governed floor. If that full-unit override relies on the previous binary's
+implicit 8080 default, configure `Environment=PORT=8080` under [Service] in
+`/etc/systemd/system/tendril.service`, then run `sudo systemctl daemon-reload`
+before retrying the upgrade. Without an explicit port, the installer refuses
+before mutation because it cannot preserve the legacy endpoint without editing
+administrator-owned configuration. An exact known historical unit at that `/etc` path is migrated
 to the release-owned baseline. Any other `/etc` unit - including a one-byte
 manual edit - fails closed before mutation.
 
