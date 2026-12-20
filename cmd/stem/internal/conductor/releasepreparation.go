@@ -42,7 +42,7 @@ func validateReleaseSequence(seq *Sequence, opts SequenceRunOptions) (bool, erro
 		}
 	}
 	if !fixed {
-		if seq.Name == releaseSequenceName || opts.Bump != "" || opts.ReleaseSubstrate != "" {
+		if seq.Name == releaseSequenceName || opts.Bump != "" || opts.ReleaseSubstrate != "" || opts.Verify != "" {
 			return false, fmt.Errorf("release preparation requires the fixed %s Sequence", releaseSequenceName)
 		}
 		return false, nil
@@ -64,6 +64,9 @@ func validateReleaseSequence(seq *Sequence, opts SequenceRunOptions) (bool, erro
 	if _, err := releaseBump(opts.Bump); err != nil {
 		return false, err
 	}
+	if _, err := releaseVerification(opts.Verify); err != nil {
+		return false, err
+	}
 	if strings.TrimSpace(opts.ReleaseSubstrate) != "" {
 		seq.Substrate = strings.TrimSpace(opts.ReleaseSubstrate)
 	}
@@ -79,6 +82,17 @@ func releaseBump(bump string) (string, error) {
 		return bump, nil
 	default:
 		return "", fmt.Errorf("release bump must be patch, minor or major")
+	}
+}
+
+func releaseVerification(verify string) (bool, error) {
+	switch verify {
+	case "":
+		return false, nil
+	case "full":
+		return true, nil
+	default:
+		return false, fmt.Errorf("release verification mode must be full")
 	}
 }
 
@@ -234,6 +248,10 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 	if err != nil {
 		return result, err
 	}
+	fullVerification, err := releaseVerification(opts.Verify)
+	if err != nil {
+		return result, err
+	}
 	if err := requireReleaseClean(ctx, repository); err != nil {
 		return result, err
 	}
@@ -280,7 +298,7 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 			return result, fmt.Errorf("release path %s is missing or not a regular file", path)
 		}
 	}
-	environment, err := releaseCommandEnvironment(id)
+	environment, err := releaseCommandEnvironment(id, fullVerification)
 	if err != nil {
 		return result, err
 	}
@@ -329,17 +347,21 @@ func runReleasePreparation(ctx context.Context, substrate, repository, url, defa
 	}
 	result.ChangedPaths = append([]string{}, releasePaths...)
 	result.Checks = append(result.Checks, "release-version check", "publication-state", "exact release diff", "git diff --check")
-	fmt.Fprintln(opts.Stdout, "release checks passed; running make check-all")
-	// Stream verification output to the Botanist's terminal, retaining only a
-	// bounded diagnostic on failure for the structured result.
-	if err := runReleaseVerification(ctx, workspace.Path, environment, opts.Stdout); err != nil {
-		return result, err
-	}
-	result.Checks = append(result.Checks, "make check-all")
-	// make stem produces this ignored development binary. It belongs solely
-	// to the fresh RunWorkspace and is not release Fruit.
-	if err := os.Remove(filepath.Join(workspace.Path, "cmd/stem/tendril")); err != nil && !os.IsNotExist(err) {
-		return result, fmt.Errorf("remove generated development binary: %w", err)
+	if fullVerification {
+		fmt.Fprintln(opts.Stdout, "release checks passed; running make check-all")
+		// Stream verification output to the Botanist's terminal, retaining only a
+		// bounded diagnostic on failure for the structured result.
+		if err := runReleaseVerification(ctx, workspace.Path, environment, opts.Stdout); err != nil {
+			return result, err
+		}
+		result.Checks = append(result.Checks, "make check-all")
+		// make stem produces this ignored development binary. It belongs solely
+		// to the fresh RunWorkspace and is not release Fruit.
+		if err := os.Remove(filepath.Join(workspace.Path, "cmd/stem/tendril")); err != nil && !os.IsNotExist(err) {
+			return result, fmt.Errorf("remove generated development binary: %w", err)
+		}
+	} else {
+		fmt.Fprintln(opts.Stdout, "release checks passed; full verification skipped (use --verify full)")
 	}
 	if err := verify(); err != nil {
 		return result, err
@@ -588,14 +610,14 @@ func verifyReleaseCommit(ctx context.Context, workspace RunWorkspace, commit str
 // No Git credential or LLM provider secret is inherited by the first-party
 // release commands. Keep only execution/toolchain settings and prohibit
 // interactive Git authentication; the Stem mediates authenticated operations.
-func releaseCommandEnvironment(id string) ([]string, error) {
+func releaseCommandEnvironment(id string, fullVerification bool) ([]string, error) {
 	env := fetchLocalEnv()
 	for _, key := range []string{"TMPDIR", "GOPATH", "GOCACHE", "GOMODCACHE", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
 	}
-	if host := os.Getenv("DOCKER_HOST"); host != "" {
+	if host := os.Getenv("DOCKER_HOST"); fullVerification && host != "" {
 		if !strings.HasPrefix(host, "unix://") {
 			return nil, fmt.Errorf("release verification requires a local Docker socket")
 		}

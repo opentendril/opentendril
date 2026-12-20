@@ -71,6 +71,11 @@ func TestReleaseSequenceFreshAndNoInference(t *testing.T) {
 		t.Fatal("invalid bump was not refused")
 	}
 	opts.Bump = ""
+	opts.Verify = "all"
+	if _, err := RunSequence(context.Background(), path, opts); err == nil {
+		t.Fatal("invalid release verification mode was not refused")
+	}
+	opts.Verify = ""
 	prepareReleaseFn = func(context.Context, string, SequenceRunOptions) (core.ReleasePreparationResult, error) {
 		return core.ReleasePreparationResult{Version: "0.5.5"}, errors.New("verification failed")
 	}
@@ -108,7 +113,7 @@ func TestReleasePreparationRealBumpAndSignedDelivery(t *testing.T) {
 	operations, calls := fixtureReleaseOperations(t, origin)
 	var output bytes.Buffer
 	for _, run := range []struct{ bump, old, next string }{{"", "0.5.4", "0.5.5"}, {"minor", "0.5.5", "0.6.0"}} {
-		result, err := runReleasePreparation(ctx, "core", repo, origin, "main", credential, SequenceRunOptions{Bump: run.bump, Stdout: &output}, operations)
+		result, err := runReleasePreparation(ctx, "core", repo, origin, "main", credential, SequenceRunOptions{Bump: run.bump, Verify: "full", Stdout: &output}, operations)
 		if err != nil {
 			t.Fatalf("release preparation failed: %v\n%s", err, output.String())
 		}
@@ -196,7 +201,7 @@ func TestReleasePreparationAPISignedDelivery(t *testing.T) {
 				}
 				return test.signatureErr
 			}
-			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{}, ops)
+			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{Verify: "full"}, ops)
 			if test.wantPR {
 				if err != nil || result.PRURL == "" || !slices.Contains(result.Checks, "GitHub-verified commit signature and exact committed release diff") {
 					t.Fatalf("API release preparation result = %+v, error = %v", result, err)
@@ -257,22 +262,46 @@ func TestVerifyGitHubCommitSignatureRequiresValidGitHubEvidence(t *testing.T) {
 }
 
 func TestReleasePreparationHaltsBeforeDelivery(t *testing.T) {
-	for _, test := range []struct{ name, makefile, bump string }{
-		{"check-failed", "check-all:\n\t@false\n", ""},
-		{"unexpected-path", "check-all:\n\t@echo unrelated > stray.txt\n", ""},
-		{"unexpected-content", "check-all:\n\t@echo unrelated >> README.md\n", ""},
-		{"invalid-bump", "check-all:\n\t@true\n", "typo"},
+	for _, test := range []struct{ name, makefile, bump, verify string }{
+		{"check-failed", "check-all:\n\t@false\n", "", "full"},
+		{"unexpected-path", "check-all:\n\t@echo unrelated > stray.txt\n", "", "full"},
+		{"unexpected-content", "check-all:\n\t@echo unrelated >> README.md\n", "", "full"},
+		{"invalid-bump", "check-all:\n\t@true\n", "typo", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			repo, origin, credential := releaseFixture(t, test.makefile)
 			ops, calls := fixtureReleaseOperations(t, origin)
-			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{Bump: test.bump}, ops)
+			result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{Bump: test.bump, Verify: test.verify}, ops)
 			if err == nil || result.Commit != "" || result.PRURL != "" || slices.Contains(*calls, "commit") || slices.Contains(*calls, "push") || slices.Contains(*calls, "pr") {
 				t.Fatalf("unsafe result %+v, calls %v, error %v", result, *calls, err)
 			}
 			assertFileContents(t, filepath.Join(repo, "VERSION"), "0.5.4\n")
 			assertGitClean(t, repo)
 		})
+	}
+}
+
+func TestReleasePreparationSkipsFullVerificationByDefault(t *testing.T) {
+	repo, origin, credential := releaseFixture(t, "check-all:\n\t@false\n")
+	ops, _ := fixtureReleaseOperations(t, origin)
+	var output bytes.Buffer
+	result, err := runReleasePreparation(context.Background(), "core", repo, origin, "main", credential, SequenceRunOptions{Stdout: &output}, ops)
+	if err != nil || result.PRURL == "" || slices.Contains(result.Checks, "make check-all") {
+		t.Fatalf("default verification result = %+v, error = %v\n%s", result, err, output.String())
+	}
+	if !strings.Contains(output.String(), "full verification skipped (use --verify full)") {
+		t.Fatalf("default verification output did not identify skipped full verification: %s", output.String())
+	}
+}
+
+func TestReleaseCommandEnvironmentRequiresLocalDockerOnlyForFullVerification(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://203.0.113.9:2375")
+	env, err := releaseCommandEnvironment("fixture", false)
+	if err != nil || slices.Contains(env, "DOCKER_HOST=tcp://203.0.113.9:2375") {
+		t.Fatalf("default release environment = %v, error = %v", env, err)
+	}
+	if _, err := releaseCommandEnvironment("fixture", true); err == nil || !strings.Contains(err.Error(), "local Docker socket") {
+		t.Fatalf("full verification accepted a non-local Docker host: %v", err)
 	}
 }
 

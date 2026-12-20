@@ -65,15 +65,22 @@ by default), with either a configured local signed-commit identity or GitHub App
 
 ```bash
 tendril sequence grow release-preparation
+tendril sequence grow release-preparation --verify full
 ```
+
+The first command uses the standard deterministic release checks; the second
+also runs the full `make check-all` suite.
 
 It defaults to the next patch version. To choose a different increment or
 configured Substrate alias, use `--bump minor`, `--bump major`, or
-`--substrate <alias>`. No explicit version number is required. The Substrate
+`--substrate <alias>`. Use `--verify full` to run `make check-all` as part of
+release preparation; without it, the Sequence still runs its deterministic
+version, publication-state, exact-diff, and whitespace checks. No explicit
+version number is required. The Substrate
 must resolve to the canonical OpenTendril HTTPS origin and its remote default
 branch must be `main`. Local signature verification (for local commit mode),
-GitHub signature verification (for API commit mode), Go, Make and Docker must
-be available for the existing checks.
+and GitHub signature verification (for API commit mode) remain required. Go,
+Make and a local Docker socket are also required when `--verify full` is used.
 
 For the first release using this capability, build the Stem from synchronized
 `main` with `make stem`, then run
@@ -81,11 +88,12 @@ For the first release using this capability, build the Stem from synchronized
 instead of relying on an older installed Stem.
 
 The synchronous, Botanist-invoked Sequence uses an isolated RunWorkspace from
-fetched `main`, the canonical release helper and `make check-all`. It creates
-a signed preparation commit and verifies its exact changes and signature.
+fetched `main` and the canonical release helper. `--verify full` additionally
+runs `make check-all` before delivery. It creates a signed preparation commit
+and verifies its exact changes and signature.
 Local commit mode pushes its unique branch; GitHub App `commit: api` mode
 publishes the commit remotely and reconciles the isolated workspace without a
-redundant push. It may create a Draft PR only after the checks pass. It never
+redundant push. It may create a Draft PR only after the selected checks pass. It never
 merges a pull request or publishes a release; publication remains an explicit
 maintainer action. The result reports
 the target version, base commit, branch, commit, PR URL, checks, elapsed time

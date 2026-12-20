@@ -279,6 +279,18 @@ func (h *MCPHandler) handleToolsList(id interface{}) []byte {
 						"type":        "string",
 						"description": "The sequence YAML file path or sequence name to run.",
 					},
+					"bump": map[string]interface{}{
+						"type":        "string",
+						"description": "Release-preparation bump: patch (default), minor, or major.",
+					},
+					"substrate": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional configured OpenTendril Substrate alias for release preparation.",
+					},
+					"verify": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional full release verification mode; use full to run make check-all.",
+					},
 				},
 				"required": []string{"pathOrName"},
 			},
@@ -831,7 +843,11 @@ func (h *MCPHandler) handleToolsCall(id interface{}, rawParams json.RawMessage) 
 		if _, present := params.Arguments["substrate"]; present && !substrateOK {
 			return h.formatError(id, -32602, "Invalid arguments", "The 'substrate' parameter must be a string.")
 		}
-		result, runErr := h.core.SequenceRun(context.Background(), core.SequenceRunInput{PathOrName: pathOrName, Bump: bump, Substrate: substrate, Manual: true})
+		verify, verifyOK := params.Arguments["verify"].(string)
+		if _, present := params.Arguments["verify"]; present && !verifyOK {
+			return h.formatError(id, -32602, "Invalid arguments", "The 'verify' parameter must be a string.")
+		}
+		result, runErr := h.core.SequenceRun(context.Background(), core.SequenceRunInput{PathOrName: pathOrName, Bump: bump, Substrate: substrate, Verify: verify, Manual: true})
 		summary := summarizeSequenceResult(result)
 		if runErr != nil {
 			return h.formatResult(id, map[string]interface{}{

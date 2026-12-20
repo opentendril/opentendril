@@ -37,6 +37,9 @@ type SequenceRunInput struct {
 	Bump string `json:"bump,omitempty"`
 	// Substrate optionally selects a configured alias for release preparation.
 	Substrate string `json:"substrate,omitempty"`
+	// Verify optionally selects an extended deterministic verification mode for
+	// release preparation.
+	Verify string `json:"verify,omitempty"`
 	// Manual is set by synchronous operator adapters, never decoded from JSON.
 	Manual bool `json:"-"`
 }
@@ -159,6 +162,7 @@ func (s *Service) sequenceCapabilities() []Capability {
 				"baseURL":    stringProp("Optional LLM base URL override for this run."),
 				"bump":       stringProp("Release-preparation bump: patch (default), minor, or major."),
 				"substrate":  stringProp("Optional configured OpenTendril Substrate alias for release preparation."),
+				"verify":     stringProp("Optional full release verification mode; use full to run make check-all."),
 			}, []string{"pathOrName"}),
 			Invoke: func(ctx context.Context, input map[string]any) (any, error) {
 				var in SequenceRunInput

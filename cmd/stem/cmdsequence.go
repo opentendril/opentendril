@@ -68,7 +68,7 @@ func runSequenceRunCmd(ctx context.Context, args []string) {
 	}
 
 	if detach {
-		if input["bump"] != nil || input["substrate"] != nil || conductor.IsReleaseSequenceName(pathOrName) {
+		if input["bump"] != nil || input["substrate"] != nil || input["verify"] != nil || conductor.IsReleaseSequenceName(pathOrName) {
 			fmt.Fprintln(os.Stderr, "Release preparation requires a synchronous operator invocation")
 			os.Exit(1)
 		}
@@ -348,6 +348,7 @@ func cliSequenceOperations(root string) core.SequenceOperations {
 				BaseURL:          in.BaseURL,
 				Bump:             in.Bump,
 				ReleaseSubstrate: in.Substrate,
+				Verify:           in.Verify,
 				Manual:           in.Manual,
 			})
 			return sequenceRunResultFromConductor(seq), err
@@ -377,6 +378,7 @@ func serveSequenceOperations(root string, bus *eventbus.Bus) core.SequenceOperat
 				BaseURL:          in.BaseURL,
 				Bump:             in.Bump,
 				ReleaseSubstrate: in.Substrate,
+				Verify:           in.Verify,
 				Manual:           in.Manual,
 				EventBus:         bus,
 			})
@@ -483,7 +485,7 @@ func parseSequenceArgs(capName string, args []string) (map[string]any, bool, err
 			}
 			i++
 			input["baseURL"] = args[i]
-		case "--bump", "--substrate":
+		case "--bump", "--substrate", "--verify":
 			if i+1 >= len(args) {
 				return nil, false, fmt.Errorf("flag %s requires a value", args[i])
 			}
@@ -513,6 +515,7 @@ func printSequenceUsage() {
 	fmt.Println("    --base-url        LLM base URL override (e.g. http://host:11434/v1)")
 	fmt.Println("    --bump           Release preparation: patch (default), minor, or major")
 	fmt.Println("    --substrate      Release preparation: configured Substrate alias")
+	fmt.Println("    --verify         Release preparation: full (runs make check-all)")
 	fmt.Println("    --detach, -d      Run in background (requires daemon; not release preparation)")
 	fmt.Println("  list                List available sequence YAML files")
 	fmt.Println("  dynamic <prompt>    Bootstrap a meristem sequence that expands from a natural-language prompt")
