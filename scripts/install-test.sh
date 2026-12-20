@@ -4713,12 +4713,14 @@ fi
 
 new_governed_case
 prepare_upgrade_host
-printf 'SENTINEL-FULL-UNIT\n' >"${HOSTFS}/etc/systemd/system/tendril.service"
+printf 'SENTINEL-FULL-UNIT\nEnvironment=PORT=8080\n' >"${HOSTFS}/etc/systemd/system/tendril.service"
+sed -i 's#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock#TENDRIL_LOCAL_SOCKET=/var/lib/opentendril-transport/stem.sock PORT=8080#' "${ROOT}/state/systemctl-show-tendril.service"
 full_hash="$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")"
+full_unit="$(cat "${HOSTFS}/etc/systemd/system/tendril.service")"
 run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
 if [ "${status}" -eq 0 ] \
   && [ "$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")" = "${full_hash}" ] \
-  && [ "$(cat "${HOSTFS}/etc/systemd/system/tendril.service")" = "SENTINEL-FULL-UNIT" ]; then
+  && [ "$(cat "${HOSTFS}/etc/systemd/system/tendril.service")" = "${full_unit}" ]; then
   pass "administrator full-unit preservation"
   if grep -q 'Administrator full-unit override preserved' "${stdout_file}"; then
     pass "administrator full-unit override is reported"
