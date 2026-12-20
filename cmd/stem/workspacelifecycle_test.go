@@ -121,11 +121,11 @@ func TestWorkspaceRoutesEndToEndSafetyAndReleaseObservation(t *testing.T) {
 
 	repo := filepath.Join(t.TempDir(), "demo")
 	base := initWorkspaceTestRepo(t, repo)
-	if err := os.MkdirAll(filepath.Join(repoRoot, ".tendril"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".tendril"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	configYAML := "substrates:\n  demo:\n    path: " + repo + "\n    branch: main\n"
-	if err := os.WriteFile(filepath.Join(repoRoot, ".tendril", "substrates.yaml"), []byte(configYAML), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".tendril", "substrates.yaml"), []byte(configYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -288,6 +288,23 @@ func TestWorkspaceRoutesEndToEndSafetyAndReleaseObservation(t *testing.T) {
 		t.Fatalf("preserved RunWorkspace Fruit = %q err=%v", showOut, err)
 	}
 
+	// Lifecycle inventory resolves the canonical $HOME/.tendril/substrates.yaml
+	// even though the Stem working directory is a separate directory.
+	initialInvRes := serveMuxRequest(mux, http.MethodGet, "/v1/lifecycle", "", botanist)
+	if initialInvRes.Code != http.StatusOK {
+		t.Fatalf("initial GET /v1/lifecycle = %d (%s)", initialInvRes.Code, initialInvRes.Body.String())
+	}
+	var initialInv core.LifecycleInventory
+	if err := json.Unmarshal(initialInvRes.Body.Bytes(), &initialInv); err != nil {
+		t.Fatal(err)
+	}
+	if len(initialInv.DelegatedWorkspaces) != 1 ||
+		initialInv.DelegatedWorkspaces[0].Substrate != "demo" ||
+		initialInv.DelegatedWorkspaces[0].Pollen != "claude" ||
+		!initialInv.DelegatedWorkspaces[0].WorkspaceVerified {
+		t.Fatalf("initial delegated inventory from separate CWD = %+v, want verified demo/claude", initialInv.DelegatedWorkspaces)
+	}
+
 	// Delegated workspace inspect and clean abandonment preserving committed Fruit.
 	if err := os.WriteFile(filepath.Join(delegated.Path, "del-fruit.txt"), []byte("saved delegated fruit\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -325,16 +342,21 @@ func TestWorkspaceRoutesEndToEndSafetyAndReleaseObservation(t *testing.T) {
 		t.Fatalf("preserved delegated Fruit = %q err=%v", showDel, err)
 	}
 
-	// Existing release observation remains intact on GET /v1/lifecycle.
+	// Existing release observation remains intact on GET /v1/lifecycle, and the
+	// abandoned delegated workspace no longer appears.
 	invRes := serveMuxRequest(mux, http.MethodGet, "/v1/lifecycle", "", botanist)
 	if invRes.Code != http.StatusOK {
 		t.Fatalf("GET /v1/lifecycle = %d (%s)", invRes.Code, invRes.Body.String())
 	}
 	var inv struct {
+		core.LifecycleInventory
 		Release release.Observation `json:"release"`
 	}
 	if err := json.Unmarshal(invRes.Body.Bytes(), &inv); err != nil {
 		t.Fatal(err)
+	}
+	if len(inv.DelegatedWorkspaces) != 0 {
+		t.Fatalf("delegated workspaces after abandonment = %+v, want empty", inv.DelegatedWorkspaces)
 	}
 	if inv.Release.InstalledVersion != "0.5.4" || inv.Release.AvailableVersion != "0.5.5" || inv.Release.State != "available" {
 		t.Fatalf("release observation regressed: %+v", inv.Release)

@@ -118,7 +118,7 @@ func resolveConfiguredDelegatedWorkspaceTarget(target core.DelegatedWorkspaceTar
 		target.Pollen != strings.TrimSpace(target.Pollen) || target.Substrate != strings.TrimSpace(target.Substrate) {
 		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("%w: exact Pollen and Substrate identifiers are required", core.ErrWorkspaceInvalidIdentity)
 	}
-	config, err := conductor.LoadSubstratesConfig(resolveRepoRoot(""))
+	config, err := conductor.LoadSubstratesConfig("")
 	if err != nil {
 		return conductor.DelegatedWorkspaceTarget{}, fmt.Errorf("load Substrate configuration: %w", err)
 	}
@@ -182,7 +182,7 @@ func toConductorDelegatedWorkspaceReport(report core.DelegatedWorkspaceReport) c
 }
 
 func listDelegatedWorkspacesForObservation(ctx context.Context) ([]core.DelegatedWorkspaceReport, error) {
-	config, err := conductor.LoadSubstratesConfig(resolveRepoRoot(""))
+	config, err := conductor.LoadSubstratesConfig("")
 	if err != nil {
 		return nil, err
 	}
