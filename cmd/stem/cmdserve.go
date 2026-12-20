@@ -1116,6 +1116,7 @@ func buildServeCore(sessions *session.Manager, tendrilDir string, history *histo
 		WithSeedPersistence(seedPersistence(history)).
 		WithPhytomerObservationSource(phytomerObservationSource(history)).
 		WithFruitInventoryObservationSource(fruitInventorySource(history)).
+		WithFruitDispositionStore(fruitDispositionStore(history)).
 		WithContinuationPersistence(continuationPersistence(history)).
 		WithSeedLifecycleReporter(serveSeedLifecycleReporter).
 		WithGit(gitOperations()).
@@ -1267,6 +1268,12 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 	// the public mux, governed capabilities, and MCP.
 	workspaceHandler := receptors.NewWorkspaceHandler(deps.CoreService)
 	for _, route := range workspaceHandler.Routes() {
+		registerBotanistRoute(mux, deps, route.Pattern, route.Handler)
+	}
+	// Fruit disposition and archival is a Botanist-only control-plane mutation.
+	// It is absent from the public mux, governed capabilities, and MCP.
+	fruitDispositionHandler := receptors.NewFruitDispositionHandler(deps.CoreService)
+	for _, route := range fruitDispositionHandler.Routes() {
 		registerBotanistRoute(mux, deps, route.Pattern, route.Handler)
 	}
 

@@ -314,7 +314,61 @@ export interface ContinuationResult {
   acceptedAt: string;
 }
 
+export interface FruitClaimIdentity {
+  producerKind: string;
+  producerIdentity: string;
+  repository: string;
+  branch: string;
+  commit: string;
+}
+
+export interface FruitDisposition {
+  eventId: number;
+  fruitId: string;
+  previousEventId: number;
+  identity: FruitClaimIdentity;
+  disposition: "keep" | "archive" | string;
+  visibility: "active" | "archived" | string;
+  recordedAt: string;
+  actor?: string;
+  acknowledgeGitStateUnverified: boolean;
+  observedReviewState: string;
+  observedUnknownReason?: string;
+  observedPullRequest?: number;
+  observedAt: string;
+}
+
+export interface FruitDispositionExpected {
+  producerKind: string;
+  producerIdentity: string;
+  repository: string;
+  branch: string;
+  commit: string;
+  reviewState: string;
+  unknownReason?: string;
+  pullRequest?: number;
+  disposition: string;
+  visibility: string;
+  lastEventId: number;
+}
+
+export interface FruitDispositionInput {
+  disposition: "keep" | "archive";
+  confirm: true;
+  acknowledgeGitStateUnverified: boolean;
+  expected: FruitDispositionExpected;
+}
+
+export interface FruitDispositionResult {
+  item: FruitInventoryItem;
+  event: FruitDisposition;
+  changed: boolean;
+}
+
+export type FruitVisibilityFilter = "active" | "archived" | "all";
+
 export interface FruitInventoryItem {
+  fruitId?: string;
   producerKind: string;
   producerIdentity: string;
   phytomerId?: string;
@@ -329,6 +383,9 @@ export interface FruitInventoryItem {
   reviewState: string;
   unknownReason?: string;
   pullRequest?: number;
+  disposition?: "unreviewed" | "keep" | "archive" | string;
+  visibility?: "active" | "archived" | string;
+  dispositionEvent?: FruitDisposition;
 }
 
 export interface FruitReviewPressure {
@@ -433,6 +490,7 @@ export interface DelegatedWorkspaceAbandonResult {
 export interface LifecycleInventory {
   sources: LifecycleSourceStatus[];
   fruit: FruitInventoryItem[] | null;
+  fruitCounts?: FruitReviewPressure;
   runWorkspaces: LifecycleRunWorkspace[] | null;
   delegatedWorkspaces: LifecycleDelegatedWorkspace[] | null;
   release?: ReleaseObservation;

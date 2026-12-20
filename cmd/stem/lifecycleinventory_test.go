@@ -28,6 +28,11 @@ func TestLifecycleRouteReportsPartialEvidenceWithoutMutation(t *testing.T) {
 				}}, nil
 			},
 		}).
+		WithFruitDispositionStore(core.FruitDispositionStore{
+			ListLatest: func(context.Context) (map[string]core.FruitDisposition, error) {
+				return map[string]core.FruitDisposition{}, nil
+			},
+		}).
 		WithRunWorkspace(core.RunWorkspaceOperations{
 			ListAllocations: func(context.Context) ([]core.RunWorkspaceAllocation, error) {
 				return []core.RunWorkspaceAllocation{evidence.Allocation}, nil

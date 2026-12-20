@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +68,11 @@ func TestBotanistLaneRefusesPollinatorLaneBearers(t *testing.T) {
 		WithFruitInventoryObservationSource(core.FruitInventoryObservationSource{
 			Observe: func(context.Context) ([]core.FruitInventoryEvidence, error) {
 				return []core.FruitInventoryEvidence{}, nil
+			},
+		}).
+		WithFruitDispositionStore(core.FruitDispositionStore{
+			ListLatest: func(context.Context) (map[string]core.FruitDisposition, error) {
+				return map[string]core.FruitDisposition{}, nil
 			},
 		}).
 		WithRunWorkspace(core.RunWorkspaceOperations{
@@ -153,6 +159,7 @@ func TestBotanistLaneRefusesPollinatorLaneBearers(t *testing.T) {
 		{"POST", "/v1/lifecycle/run-workspaces/allocation-1/abandon", http.StatusBadRequest},
 		{"POST", "/v1/lifecycle/delegated-workspaces/inspect", http.StatusBadRequest},
 		{"POST", "/v1/lifecycle/delegated-workspaces/abandon", http.StatusBadRequest},
+		{"POST", "/v1/lifecycle/fruit/fruit-" + strings.Repeat("0", 64) + "/disposition", http.StatusBadRequest},
 	}
 
 	// A route on the Pollinator lane wrapped by guardedAuth. We assert 403 (Forbidden)

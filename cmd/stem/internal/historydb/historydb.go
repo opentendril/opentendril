@@ -107,7 +107,12 @@ func historyRetentionDaysFromEnv() int {
 // Version 10 records independent Seed execution and verification outcomes.
 // Existing rows retain empty outcomes because the old combined status cannot
 // establish those facts independently.
-const currentSchemaVersion = 10
+//
+// Version 11 adds the append-only fruitDispositions table recording explicit
+// Botanist disposition events against exact persisted Fruit claim identities.
+// Existing execution rows remain untouched; claims without a disposition event
+// remain unreviewed and active.
+const currentSchemaVersion = 11
 
 const (
 	FruitPublicationLocalOnly = "local-only"
@@ -561,6 +566,40 @@ CREATE TABLE IF NOT EXISTS continuations (
 	UNIQUE(phytomerId, sequence)
 );
 CREATE INDEX IF NOT EXISTS continuationsByPhytomer ON continuations(phytomerId, sequence);
+
+CREATE TABLE IF NOT EXISTS fruitDispositions (
+	eventId INTEGER PRIMARY KEY AUTOINCREMENT,
+	fruitId TEXT NOT NULL,
+	previousEventId INTEGER NOT NULL DEFAULT 0,
+	producerKind TEXT NOT NULL,
+	producerIdentity TEXT NOT NULL,
+	repository TEXT NOT NULL,
+	branch TEXT NOT NULL,
+	fruitCommit TEXT NOT NULL,
+	phytomerId TEXT NOT NULL DEFAULT '',
+	substrate TEXT NOT NULL DEFAULT '',
+	publicationState TEXT NOT NULL DEFAULT '',
+	disposition TEXT NOT NULL CHECK (disposition IN ('keep', 'archive')),
+	visibility TEXT NOT NULL CHECK (visibility IN ('active', 'archived')),
+	actor TEXT NOT NULL DEFAULT '',
+	acknowledgeGitStateUnverified INTEGER NOT NULL DEFAULT 0 CHECK (acknowledgeGitStateUnverified IN (0, 1)),
+	observedReviewState TEXT NOT NULL CHECK (observedReviewState IN ('outstanding', 'merged', 'closed-unmerged', 'unknown')),
+	observedUnknownReason TEXT NOT NULL DEFAULT '',
+	observedPullRequest INTEGER NOT NULL DEFAULT 0,
+	observedAt TEXT NOT NULL,
+	recordedAt TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS fruitDispositionsByFruit ON fruitDispositions(fruitId, eventId DESC);
+CREATE TRIGGER IF NOT EXISTS fruitDispositionsNoUpdate
+BEFORE UPDATE ON fruitDispositions
+BEGIN
+	SELECT RAISE(ABORT, 'fruitDispositions is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS fruitDispositionsNoDelete
+BEFORE DELETE ON fruitDispositions
+BEGIN
+	SELECT RAISE(ABORT, 'fruitDispositions is append-only');
+END;
 
 CREATE TABLE IF NOT EXISTS schemaMeta (
 	id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -91,7 +91,9 @@ func buildFruitCore(ctx context.Context) (core.Core, func(), error) {
 	if history != nil {
 		cleanup = func() { _ = history.Close() }
 	}
-	return core.NewService(nil).WithFruitInventoryObservationSource(fruitInventorySource(history)), cleanup, nil
+	return core.NewService(nil).
+		WithFruitInventoryObservationSource(fruitInventorySource(history)).
+		WithFruitDispositionStore(fruitDispositionStore(history)), cleanup, nil
 }
 
 func executeFruitList(ctx context.Context, opts fruitListOptions, observer interface {
@@ -125,6 +127,7 @@ func writeFruitInventoryText(out io.Writer, inventory core.FruitInventory) {
 
 	for index, item := range inventory.Items {
 		fmt.Fprintf(out, "\nFruit %d:\n", index+1)
+		writeFruitTextField(out, "fruit id", item.FruitID)
 		fmt.Fprintf(out, "  producer kind: %s\n", item.ProducerKind)
 		fmt.Fprintf(out, "  producer identity: %s\n", item.ProducerIdentity)
 		writeFruitTextField(out, "phytomer identity", item.PhytomerID)
@@ -138,6 +141,8 @@ func writeFruitInventoryText(out io.Writer, inventory core.FruitInventory) {
 		if item.PullRequest != 0 {
 			fmt.Fprintf(out, "  pull request: #%d\n", item.PullRequest)
 		}
+		writeFruitTextField(out, "disposition", item.Disposition)
+		writeFruitTextField(out, "visibility", item.Visibility)
 	}
 }
 

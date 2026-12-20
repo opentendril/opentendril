@@ -31,6 +31,7 @@ import type {
   ContinuationRequest,
   DelegatedWorkspaceAbandonResult,
   EventRecord,
+  FruitDispositionInput,
   FruitInventory,
   LifecycleDelegatedWorkspace,
   LifecycleInventory,
@@ -172,6 +173,8 @@ interface StemStore {
   workspaceInspecting: boolean;
   workspaceActionBusy: boolean;
   workspaceNotice: WorkspaceNotice | null;
+  fruitDispositionBusy: boolean;
+  fruitDispositionNotice: WorkspaceNotice | null;
   // Last successful GET /v1/delegation/pending. Never written from EventBus
   // frames and never stored in browser persistence.
   pendingConfirmations: PendingConfirmation[];
@@ -194,6 +197,10 @@ interface StemStore {
     substrate: string,
     expected: LifecycleDelegatedWorkspace,
   ) => Promise<void>;
+  recordFruitDisposition: (
+    fruitId: string,
+    input: FruitDispositionInput,
+  ) => Promise<boolean>;
   clearWorkspaceInspection: () => void;
   shutdown: () => void;
   selectSession: (sessionId: string) => void;
@@ -601,6 +608,7 @@ export const useStem = create<StemStore>()((set, get) => {
         lifecycleInventory: {
           sources: inventory.sources ?? [],
           fruit: inventory.fruit ?? null,
+          fruitCounts: inventory.fruitCounts,
           runWorkspaces: inventory.runWorkspaces ?? null,
           delegatedWorkspaces: inventory.delegatedWorkspaces ?? null,
           release: inventory.release,
@@ -788,6 +796,46 @@ export const useStem = create<StemStore>()((set, get) => {
   function clearWorkspaceInspection() {
     workspaceInspectRequestId += 1;
     set({ workspaceInspection: null, workspaceInspecting: false });
+  }
+
+  async function recordFruitDisposition(
+    fruitId: string,
+    input: FruitDispositionInput,
+  ): Promise<boolean> {
+    if (get().fruitDispositionBusy) return false;
+    set({ fruitDispositionBusy: true, fruitDispositionNotice: null });
+    let ok = false;
+    try {
+      const result = await stemApi.recordFruitDisposition(
+        currentConnection(),
+        fruitId,
+        input,
+      );
+      ok = true;
+      const summary =
+        result.event.disposition === "archive"
+          ? result.changed
+            ? `Fruit archived (visibility: archived; Git review state remains ${result.item.reviewState}).`
+            : `Fruit already archived with identical evidence (event ${result.event.eventId}; Git review state remains ${result.item.reviewState}).`
+          : result.changed
+            ? `Fruit marked keep (visibility: active; Git review state remains ${result.item.reviewState}).`
+            : `Fruit already marked keep with identical evidence (event ${result.event.eventId}; Git review state remains ${result.item.reviewState}).`;
+      set({
+        fruitDispositionBusy: false,
+        fruitDispositionNotice: { kind: "success", message: summary },
+      });
+    } catch (err) {
+      set({
+        fruitDispositionBusy: false,
+        fruitDispositionNotice: {
+          kind: "error",
+          message: `Fruit disposition refused: ${workspaceErrorMessage(err)}`,
+        },
+      });
+    } finally {
+      await Promise.all([loadLifecycleInventory(), loadFruitInventory()]);
+    }
+    return ok;
   }
 
   async function loadFruitInventory() {
@@ -1310,6 +1358,8 @@ export const useStem = create<StemStore>()((set, get) => {
     workspaceInspecting: false,
     workspaceActionBusy: false,
     workspaceNotice: null,
+    fruitDispositionBusy: false,
+    fruitDispositionNotice: null,
     pendingConfirmations: [],
     pendingStatus: "idle",
     pendingError: null,
@@ -1322,6 +1372,7 @@ export const useStem = create<StemStore>()((set, get) => {
     abandonRunWorkspace,
     inspectDelegatedWorkspace,
     abandonDelegatedWorkspace,
+    recordFruitDisposition,
     clearWorkspaceInspection,
     boot: () => {
       const unresolved = get().seedDispatch.phase === "pending" ? null : ambiguousFromStorage();

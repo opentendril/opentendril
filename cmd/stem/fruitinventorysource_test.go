@@ -54,9 +54,13 @@ func TestObserveFruitClaimEvidenceRequiresExactHeadForClosedReview(t *testing.T)
 		t.Fatalf("review facts = %+v, want the non-identical head retained as fact", evidence.Forge.Records)
 	}
 
-	service := core.NewService(nil).WithFruitInventoryObservationSource(core.FruitInventoryObservationSource{Observe: func(context.Context) ([]core.FruitInventoryEvidence, error) {
-		return []core.FruitInventoryEvidence{evidence}, nil
-	}})
+	service := core.NewService(nil).
+		WithFruitInventoryObservationSource(core.FruitInventoryObservationSource{Observe: func(context.Context) ([]core.FruitInventoryEvidence, error) {
+			return []core.FruitInventoryEvidence{evidence}, nil
+		}}).
+		WithFruitDispositionStore(core.FruitDispositionStore{ListLatest: func(context.Context) (map[string]core.FruitDisposition, error) {
+			return map[string]core.FruitDisposition{}, nil
+		}})
 	inventory, err := service.ObserveFruitInventory(context.Background())
 	if err != nil {
 		t.Fatalf("ObserveFruitInventory: %v", err)

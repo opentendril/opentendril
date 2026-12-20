@@ -9,6 +9,8 @@ import type {
   ContinuationResult,
   DelegatedWorkspaceAbandonResult,
   EventRecord,
+  FruitDispositionInput,
+  FruitDispositionResult,
   FruitInventory,
   LifecycleDelegatedWorkspace,
   LifecycleInventory,
@@ -260,6 +262,21 @@ export const stemApi = {
       {
         method: "POST",
         body: JSON.stringify({ pollen, substrate, confirm: true, expected }),
+      },
+    );
+  },
+
+  recordFruitDisposition(
+    conn: StemConnection,
+    fruitId: string,
+    body: FruitDispositionInput,
+  ) {
+    return request<FruitDispositionResult>(
+      conn,
+      `/v1/lifecycle/fruit/${encodeURIComponent(fruitId)}/disposition`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
       },
     );
   },
