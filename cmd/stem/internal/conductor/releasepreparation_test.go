@@ -230,8 +230,8 @@ func TestVerifyGitHubCommitSignatureRequiresValidGitHubEvidence(t *testing.T) {
 		case r.URL.Path == githubFruitCommitPath("owner", "repo", oid) && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"sha": oid,
+				"verification": map[string]any{"verified": verified, "reason": reason},
 				"commit": map[string]any{
-					"verification": map[string]any{"verified": verified, "reason": reason},
 				},
 			})
 		default:

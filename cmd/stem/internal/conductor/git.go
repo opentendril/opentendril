@@ -1490,11 +1490,11 @@ type githubCommitResponse struct {
 		Tree    struct {
 			SHA string `json:"sha"`
 		} `json:"tree"`
-		Verification struct {
-			Verified bool   `json:"verified"`
-			Reason   string `json:"reason"`
-		} `json:"verification"`
 	} `json:"commit"`
+	Verification struct {
+		Verified bool   `json:"verified"`
+		Reason   string `json:"reason"`
+	} `json:"verification"`
 	Parents []struct {
 		SHA string `json:"sha"`
 	} `json:"parents"`
@@ -1662,7 +1662,7 @@ func verifyGitHubCommitSignature(ctx context.Context, app AppCredential, originU
 		return fmt.Errorf("read GitHub commit verification")
 	}
 	if !found || strings.TrimSpace(commit.SHA) != oid ||
-		!commit.Commit.Verification.Verified || commit.Commit.Verification.Reason != "valid" {
+		!commit.Verification.Verified || commit.Verification.Reason != "valid" {
 		return fmt.Errorf("GitHub did not verify the commit signature")
 	}
 	return nil
