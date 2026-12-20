@@ -65,11 +65,11 @@ func (r *transportReadiness) report() readinessReport {
 		return readinessReport{
 			CoreLive: true,
 			TransportAvailability: map[string]string{
-				"localHttp":   "disabled",
-				"localUnix":   "disabled",
-				"remoteHttps": "disabled",
+				"localHttp":   "unavailable",
+				"localUnix":   "unavailable",
+				"remoteHttps": "unavailable",
 			},
-			Ready: true,
+			Ready: false,
 		}
 	}
 	localHTTP := r.localHTTP.Load()

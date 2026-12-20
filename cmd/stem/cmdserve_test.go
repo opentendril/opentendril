@@ -1633,6 +1633,18 @@ func TestCoreLivenessDoesNotDependOnDeploymentReadiness(t *testing.T) {
 	}
 }
 
+func TestMissingTransportReadinessFailsClosed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	handlePublicReadiness(nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	var report readinessReport
+	if err := json.NewDecoder(recorder.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || report.Ready || report.TransportAvailability["localHttp"] != "unavailable" {
+		t.Fatalf("missing readiness = status %d, report %+v; want unavailable and not ready", recorder.Code, report)
+	}
+}
+
 func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 	fixture := newRemoteMuxTestFixture(t, "", nil)
 	var checks atomic.Int32

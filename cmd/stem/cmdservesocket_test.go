@@ -119,7 +119,7 @@ func TestWorkAdmissionControlIsBotanistOnlyOnStemSocket(t *testing.T) {
 		t.Fatalf("open socket: %v", err)
 	}
 	sock.server = &http.Server{Handler: newLocalSocketMux(t)}
-	go serveLocalSocket(sock)
+	go serveLocalSocket(sock, nil)
 	t.Cleanup(func() { _ = sock.Close() })
 
 	denied := postUnix(t, path, "/v1/lifecycle/work-admission", "pollinator-bearer", `{"action":"close"}`)
@@ -349,7 +349,7 @@ func TestOpenLocalSocketRecoversSameOwnerStaleSocket(t *testing.T) {
 	sock.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go serveLocalSocket(sock)
+	go serveLocalSocket(sock, nil)
 
 	resp := getUnix(t, path, "/ready", "")
 	if resp.StatusCode != http.StatusNoContent {
@@ -499,7 +499,7 @@ func TestConcurrentStaleStartupAtMostOneWins(t *testing.T) {
 		winner := winners[0]
 		winnerID := winner.id
 		winner.server = &http.Server{Handler: mux}
-		go serveLocalSocket(winner)
+		go serveLocalSocket(winner, nil)
 
 		resp := getUnix(t, path, "/ready", "")
 		if resp.StatusCode != http.StatusNoContent {

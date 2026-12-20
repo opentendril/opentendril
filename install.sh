@@ -2369,19 +2369,22 @@ resolve_upgrade_port() {
   _effective_environment=$(systemctl show tendril.service --property=Environment </dev/null 2>/dev/null) || return 1
   [ -n "$_effective_environment" ] || return 1
   _existing_port=
+  _port_seen=0
   while IFS= read -r _line || [ -n "${_line:-}" ]; do
     case "$_line" in
       Environment=*)
         _assignments=${_line#Environment=}
         for _assignment in $_assignments; do
-          case "$_assignment" in PORT=*) _existing_port=${_assignment#PORT=} ;; esac
+          case "$_assignment" in
+            PORT=*) _port_seen=1; _existing_port=${_assignment#PORT=} ;;
+          esac
         done
         ;;
     esac
   done <<EOF
 ${_effective_environment}
 EOF
-  if [ -z "$_existing_port" ]; then
+  if [ "$_port_seen" -eq 0 ]; then
     printf '%s\n' 8080
     return 0
   fi
@@ -2611,6 +2614,7 @@ install_remote_git_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
+    verify_stem_readiness || rollback_and_die "Stem application health check failed after restart"
     verify_required_stem_readiness remote-git || rollback_and_die "Stem required ingress readiness check failed after restart"
     verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else
@@ -2959,9 +2963,16 @@ require_eff() {
 validate_effective_port() {
   _eff=$(systemctl show tendril.service --property=Environment </dev/null 2>/dev/null) || _eff=
   [ -n "$_eff" ] || die_effective "systemctl show produced no environment properties"
-  if ! eff_has_assignment Environment "PORT=${upgrade_port}"; then
-    die_effective "effective Stem port does not match preserved PORT=${upgrade_port}"
+  if eff_has_assignment Environment "PORT=${upgrade_port}"; then
+    return 0
   fi
+  # A full administrator-owned unit may intentionally rely on the previous
+  # binary's implicit 8080 default. It remains the effective endpoint when no
+  # PORT assignment is present, even though the release-owned unit is updated.
+  if [ "${upgrade_port}" = 8080 ] && ! eff_has_assignment Environment "PORT="; then
+    return 0
+  fi
+  die_effective "effective Stem port does not match preserved PORT=${upgrade_port}"
 }
 
 validate_effective_service() {
@@ -3316,6 +3327,7 @@ install_governed_upgrade() {
     if ! systemctl is-active --quiet tendril.service; then
       rollback_and_die "tendril.service is not active after restart"
     fi
+    verify_stem_readiness || rollback_and_die "Stem application health check failed after restart"
     verify_required_stem_readiness full || rollback_and_die "Stem required ingress readiness check failed after restart"
     verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
   else

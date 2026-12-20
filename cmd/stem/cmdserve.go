@@ -741,7 +741,9 @@ func handleHealth(monitor *healthmon.Monitor, networked bool, readiness *transpo
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		if !report.Overall || !transportReport.Ready {
+		// /health remains the active Core-health surface. Deployment readiness
+		// is exposed separately through /ready and must not mask Core health.
+		if !report.Overall {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		json.NewEncoder(w).Encode(resp)

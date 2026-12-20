@@ -1585,11 +1585,17 @@ if [ "\$socket_mode" -eq 1 ]; then
       exit 0
       ;;
     *)
-      printf 'CMD curl Stem-readiness %s\n' "\$*" >> "${events_file}"
+      printf 'CMD curl Stem-readiness %s\n' "\$url" >> "${events_file}"
       if [ -f "${ROOT}/fail-readiness" ]; then
         [ -n "\$out" ] && printf '%s' '{"coreLive":false,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
         printf '503'
         exit 1
+      fi
+      if [ -f "${ROOT}/state/core-health-fails-once" ] && [ "\$url" = http://localhost/health ]; then
+        ${real_rm} -f "${ROOT}/state/core-health-fails-once"
+        [ -n "\$out" ] && printf '%s' '{"overall":false}' > "\$out"
+        printf '503'
+        exit 0
       fi
       if [ "\$url" = http://localhost/health ]; then
         [ -n "\$out" ] && printf '%s' '{"overall":true}' > "\$out"
@@ -1997,7 +2003,9 @@ case "\$action" in
       printf 'Failed to reload daemon\\n' >&2
       exit 1
     fi
-    ${real_rm} -f "${ROOT}/state/systemctl-show-tendril.service"
+    if [ ! -f "${HOSTFS}/etc/systemd/system/tendril.service" ]; then
+      ${real_rm} -f "${ROOT}/state/systemctl-show-tendril.service"
+    fi
     ${real_touch} "${ROOT}/state/daemon-reload"
     exit 0
     ;;
@@ -4611,6 +4619,24 @@ else
 fi
 
 new_governed_case
+prepare_upgrade_host
+write_tendril_unit_file "${HOSTFS}/etc/systemd/system/tendril.service" 2001
+administrator_unit_hash="$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")"
+mkdir -p "${HOSTFS}/home/alice/.config/tendril"
+printf 'version: 1\ndefault: local\nconnections:\n  local:\n    endpoint: http://127.0.0.1:8080\n    credential: codex\n' >"${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+chmod 0600 "${HOSTFS}/home/alice/.config/tendril/connections.yaml"
+cp "${HOSTFS}/home/alice/.config/tendril/connections.yaml" "${ROOT}/expected-connections.yaml"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.0
+if [ "${status}" -eq 0 ] \
+  && grep -q '^Environment=PORT=8080$' "${HOSTFS}/usr/local/lib/systemd/system/tendril.service" \
+  && [ "$(file_hash "${HOSTFS}/etc/systemd/system/tendril.service")" = "${administrator_unit_hash}" ] \
+  && cmp -s "${ROOT}/expected-connections.yaml" "${HOSTFS}/home/alice/.config/tendril/connections.yaml"; then
+  pass "administrator full-unit override preserves implicit legacy 8080 and saved Pollinator endpoint"
+else
+  fail "administrator full-unit override preserves implicit legacy 8080 and saved Pollinator endpoint" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
 preseed_tendril_user with-subid
 place_old_stem_binary
 seed_durable_stem_state
@@ -4868,14 +4894,32 @@ fi
 
 new_governed_case
 prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/core-health-fails-once"
+old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
+old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
+run_governed_upgrade_installer --pollinator-user alice
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
+  && events_match '^CMD curl Stem-readiness http://localhost/health$' \
+  && ! events_match '^CMD curl Stem-readiness http://localhost/ready$' \
+  && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
+  && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ -f "${ROOT}/state/active/tendril.service" ]; then
+  pass "native upgrade retains active Core health validation and rolls back a failed health check"
+else
+  fail "native upgrade retains active Core health validation and rolls back a failed health check" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/required-ingress-unavailable"
 old_unit="$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")"
 old_stem="$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")"
 run_governed_upgrade_installer --pollinator-user alice
 if [ "${status}" -ne 0 ] \
   && grep -q 'Stem required ingress readiness check failed after restart' "${stderr_file}" \
-  && events_match '^CMD curl Stem-readiness .*http://localhost/ready' \
-  && events_match '^CMD curl Stem-readiness .*http://localhost/health' \
+  && events_match '^CMD curl Stem-readiness http://localhost/ready$' \
+  && events_match '^CMD curl Stem-readiness http://localhost/health$' \
   && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
   && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
   && [ -f "${ROOT}/state/active/tendril.service" ]; then
