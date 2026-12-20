@@ -2349,10 +2349,10 @@ func TestBehavioralParity_SequenceRun(t *testing.T) {
 	assertOneRunCall(t, "CLI", want)
 
 	// Release options must also make it through every synchronous adapter.
-	releaseWant := core.SequenceRunInput{PathOrName: "release-preparation", Bump: "minor", Substrate: "self", Manual: true}
+	releaseWant := core.SequenceRunInput{PathOrName: "release-preparation", Bump: "minor", Substrate: "self", Verify: "full", Manual: true}
 	mock.reset()
 	releaseResp, err := http.Post(server.URL+"/v1/sequences/grow", "application/json",
-		bytes.NewBufferString(`{"pathOrName":"release-preparation","bump":"minor","substrate":"self"}`))
+		bytes.NewBufferString(`{"pathOrName":"release-preparation","bump":"minor","substrate":"self","verify":"full"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2363,14 +2363,14 @@ func TestBehavioralParity_SequenceRun(t *testing.T) {
 	assertOneRunCall(t, "release REST", releaseWant)
 	for _, name := range []string{"sequenceGrow", "runSequence"} {
 		mock.reset()
-		response := mcp.ProcessMCPMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":{"pathOrName":"release-preparation","bump":"minor","substrate":"self"}}}`, name)))
+		response := mcp.ProcessMCPMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":{"pathOrName":"release-preparation","bump":"minor","substrate":"self","verify":"full"}}}`, name)))
 		if err := json.Unmarshal(response, &parsed); err != nil || parsed.Error != nil || parsed.Result.IsError {
 			t.Fatalf("release MCP %s failed: %s", name, response)
 		}
 		assertOneRunCall(t, "release MCP "+name, releaseWant)
 	}
 	mock.reset()
-	releaseInput, detach, err := parseSequenceArgs(command.capability, []string{"release-preparation", "--bump", "minor", "--substrate", "self"})
+	releaseInput, detach, err := parseSequenceArgs(command.capability, []string{"release-preparation", "--bump", "minor", "--substrate", "self", "--verify", "full"})
 	if err != nil || detach {
 		t.Fatalf("release CLI parsing: %v, detach=%v", err, detach)
 	}

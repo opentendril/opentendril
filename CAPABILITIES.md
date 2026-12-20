@@ -468,6 +468,9 @@ List defined Sequences or grow (execute) one.
 The fixed `release-preparation` Sequence is synchronous and Botanist-invoked.
 `sequence.grow` accepts optional `bump` (patch by default, minor, major) and
 `substrate` (configured OpenTendril Substrate alias) for this Sequence only.
+Its optional `verify: "full"` mode runs `make check-all`; without it, the
+Sequence performs its deterministic release-version, publication-state, exact
+diff, and whitespace checks before delivery.
 It performs deterministic release preparation and produces a signed commit
 and Draft PR, not a release. See the
 [release operator procedure](docs/development-process/releasing.md).

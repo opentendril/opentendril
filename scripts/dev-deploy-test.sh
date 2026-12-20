@@ -34,6 +34,7 @@ export PORT=18881
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd -P)"
+repo_mount=/tmp/opentendril-substrate
 deploy="${repo_root}/scripts/dev-deploy.sh"
 lifecycle="${repo_root}/scripts/greenhouse-lifecycle.sh"
 installer="${repo_root}/install.sh"
@@ -911,7 +912,7 @@ sock = socket.socket(socket.AF_UNIX)
 sock.bind(path)
 PY
   printf '%s\n' "$mode" >"${WORK}/mode"
-  printf '%s\n' "$repo_root" >"${WORK}/repo-path"
+  printf '%s\n' "$repo_mount" >"${WORK}/repo-path"
   printf '%s\n' "$source_sha" >"${WORK}/expected-sha"
   printf '%s\n' "$substrate_sha" >"${WORK}/substrate-sha"
   printf '%s\n' "$old_sha" >"${WORK}/old-sha"
@@ -949,7 +950,7 @@ run_deploy() {
     --ro-bind "${command_mirror_root}/usr-bin" /usr/bin \
     --ro-bind "${command_mirror_root}/usr-sbin" /usr/sbin \
     --bind "$WORK" /tmp/work \
-    --ro-bind "$repo_root" "$repo_root" \
+    --ro-bind "$repo_root" "$repo_mount" \
     --bind "${WORK}/tendril-home" /home/tendril \
     --bind "${WORK}/sbin" /usr/local/sbin \
     --bind "${WORK}/run-user" /run/user \
@@ -976,7 +977,7 @@ run_deploy() {
       IMAGE=opentendril-greenhouse:pwned \
       BOTANIST_KEY="$secret" \
       PATH="/tmp/work/bin:${PATH}" \
-      bash "$deploy" "$cmd" \
+      bash "${repo_mount}/scripts/dev-deploy.sh" "$cmd" \
       >"${WORK}/out" 2>"${WORK}/err"
   status=$?
   set -e
