@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
-# Hermetic tests for scripts/dev-deploy.sh.
+# File: scripts/dev-deploy-test.sh
+# Purpose: Hermetically test scripts/dev-deploy.sh and its Greenhouse lifecycle
+# contract without changing the host's Stem or Greenhouse installation.
 #
-# Bubblewrap hides the host tendril home, the governed wrapper, the Stem
-# socket, and the absolute programs the deployment invokes. Nothing here
-# starts the live Greenhouse or writes the checkout.
+# Isolation and host assumptions:
+#   Bubblewrap hides the host tendril home, governed wrapper, Stem socket, and
+#   absolute programs invoked by the deployment. Nothing here starts the live
+#   Greenhouse or writes the checkout.
 #
-# GitHub-hosted Ubuntu 24.04 keeps
-# kernel.apparmor_restrict_unprivileged_userns=1 and does not attach an
-# AppArmor profile to /usr/bin/bwrap. Unprivileged bubblewrap 0.9 then
-# fails with "setting up uid map: Permission denied". Root can create the
-# mount namespace without a user namespace, so this harness retries through
-# passwordless sudo only after that unprivileged probe fails. The root
-# namespace keeps / read-only, and the runner has no /home/tendril, so the
-# mounts that must be created sit on fresh tmpfs parents. Covering a program
-# follows a symlink. A missing target cannot be created on that read-only
-# root, so /usr/bin and /usr/sbin are mounted from a directory where each
-# covered program is an ordinary file and every other name points back at
-# the host /usr tree. That keeps relative links, such as ../lib/..., intact.
+# Runner compatibility:
+#   GitHub-hosted Ubuntu 24.04 keeps
+#   kernel.apparmor_restrict_unprivileged_userns=1 and does not attach an
+#   AppArmor profile to /usr/bin/bwrap. Unprivileged bubblewrap 0.9 then fails
+#   with "setting up uid map: Permission denied". Root can create the mount
+#   namespace without a user namespace, so this harness retries through
+#   passwordless sudo only after that unprivileged probe fails. The root
+#   namespace keeps / read-only, and the runner has no /home/tendril, so the
+#   mounts that must be created sit on fresh tmpfs parents. Covering a program
+#   follows a symlink. A missing target cannot be created on that read-only
+#   root, so /usr/bin and /usr/sbin are mounted from a directory where each
+#   covered program is an ordinary file and every other name points back at
+#   the host /usr tree. That keeps relative links, such as ../lib/..., intact.
 #
 # Usage:
 #   bash scripts/dev-deploy-test.sh
+#
+# Revision history:
+#   2026-12-20 - Cover the 18881 local Stem default in the isolated deployment
+#                contract tests.
 
 set -euo pipefail
 export PORT=18881

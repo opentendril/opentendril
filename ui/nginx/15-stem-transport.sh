@@ -1,7 +1,24 @@
 #!/bin/sh
-# Select the Greenhouse → Stem transport and write nginx upstreams.
-# Default is the local Unix socket. TCP is explicit only; a missing
-# socket never falls through to a TCP host.
+# File: ui/nginx/15-stem-transport.sh
+# Purpose: Render nginx upstreams for Greenhouse's Stem API and WebSocket routes.
+# Runtime: Executed by the nginx container entrypoint during startup.
+#
+# Transport contract:
+#   Unix socket is the default. TCP is selected only with STEM_TRANSPORT=tcp;
+#   it requires STEM_HOST and defaults STEM_PORT to 18881. A missing or invalid
+#   Unix socket fails closed and never falls through to TCP.
+#
+# Environment:
+#   STEM_TRANSPORT        unix (default) or tcp.
+#   STEM_SOCKET           Stem Unix socket path; must be absolute and present.
+#   STEM_HOST             Required for explicit TCP transport.
+#   STEM_PORT             TCP Stem port; defaults to 18881.
+#   STEM_GATEWAY_PORT     WebSocket gateway port; defaults to 9090.
+#   STEM_UPSTREAMS_CONF   Output path; defaults to /tmp/stem-upstreams.conf.
+#
+# Revision history:
+#   2026-12-20 - Document the 18881 TCP default while retaining explicit
+#                transport selection and the Unix-socket default.
 set -eu
 
 TRANSPORT=$(printf '%s' "${STEM_TRANSPORT:-unix}" | tr '[:upper:]' '[:lower:]')

@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# Isolated tests for the first-party local installer.
+# File: scripts/install-test.sh
+# Purpose: Exercise first-party installer contracts against disposable host
+# fixtures and command shims rather than the running host installation.
 #
-# Disposable directories and PATH shims stand in for uname, curl, checksum
-# tools, tar, and install/copy. Tests do not reach GitHub and must not mutate
-# the host account or repository.
+# Isolation and scope:
+#   Disposable directories and PATH shims stand in for uname, curl, checksum
+#   tools, tar, systemd, and install/copy. Tests do not reach GitHub and must
+#   not mutate the host account or repository.
 #
 # Usage:
 #   bash scripts/install-test.sh
+#
+# Revision history:
+#   2026-12-20 - Cover the 18881 fresh-install default, preserved upgrade ports,
+#                bounded restart policy, transport readiness, rollback
+#                compatibility, and administrator-owned unit configuration.
 
 set -euo pipefail
 
