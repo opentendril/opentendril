@@ -3322,6 +3322,8 @@ install_governed_upgrade() {
     install -o "$pollinator_user" -g "$_pgrp" -m 0755 "${workdir}/tendril-mcp" "$mcp_dest" </dev/null || rollback_and_die "failed to replace tendril-mcp"
   fi
 
+  write_full_posture_file || rollback_and_die "failed to record the full deployment posture"
+
   if [ "$was_active" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
     if ! systemctl is-active --quiet tendril.service; then
