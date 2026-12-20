@@ -721,20 +721,17 @@ func withWebSocketAuth(apiKey string, authority *core.Authority, verifier recept
 	}
 }
 
-func handleHealth(monitor *healthmon.Monitor, networked bool, readiness *transportReadiness) http.HandlerFunc {
+func handleHealth(monitor *healthmon.Monitor, networked bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		report := monitor.RunOnceAndPublish(r.Context())
-		transportReport := readiness.report()
 
 		// The numeric owner is only disclosed on loopback binds, where it is not
-		// new information to the caller. Transport state contains no addresses
-		// or configuration paths.
+		// new information to the caller.
 		type extendedReport struct {
 			healthmon.HealthReport
-			readinessReport
 			Owner *int `json:"owner,omitempty"`
 		}
-		resp := extendedReport{HealthReport: report, readinessReport: transportReport}
+		resp := extendedReport{HealthReport: report}
 		if !networked {
 			uid := os.Getuid()
 			resp.Owner = &uid
@@ -1242,7 +1239,7 @@ func buildServeMux(deps serveDependencies) *http.ServeMux {
 	// on-demand endpoint.
 	mux.HandleFunc("GET /live", handleCoreLiveness())
 	mux.HandleFunc("GET /ready", handlePublicReadiness(deps.IngressReadiness))
-	mux.HandleFunc("GET /health", deps.DelegationGate.Middleware(handleHealth(deps.HealthMonitor, deps.Networked, deps.IngressReadiness)))
+	mux.HandleFunc("GET /health", deps.DelegationGate.Middleware(handleHealth(deps.HealthMonitor, deps.Networked)))
 
 	// Tendril session REST API (adapter).
 	sessionsHandler := receptors.NewSessionsHandler(deps.CoreService, deps.Sessions, deps.History, deps.EventBus).

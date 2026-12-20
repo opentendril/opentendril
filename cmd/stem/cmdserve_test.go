@@ -1476,7 +1476,7 @@ func TestHandleHealthPublishesToBus(t *testing.T) {
 	})
 
 	monitor := newDefaultHealthMonitor(bus, 30*time.Second)
-	handler := handleHealth(monitor, false, nil)
+	handler := handleHealth(monitor, false)
 
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
@@ -1504,7 +1504,7 @@ func TestHandleHealthPublishesToBus(t *testing.T) {
 func TestHandleHealthStatusCodes(t *testing.T) {
 	bus := eventbus.New()
 	monitor := newDefaultHealthMonitor(bus, 30*time.Second)
-	handler := handleHealth(monitor, false, nil)
+	handler := handleHealth(monitor, false)
 
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
@@ -1537,7 +1537,7 @@ func TestHandleHealthOwnerPublication(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := handleHealth(monitor, tc.networked, nil)
+			handler := handleHealth(monitor, tc.networked)
 			rec := httptest.NewRecorder()
 			handler(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
 
@@ -1647,6 +1647,8 @@ func TestMissingTransportReadinessFailsClosed(t *testing.T) {
 
 func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 	fixture := newRemoteMuxTestFixture(t, "", nil)
+	fixture.deps.IngressReadiness = newTransportReadiness("full")
+	fixture.deps.IngressReadiness.setLocalHTTP(ingressAvailable)
 	var checks atomic.Int32
 	monitor := healthmon.New(fixture.deps.EventBus, time.Hour)
 	monitor.RegisterCheck(publicReadinessTestCheck{calls: &checks})
