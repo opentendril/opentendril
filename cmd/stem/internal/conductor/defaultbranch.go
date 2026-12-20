@@ -121,11 +121,52 @@ func resolveDefaultBranchLocally(ctx context.Context, workspace string) string {
 	return strings.TrimSpace(ref)
 }
 
-// resolveDefaultBranchFromAPI asks GitHub for the repository's default branch.
-// It is only reached when the connection carries a usable token.
-func resolveDefaultBranchFromAPI(ctx context.Context, cred ResolvedCredential, originURL string) string {
-	owner, repo, err := parseOwnerRepo(originURL)
+// githubOwnerRepoForDefaultBranch validates originURL as a github.com remote
+// using parseGitFetchRemote before delegating owner/repo extraction to
+// parseOwnerRepo. This stays scoped to API default-branch discovery so other
+// parseOwnerRepo callers keep their existing contract.
+func githubOwnerRepoForDefaultBranch(originURL string) (owner, repo string, ok bool) {
+	trimmed := strings.TrimSpace(originURL)
+	parsed, err := parseGitFetchRemote(trimmed, false)
 	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(parsed.identity, "/")
+	if len(parts) != 3 {
+		return "", "", false
+	}
+	host, idOwner, idRepo := parts[0], parts[1], parts[2]
+	switch parsed.transport {
+	case "https":
+		if host != "github.com" && host != "github.com:443" {
+			return "", "", false
+		}
+	case "ssh":
+		if host != "github.com" && !strings.HasPrefix(host, "github.com:") {
+			return "", "", false
+		}
+	default:
+		return "", "", false
+	}
+	if idOwner == "" || idOwner == "." || idOwner == ".." || idRepo == "" || idRepo == "." || idRepo == ".." {
+		return "", "", false
+	}
+	owner, repo, err = parseOwnerRepo(trimmed)
+	if err != nil || owner == "" || owner == "." || owner == ".." || repo == "" || repo == "." || repo == ".." {
+		return "", "", false
+	}
+	if !strings.EqualFold(owner, idOwner) || !strings.EqualFold(repo, idRepo) {
+		return "", "", false
+	}
+	return owner, repo, true
+}
+
+// resolveDefaultBranchFromAPI asks GitHub for the repository's default branch.
+// It is only reached when originURL validates as a github.com remote and the
+// connection carries a usable token.
+func resolveDefaultBranchFromAPI(ctx context.Context, cred ResolvedCredential, originURL string) string {
+	owner, repo, ok := githubOwnerRepoForDefaultBranch(originURL)
+	if !ok {
 		return ""
 	}
 	token, err := pullRequestAPIToken(ctx, cred, originURL)

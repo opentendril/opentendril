@@ -224,3 +224,112 @@ func TestGitCommitUnprotectedBranchUnaffected(t *testing.T) {
 		t.Fatalf("result = %+v, want a normal commit", result)
 	}
 }
+
+func TestResolveDefaultBranchFromAPIValidatesGitHubOrigin(t *testing.T) {
+	accepted := []struct {
+		name      string
+		originURL string
+		wantPath  string
+	}{
+		{name: "https", originURL: "https://github.com/o/r", wantPath: "/repos/o/r"},
+		{name: "https dot git", originURL: "https://github.com/o/r.git", wantPath: "/repos/o/r"},
+		{name: "https uppercase host", originURL: "https://GITHUB.COM/o/r.git", wantPath: "/repos/o/r"},
+		{name: "https port 443", originURL: "https://github.com:443/o/r.git", wantPath: "/repos/o/r"},
+		{name: "ssh scheme", originURL: "ssh://git@github.com/o/r.git", wantPath: "/repos/o/r"},
+		{name: "ssh scheme port 443", originURL: "ssh://git@github.com:443/o/r.git", wantPath: "/repos/o/r"},
+		{name: "ssh scheme port 22", originURL: "ssh://git@github.com:22/o/r.git", wantPath: "/repos/o/r"},
+		{name: "scp", originURL: "git@github.com:o/r.git", wantPath: "/repos/o/r"},
+		{name: "scp uppercase host preserves case", originURL: "git@GITHUB.COM:Owner/Repo.git", wantPath: "/repos/Owner/Repo"},
+	}
+
+	rejected := []struct {
+		name      string
+		originURL string
+	}{
+		{name: "non-github three path segments", originURL: "https://gitlab.com/group/sub/repo.git"},
+		{name: "non-github host with github path", originURL: "https://gitlab.com/github.com/o/r.git"},
+		{name: "lookalike host", originURL: "https://github.com.evil.com/o/r.git"},
+		{name: "https non-443 port", originURL: "https://github.com:8443/o/r.git"},
+		{name: "file scheme", originURL: "file:///tmp/github.com/o/r"},
+		{name: "bare local path", originURL: "/tmp/github.com/o/r"},
+		{name: "https embedded password", originURL: "https://u:p@github.com/o/r.git"},
+		{name: "ssh embedded password", originURL: "ssh://u:p@github.com/o/r.git"},
+		{name: "https embedded user", originURL: "https://token@github.com/o/r.git"},
+		{name: "scp embedded password", originURL: "u:p@github.com:o/r.git"},
+		{name: "query string", originURL: "https://github.com/o/r.git?foo=bar"},
+		{name: "fragment", originURL: "https://github.com/o/r.git#frag"},
+		{name: "extra path segment", originURL: "https://github.com/o/r/extra"},
+		{name: "trailing slash", originURL: "https://github.com/o/r.git/"},
+		{name: "dot git repo name", originURL: "https://github.com/o/.git"},
+		{name: "double dot git repo name", originURL: "https://github.com/o/..git"},
+		{name: "scp port-like segment", originURL: "git@github.com:22/o/r.git"},
+	}
+
+	_, keyPath := genTestKeyPEM(t)
+	cred := ResolvedCredential{Method: CredentialApp, App: AppCredential{AppID: "4276558", PrivateKeyPath: keyPath}}
+
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			repoCalls := 0
+			tokenCalls := 0
+			var gotPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/installation"):
+					tokenCalls++
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 99001})
+				case strings.Contains(r.URL.Path, "/access_tokens"):
+					tokenCalls++
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"token": "ghs_origin_validation_test", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+					})
+				case strings.HasPrefix(r.URL.Path, "/repos/"):
+					repoCalls++
+					gotPath = r.URL.Path
+					_ = json.NewEncoder(w).Encode(map[string]any{"default_branch": "trunk"})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			defer RedirectGitHubAPIBaseURL(srv.URL)()
+			resetGitHubAppTokenCache()
+			t.Cleanup(resetGitHubAppTokenCache)
+
+			got := resolveDefaultBranchFromAPI(context.Background(), cred, tc.originURL)
+			if got != "trunk" {
+				t.Fatalf("resolveDefaultBranchFromAPI(%q) = %q, want trunk", tc.originURL, got)
+			}
+			if repoCalls != 1 || gotPath != tc.wantPath {
+				t.Fatalf("repoCalls=%d gotPath=%q, want 1 and %q", repoCalls, gotPath, tc.wantPath)
+			}
+			if tokenCalls != 2 {
+				t.Fatalf("tokenCalls=%d, want 2 (installation + access token)", tokenCalls)
+			}
+		})
+	}
+
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if _, _, ok := githubOwnerRepoForDefaultBranch(tc.originURL); ok {
+				t.Fatalf("githubOwnerRepoForDefaultBranch(%q) accepted invalid origin", tc.originURL)
+			}
+			totalCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				totalCalls++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+			defer RedirectGitHubAPIBaseURL(srv.URL)()
+			resetGitHubAppTokenCache()
+			t.Cleanup(resetGitHubAppTokenCache)
+
+			if got := resolveDefaultBranchFromAPI(context.Background(), cred, tc.originURL); got != "" {
+				t.Fatalf("resolveDefaultBranchFromAPI(%q) = %q, want empty", tc.originURL, got)
+			}
+			if totalCalls != 0 {
+				t.Fatalf("totalCalls=%d for rejected origin %q, want 0 (no token mint or API call)", totalCalls, tc.originURL)
+			}
+		})
+	}
+}

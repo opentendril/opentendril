@@ -273,15 +273,16 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 			}
 			defer unlock()
 
-			credential, _, _, err := gitSubstrateSettings(substrateSpec, substratesConfig)
+			credential, configuredBranch, _, err := gitSubstrateSettings(substrateSpec, substratesConfig)
 			if err != nil {
 				return core.GitPushResult{}, err
 			}
 
 			result, err := conductor.RunGitPush(ctx, conductor.GitPushExecution{
-				Workspace:  workspace.Path,
-				Branch:     spec.Branch,
-				Credential: credential,
+				Workspace:        workspace.Path,
+				Branch:           spec.Branch,
+				ConfiguredBranch: configuredBranch,
+				Credential:       credential,
 			})
 			if err != nil {
 				return core.GitPushResult{}, err

@@ -429,7 +429,7 @@ func TestDelegatedAPICommitCreatesAbsentFeatureBranchAndReconcilesWorkspace(t *t
 		t.Fatalf("mutations = create-ref:%d GraphQL:%d commits:%d, want 1/1/1", f.fake.createRefCalls, f.fake.graphQLCalls, f.fake.commitCount)
 	}
 
-	push, err := RunGitPush(context.Background(), GitPushExecution{Workspace: f.workspace.Path, Credential: f.credential})
+	push, err := RunGitPush(context.Background(), GitPushExecution{Workspace: f.workspace.Path, Credential: f.credential, ConfiguredBranch: "main"})
 	if err != nil {
 		t.Fatalf("subsequent ordinary up-to-date push: %v", err)
 	}
@@ -858,7 +858,7 @@ func TestDelegatedAPIPushRefusesUnexpectedRemoteAdvance(t *testing.T) {
 	}
 	advancedOID := f.fake.commitTree(result.CommitHash, "remote: concurrent advance", nil, nil)
 	f.fake.seedRemoteRef(t, "feat/api", advancedOID)
-	if _, err := RunGitPush(context.Background(), GitPushExecution{Workspace: f.workspace.Path, Credential: f.credential}); err == nil {
+	if _, err := RunGitPush(context.Background(), GitPushExecution{Workspace: f.workspace.Path, Credential: f.credential, ConfiguredBranch: "main"}); err == nil {
 		t.Fatal("ordinary git.push overwrote an unexpectedly advanced remote branch")
 	}
 	if got := f.startOID("feat/api"); got != advancedOID {
