@@ -33,6 +33,10 @@
 # Remote-git installation and upgrade do not take a local Pollinator account:
 #   sudo sh install.sh --governed-remote-git --version <tag>
 #   sudo sh install.sh --governed-remote-git-upgrade --version <tag>
+#
+# Revision history:
+#   2026-12-21 - Record full posture before upgrade restart so Stem startup
+#                resolves the intended posture and rollback stays consistent.
 
 set -eu
 
@@ -3322,6 +3326,8 @@ install_governed_upgrade() {
     install -o "$pollinator_user" -g "$_pgrp" -m 0755 "${workdir}/tendril-mcp" "$mcp_dest" </dev/null || rollback_and_die "failed to replace tendril-mcp"
   fi
 
+  write_full_posture_file || rollback_and_die "failed to record the full deployment posture"
+
   if [ "$was_active" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
     if ! systemctl is-active --quiet tendril.service; then
@@ -3337,7 +3343,6 @@ install_governed_upgrade() {
   fi
 
   install_greenhouse_wrapper
-  write_full_posture_file || rollback_and_die "failed to record the full deployment posture"
   record_pollinator_account
   install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
 

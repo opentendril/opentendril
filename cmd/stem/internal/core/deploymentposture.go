@@ -49,6 +49,8 @@ func ResolveDeploymentPosture(controlPlaneDir string) (string, error) {
 	switch {
 	case env == "" && !present:
 		return DeploymentPostureFull, nil
+	case env == "" && fileValue == DeploymentPostureFull:
+		return DeploymentPostureFull, nil
 	case env == "" && fileValue == DeploymentPostureRemoteGit:
 		return DeploymentPostureRemoteGit, nil
 	case env == DeploymentPostureRemoteGit && present && fileValue == DeploymentPostureRemoteGit:

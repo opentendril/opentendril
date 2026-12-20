@@ -25,6 +25,13 @@ func TestDeploymentPostureResolution(t *testing.T) {
 	}
 
 	path := filepath.Join(dir, core.DeploymentPostureFilename)
+	if err := os.WriteFile(path, []byte("full\n"), 0o600); err != nil {
+		t.Fatalf("write posture: %v", err)
+	}
+	if got, err = core.ResolveDeploymentPosture(dir); err != nil || got != core.DeploymentPostureFull {
+		t.Fatalf("file full with empty env = %q, %v; want full, nil", got, err)
+	}
+
 	if err := os.WriteFile(path, []byte("remote-git\r\n"), 0o600); err != nil {
 		t.Fatalf("write posture: %v", err)
 	}
@@ -48,6 +55,7 @@ func TestDeploymentPostureResolution(t *testing.T) {
 		{name: "extra line", env: "", body: "remote-git\nfull\n"},
 		{name: "empty file", env: "", body: ""},
 		{name: "unknown", env: "", body: "other\n"},
+		{name: "unknown environment", env: "other", body: "full\n"},
 	}
 	for _, tc := range ambiguous {
 		t.Run(tc.name, func(t *testing.T) {
