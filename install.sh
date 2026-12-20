@@ -3339,7 +3339,6 @@ install_governed_upgrade() {
   fi
 
   install_greenhouse_wrapper
-  write_full_posture_file || rollback_and_die "failed to record the full deployment posture"
   record_pollinator_account
   install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
 

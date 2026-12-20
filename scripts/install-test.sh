@@ -4794,6 +4794,20 @@ else
   fail "active Stem admission is closed through shutdown and restored after restart" "status=${status} events=$(tr '\n' ' ' <"${events_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
+posture_write_line="$(grep -n '^CMD install .*deployment-posture' "${events_file}" | head -n1 | cut -d: -f1 || true)"
+restart_line="$(grep -n '^CMD systemctl start tendril.service$' "${events_file}" | head -n1 | cut -d: -f1 || true)"
+readiness_line="$(grep -n '^CMD curl Stem-readiness http://localhost/health$' "${events_file}" | head -n1 | cut -d: -f1 || true)"
+if [ "${status}" -eq 0 ] \
+  && [ -n "${posture_write_line}" ] \
+  && [ -n "${restart_line}" ] \
+  && [ -n "${readiness_line}" ] \
+  && [ "${posture_write_line}" -lt "${restart_line}" ] \
+  && [ "${restart_line}" -lt "${readiness_line}" ]; then
+  pass "full posture is recorded before restart and readiness checks"
+else
+  fail "full posture is recorded before restart and readiness checks" "status=${status} posture=${posture_write_line:-missing} restart=${restart_line:-missing} readiness=${readiness_line:-missing} events=$(tr '\n' ' ' <"${events_file}")"
+fi
+
 new_governed_case
 prepare_upgrade_host
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/active-work"
@@ -4938,6 +4952,7 @@ if [ "${status}" -ne 0 ] \
   ' "${events_file}" \
   && [ "$(cat "${HOSTFS}/usr/local/lib/systemd/system/tendril.service")" = "${old_unit}" ] \
   && [ "$(cat "${HOSTFS}/home/tendril/.local/bin/tendril")" = "${old_stem}" ] \
+  && [ ! -e "${HOSTFS}/home/tendril/.tendril/deployment-posture" ] \
   && [ -f "${ROOT}/state/active/tendril.service" ]; then
   pass "required ingress unavailable with HTTP 200 rejects upgrade and legacy rollback health remains compatible"
 else
