@@ -130,6 +130,8 @@ func TestBuildRemoteServeMuxProjectsOnlyPollinatorRoutes(t *testing.T) {
 		path    string
 		pattern string
 	}{
+		{http.MethodGet, "/live", "GET /live"},
+		{http.MethodGet, "/ready", "GET /ready"},
 		{http.MethodGet, "/health", "GET /health"},
 		{http.MethodPost, "/v1/pollinator/token", "POST /v1/pollinator/token"},
 		{http.MethodPost, "/v1", "POST /v1"},
@@ -1596,8 +1598,62 @@ func TestHandleHealthOwnerPublication(t *testing.T) {
 	}
 }
 
+func TestPublicReadinessSeparatesLiveTransportAndDeploymentReadiness(t *testing.T) {
+	full := newTransportReadiness("full")
+	full.setLocalHTTP(ingressAvailable)
+	full.setLocalUnix(ingressAvailable)
+	full.setRemoteHTTPS(ingressUnavailable)
+	fullRecorder := httptest.NewRecorder()
+	handlePublicReadiness(full).ServeHTTP(fullRecorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var fullReport readinessReport
+	if err := json.NewDecoder(fullRecorder.Body).Decode(&fullReport); err != nil {
+		t.Fatal(err)
+	}
+	if fullRecorder.Code != http.StatusOK || !fullReport.CoreLive || !fullReport.Ready || fullReport.TransportAvailability["localHttp"] != "available" || fullReport.TransportAvailability["remoteHttps"] != "unavailable" {
+		t.Fatalf("full posture response = status %d, report %+v; want live, ready, and remote unavailable", fullRecorder.Code, fullReport)
+	}
+
+	remote := newTransportReadiness("remote-git")
+	remote.setLocalHTTP(ingressAvailable)
+	remote.setLocalUnix(ingressAvailable)
+	remote.setRemoteHTTPS(ingressUnavailable)
+	remoteRecorder := httptest.NewRecorder()
+	handlePublicReadiness(remote).ServeHTTP(remoteRecorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var remoteReport readinessReport
+	if err := json.NewDecoder(remoteRecorder.Body).Decode(&remoteReport); err != nil {
+		t.Fatal(err)
+	}
+	if remoteRecorder.Code != http.StatusServiceUnavailable || !remoteReport.CoreLive || remoteReport.Ready || remoteReport.TransportAvailability["localHttp"] != "available" || remoteReport.TransportAvailability["remoteHttps"] != "unavailable" {
+		t.Fatalf("remote-git response = status %d, report %+v; want live, unready, and remote unavailable", remoteRecorder.Code, remoteReport)
+	}
+}
+
+func TestCoreLivenessDoesNotDependOnDeploymentReadiness(t *testing.T) {
+	readiness := newTransportReadiness("remote-git")
+	readiness.setRemoteHTTPS(ingressUnavailable)
+	recorder := httptest.NewRecorder()
+	handleCoreLiveness().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/live", nil))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"coreLive":true`) {
+		t.Fatalf("liveness = status %d, body %s; want Core liveness independent of remote readiness", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestMissingTransportReadinessFailsClosed(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	handlePublicReadiness(nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	var report readinessReport
+	if err := json.NewDecoder(recorder.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || report.Ready || report.TransportAvailability["localHttp"] != "unavailable" {
+		t.Fatalf("missing readiness = status %d, report %+v; want unavailable and not ready", recorder.Code, report)
+	}
+}
+
 func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 	fixture := newRemoteMuxTestFixture(t, "", nil)
+	fixture.deps.IngressReadiness = newTransportReadiness("full")
+	fixture.deps.IngressReadiness.setLocalHTTP(ingressAvailable)
 	var checks atomic.Int32
 	monitor := healthmon.New(fixture.deps.EventBus, time.Hour)
 	monitor.RegisterCheck(publicReadinessTestCheck{calls: &checks})
@@ -1610,7 +1666,7 @@ func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 	publicHandler := buildRemoteServeHandler(fixture.deps)
 
 	publicResponse := httptest.NewRecorder()
-	publicHandler.ServeHTTP(publicResponse, httptest.NewRequest(http.MethodGet, "/health", nil))
+	publicHandler.ServeHTTP(publicResponse, httptest.NewRequest(http.MethodGet, "/ready", nil))
 	if publicResponse.Code != http.StatusOK {
 		t.Fatalf("public readiness status = %d, want 200", publicResponse.Code)
 	}
@@ -1623,6 +1679,11 @@ func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 	}
 	if _, ok := publicBody["owner"]; ok {
 		t.Fatalf("public readiness disclosed local owner: %v", publicBody["owner"])
+	}
+	healthAliasResponse := httptest.NewRecorder()
+	publicHandler.ServeHTTP(healthAliasResponse, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if healthAliasResponse.Code != http.StatusOK {
+		t.Fatalf("public health alias status = %d, want 200", healthAliasResponse.Code)
 	}
 	if checks.Load() != 0 {
 		t.Fatalf("public readiness executed %d health checks, want 0", checks.Load())

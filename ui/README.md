@@ -45,12 +45,12 @@ for the Botanist-key handoff and first Fruit.
 
 The Stem sets no CORS headers, so in development Vite proxies the REST and
 WebSocket surfaces through its own origin. Point `STEM_TARGET` at your running
-Stem (defaults to `http://localhost:8080`):
+Stem (defaults to `http://localhost:18881`):
 
 ```bash
 cd ui
 npm install
-STEM_TARGET=http://localhost:8080 npm run dev   # http://localhost:5173
+STEM_TARGET=http://localhost:18881 npm run dev   # http://localhost:5173
 ```
 
 The proxy (see [`vite.config.ts`](./vite.config.ts)) forwards `/v1`, `/health`,
@@ -99,7 +99,7 @@ browser → 127.0.0.1:4173 → Greenhouse nginx → read-only /var/lib/opentendr
         → /var/lib/opentendril-transport/stem.sock → the Stem's authenticated mux
 ```
 
-The Stem can stay bound to `127.0.0.1:8080` (`TERROIR_HOST` unset). The
+The Stem can stay bound to `127.0.0.1:18881` (`TERROIR_HOST` unset). The
 Greenhouse does not use host networking and does not reach the Stem through
 `host.docker.internal`.
 
@@ -113,7 +113,7 @@ peers). Configuration knobs (all optional, via environment):
 | `UI_PORT` | `4173` | Host port for the UI front. |
 | `STEM_SOCKET` | `/var/lib/opentendril-transport/stem.sock` | Stem Unix socket used by `--profile ui`. |
 | `STEM_HOST` | required for `--profile ui-tcp` | Stem TCP host. Unused by `--profile ui`. |
-| `STEM_PORT` | `8080` | Stem TCP API port (`--profile ui-tcp`). |
+| `STEM_PORT` | `18881` | Stem TCP API port (`--profile ui-tcp`). |
 | `STEM_GATEWAY_PORT` | `9090` | Dedicated `/ws` gateway listener in TCP mode; the proxy falls back to `STEM_PORT` if it is down. |
 
 **Security posture:** the proxy adds no credentials and bypasses nothing. The

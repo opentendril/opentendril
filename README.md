@@ -201,7 +201,7 @@ See [docs/GUIDE-INSTALL.md](docs/GUIDE-INSTALL.md) Stage 8.
 Configure a named connection independently of the MCP host configuration:
 
 ```bash
-tendril-mcp connection set local --endpoint http://127.0.0.1:8080 --credential codex
+tendril-mcp connection set local --endpoint http://127.0.0.1:18881 --credential codex
 tendril-mcp connection use local
 ```
 
@@ -275,7 +275,7 @@ Command-line coding assistants can use Tendril as their backend LLM provider, be
 
 Make sure `tendril serve` is running, then launch Aider:
 ```bash
-aider --openai-api-base http://127.0.0.1:8080/v1 --model openai/tendril
+aider --openai-api-base http://127.0.0.1:18881/v1 --model openai/tendril
 ```
 
 ### 3. The Greenhouse (Command Center UI)
@@ -329,7 +329,7 @@ For UI development, run the Vite dev server instead:
 ```bash
 cd ui
 npm install
-STEM_TARGET=http://127.0.0.1:8080 npm run dev   # http://localhost:5173
+STEM_TARGET=http://127.0.0.1:18881 npm run dev   # http://localhost:5173
 ```
 
 Onboarding stores the browser's configured connection, including the key, in

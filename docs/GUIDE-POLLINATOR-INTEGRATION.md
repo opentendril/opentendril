@@ -62,7 +62,7 @@ construct a Stem and has no in-process mode. Do not launch the protected
 For a Pollinator on the Stem host, configure literal-loopback HTTP:
 
 ```bash
-tendril-mcp connection set local --endpoint http://127.0.0.1:8080 --credential codex
+tendril-mcp connection set local --endpoint http://127.0.0.1:18881 --credential codex
 ```
 
 For a remote Pollinator, use the Stem's HTTPS name covered by its certificate:

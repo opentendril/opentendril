@@ -1,9 +1,13 @@
 #!/bin/bash
-# Deploy the Stem, the MCP client, and Greenhouse from one clean checkout.
+# File: scripts/dev-deploy.sh
+# Purpose: Deploy the Stem, the MCP client, and Greenhouse from one clean checkout.
 # Container start, stop, health, and the fixed runtime contract come from
 # scripts/greenhouse-lifecycle.sh, the same text the governed installer
 # embeds in the Greenhouse wrapper. This command does not retag a verified
 # release image and does not modify the governed wrapper.
+#
+# Revision history:
+#   2026-12-20 - Document the deployment script and its PORT-aware checks.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
@@ -15,6 +19,7 @@ EXPECTED_STEM_HOME=/home/tendril
 GREENHOUSE_WRAPPER=/usr/local/sbin/opentendril-greenhouse
 TRANSPORT_DIR=/var/lib/opentendril-transport
 STEM_SOCKET=/var/lib/opentendril-transport/stem.sock
+STEM_PORT=${PORT:-18881}
 SOCKET_CHECK_PATH=$STEM_SOCKET
 EXPECTED_ACTIVE=opentendril-greenhouse
 EXPECTED_RELEASE_HOLD=opentendril-greenhouse-release
@@ -466,10 +471,10 @@ assert_single_publisher() {
 
 verify_runtime() {
   local expected_image=$1
-  wait_http http://127.0.0.1:8080/health 200
+  wait_http http://127.0.0.1:${STEM_PORT}/health 200
   wait_http http://127.0.0.1:4173/health 200
   [ "$(http_code http://127.0.0.1:4173/v1/sessions)" = "401" ] || fail "Greenhouse proxy did not reject an unauthenticated session list"
-  [ "$(http_code http://127.0.0.1:8080/v1/sessions)" = "401" ] || fail "Stem did not reject an unauthenticated session list"
+  [ "$(http_code http://127.0.0.1:${STEM_PORT}/v1/sessions)" = "401" ] || fail "Stem did not reject an unauthenticated session list"
   wait_container_healthy
   assert_single_publisher
   [ "$(image_of "$ACTIVE")" = "$expected_image" ] || fail "running Greenhouse image is not ${expected_image}"
@@ -866,9 +871,9 @@ install_stem_if_needed() {
   STEM_REPLACED=1
   "$INSTALL_BIN" -o "$STEM_USER" -g "$STEM_USER" -m 0750 "${BUILD_DIR}/tendril" "$STEM_BIN" </dev/null
   "$SYSTEMCTL_BIN" restart tendril.service
-  if ! wait_http http://127.0.0.1:8080/health 200 || [ ! -S "$STEM_SOCKET" ]; then
+  if ! wait_http http://127.0.0.1:${STEM_PORT}/health 200 || [ ! -S "$STEM_SOCKET" ]; then
     restore_previous_stem || true
-    wait_http http://127.0.0.1:8080/health 200 || true
+    wait_http http://127.0.0.1:${STEM_PORT}/health 200 || true
     fail "new Stem did not become healthy; previous binary restored"
   fi
   assert_binary_revision "$STEM_BIN" tendril "$sha" "$version"

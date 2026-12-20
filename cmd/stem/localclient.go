@@ -38,10 +38,11 @@ func newStemHTTPError(statusCode int, raw []byte, statusText string) *stemHTTPEr
 	return &stemHTTPError{StatusCode: statusCode, Body: text}
 }
 
+const defaultStemPort = "18881"
+
 // localStemClient is a typed, authenticated HTTP client scoped to the local
 // Stem daemon. It is the single place that knows how to reach the daemon,
 // resolve the bearer, and decode the governed response contracts.
-//
 // All daemon-backed CLI operations (detached Seed dispatch, Seed collection,
 // Phytomer continuation, Phytomer watch) must route through this client so
 // endpoint resolution and credential handling cannot diverge across commands.
@@ -53,7 +54,7 @@ type localStemClient struct {
 // newLocalStemClient resolves the target port and bearer key for the local
 // Stem daemon and returns a ready-to-use client.
 //
-// Port resolution: PORT environment variable wins; default is 8080.
+// Port resolution: PORT environment variable wins; default is 18881.
 // Bearer resolution: BOTANIST_KEY wins; then ./.tendril/api-key; never
 // fabricated. An empty bearer means no credential could be resolved; the
 // client still sends requests (an unauthenticated Stem is an operator's
@@ -61,7 +62,7 @@ type localStemClient struct {
 func newLocalStemClient() *localStemClient {
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
-		port = "8080"
+		port = defaultStemPort
 	}
 	return &localStemClient{
 		port:   port,

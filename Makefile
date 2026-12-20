@@ -78,7 +78,7 @@ down: ## Stop all services
 	docker compose down
 
 health: ## Check service health
-	@echo "Stem:" && curl -s http://localhost:8080/health | python3 -m json.tool
+	@echo "Stem:" && curl -s http://localhost:18881/health | python3 -m json.tool
 
 # --- Development ---
 test-stem: ## Run Go tests in a sterile Docker container

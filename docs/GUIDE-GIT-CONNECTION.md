@@ -347,7 +347,7 @@ tendril pollinator token --pollen claude --ttl 5m   # shorter; over 15m is refus
 **Remote client** (presents the durable root only at mint):
 
 ```bash
-curl -s -X POST http://127.0.0.1:8080/v1/pollinator/token \
+curl -s -X POST http://127.0.0.1:18881/v1/pollinator/token \
   -H "Authorization: Bearer tendril_root_..." \
   -H "Content-Type: application/json" \
   -d '{}'
@@ -357,7 +357,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/pollinator/token \
 Then call data routes with the access token:
 
 ```bash
-curl -X POST http://127.0.0.1:8080/v1/git/status \
+curl -X POST http://127.0.0.1:18881/v1/git/status \
   -H "Authorization: Bearer tendril_access_..." -d '{"substrate":"myrepo"}'
 ```
 

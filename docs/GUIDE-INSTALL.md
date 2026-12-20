@@ -975,7 +975,7 @@ not the supported remote Pollinator path. Plain HTTP remains acceptable to the
 restricted client only for a literal loopback IP with the local Unix-owner
 separation check.
 
-**Check:** `curl -s 127.0.0.1:8080/health` returns the local active operator-health
+**Check:** `curl -s 127.0.0.1:18881/health` returns the local active operator-health
 report. The public listener's `GET /health` is a separate passive in-memory
 readiness response; it does not run health checks, publish events, inspect
 repositories, contact providers, invoke Docker, create Sprouts or Terrariums,
@@ -1062,7 +1062,7 @@ in-process mode.
 Configure a named connection independently through the restricted client:
 
 ```bash
-tendril-mcp connection set local --endpoint http://127.0.0.1:8080 --credential codex
+tendril-mcp connection set local --endpoint http://127.0.0.1:18881 --credential codex
 ```
 
 This stores the connection metadata in
@@ -1517,7 +1517,12 @@ Administrator drop-ins under `/etc/systemd/system/tendril.service.d/*.conf` are
 left in place. A full unit at `/etc/systemd/system/tendril.service` is treated
 as an administrator override that shadows the release baseline: it is preserved
 and reported, and the resulting effective service must still satisfy the
-governed floor. An exact known historical unit at that `/etc` path is migrated
+governed floor. If that full-unit override relies on the previous binary's
+implicit 8080 default, configure `Environment=PORT=8080` under [Service] in
+`/etc/systemd/system/tendril.service`, then run `sudo systemctl daemon-reload`
+before retrying the upgrade. Without an explicit port, the installer refuses
+before mutation because it cannot preserve the legacy endpoint without editing
+administrator-owned configuration. An exact known historical unit at that `/etc` path is migrated
 to the release-owned baseline. Any other `/etc` unit - including a one-byte
 manual edit - fails closed before mutation.
 
@@ -1551,7 +1556,7 @@ After a successful upgrade, confirm the Stem with the existing health and
 hardiness checks if it is running:
 
 ```bash
-curl -s 127.0.0.1:8080/health
+curl -s 127.0.0.1:18881/health
 sudo -u tendril -i tendril hardiness
 ```
 
@@ -1591,7 +1596,7 @@ fi
 sudo sh install.sh --governed-upgrade --pollinator-user "${POLLINATOR_USER}" --version "${RELEASE}"
 sudo systemctl start tendril.service
 sudo systemctl is-active --quiet tendril.service
-curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:18881/health
 ```
 
 This records the existing full posture and Pollinator identity, installs the
@@ -1777,8 +1782,9 @@ changes who owns a file and says nothing about who has already copied it.
 > user-level `~/.tendril` is the one that goes.
 
 **1. Stop any Stem still running as the ordinary account.** A leftover process
-or unit that still serves as that account competes for port 8080 and can start
-an ungoverned Stem beside the governed one. Do not disable `tendril.service` -
+or unit that still serves as that account competes for the configured local Stem
+port (18881 on new installations; possibly 8080 on an older installation) and can
+start an ungoverned Stem beside the governed one. Do not disable `tendril.service` -
 that unit belongs to the governed Stem.
 
 ```bash

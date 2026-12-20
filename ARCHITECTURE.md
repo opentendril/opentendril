@@ -96,6 +96,10 @@ affects the next mint, grant removal or narrowing affects the next governed
 admission, and already-minted
 tokens age out cryptographically within their 15-minute cap.
 
+`GET /live` reports Stem Core liveness independently from ingress state.
+`GET /ready` reports each local HTTP, local Unix-socket, and remote HTTPS
+transport separately, plus deployment readiness. Full posture remains ready when
+optional remote HTTPS is unavailable; remote-git posture requires remote HTTPS.
 Public `GET /health` is passive in-memory readiness. It does not run active
 health checks, publish health events, inspect repositories, contact providers,
 invoke Docker, create Sprouts or Terrariums, or expose the local owner UID.
@@ -114,7 +118,7 @@ Further terminal input during an active Seed reaches `phytomer.continue` on that
 
 Observation is the safe `PhytomerObservation` projection (`sprout.watch`). It does not expose raw intent, reasoning, or credentials. Fruit is Git-reviewable output reported on a branch; the default branch remains unchanged until a human merges.
 
-`PORT` controls the local Stem endpoint, defaulting to `8080`. Both the Stem and the local client read the same environment variable; no additional configuration is required for coexistence on an alternate port.
+`PORT` controls the local Stem endpoint, defaulting to `18881` for new installations. The Stem and local client read the same environment variable. Upgrades preserve the effective endpoint and leave saved client connection settings untouched. An administrator-owned full-unit override relying on the historical implicit `8080` must explicitly set Environment=PORT=8080 before upgrading; the installer refuses it otherwise rather than changing administrator-owned configuration.
 
 Continued intent follows this implemented path:
 
