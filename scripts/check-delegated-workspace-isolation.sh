@@ -1,33 +1,38 @@
 #!/usr/bin/env bash
-# Verifies delegated Git workspace routing and the repository-scoped git.fetch
-# exception.
+# File: scripts/check-delegated-workspace-isolation.sh
+# Purpose: Verify delegated Git workspace isolation and repository-scoped
+#   routing boundaries.
 #
-# Why this exists: before workspace isolation, every delegated operation ran in
-# one shared directory per substrate. Two Pollinators granted the same substrate
-# corrupted each other silently. The delegated commit stages the whole tree, so
-# one Pollinator's uncommitted files were committed by the other, onto the other's
-# branch, under the other's identity. That destroyed the attribution the
-# delegated commit exists to provide, produced no error, and was reachable with
-# the documented setup.
+# Isolation and scope:
+#   Before workspace isolation, every delegated operation ran in one shared
+#   directory per substrate. Two Pollinators granted the same substrate could
+#   silently corrupt each other's work. The delegated commit stages the whole
+#   tree, so one Pollinator's uncommitted files could be committed by another,
+#   onto the other's branch, under the other's identity. That destroyed the
+#   attribution delegated commits exist to provide, produced no error, and was
+#   reachable with the documented setup.
 #
-# Ordinary delegated Git operations route through their approved
-# delegated-workspace resolver. The normal resolver returns a per-Pollinator
-# worktree for a delegated call and the operator's own checkout for a direct
-# one; git.apply and git.continue use existing-only mode. git.fetch is intentionally
-# repository-scoped: it requires a named configured Substrate and resolves its
-# existing configured checkout without creating or rotating a Pollen workspace.
-# git.pr.update is also repository-scoped: it addresses one exact PR through
-# the named Substrate URL and credential and has no local workspace effects.
-# These boundaries are easy to bypass accidentally, so this guard checks them
-# rather than relying on review memory.
+#   Ordinary delegated Git operations route through the approved delegated
+#   workspace resolver. It returns a per-Pollinator worktree for a delegated
+#   call and the operator's own checkout for a direct call; git.apply and
+#   git.continue use existing-only mode. git.fetch is repository-scoped: it
+#   requires a named configured Substrate and resolves its existing checkout
+#   without creating or rotating a Pollen workspace. git.pr.update is also
+#   repository-scoped, using its configured Substrate URL and credential and
+#   having no local workspace effects.
 #
-# The rule: every per-Pollen conductor execution uses the resolved workspace
-# path; git.apply and git.continue must use ExistingDelegatedWorkspaceOnly; git.fetch must pass
-# the existing configured Substrate checkout as Repository without a delegated
-# resolver; and git.pr.update must use only its configured Substrate URL and
-# credential.
+#   This guard checks those boundaries directly. Per-Pollen conductor
+#   executions must use the resolved workspace path. git.apply and
+#   git.continue must use ExistingDelegatedWorkspaceOnly. git.fetch must use
+#   the existing configured Substrate checkout without a delegated resolver.
+#   git.pr.update must use only its configured Substrate URL and credential.
 #
-# Usage: scripts/check-delegated-workspace-isolation.sh
+# Usage:
+#   bash scripts/check-delegated-workspace-isolation.sh
+#
+# Revision history:
+#   2026-12-21 - Check git.continue's existing-only workspace routing.
+#   2026-10-01 - Check repository-scoped git.pr.update routing.
 set -euo pipefail
 
 adapter="cmd/stem/cmdgit.go"
