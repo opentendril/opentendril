@@ -308,14 +308,20 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 	actualHead := strings.TrimSpace(afterHead)
 	clean := statusErr == nil && len(afterStatus) == 0
 	evidence.Advancement = core.GitContinueAdvanceFailed
-	if branchErr == nil && headErr == nil && strings.TrimSpace(afterBranch) == branch && actualHead == fetchedHead && clean {
+	evidence.ResultingBranchVerified = branchErr == nil && strings.TrimSpace(afterBranch) == branch
+	evidence.ResultingHeadKnown = headErr == nil && validGitFetchOID(actualHead)
+	if evidence.ResultingHeadKnown {
+		evidence.ResultingHead = actualHead
+	} else {
+		evidence.ResultingHead = ""
+	}
+	evidence.ResultingCleanKnown = statusErr == nil
+	evidence.ResultingClean = clean
+	if evidence.ResultingBranchVerified && evidence.ResultingHeadKnown && actualHead == fetchedHead && evidence.ResultingCleanKnown && clean {
 		evidence.Advancement = core.GitContinueAdvanceVerified
-	} else if mergeErr != nil && branchErr == nil && headErr == nil && strings.TrimSpace(afterBranch) == branch && actualHead == previousHead && clean {
+	} else if mergeErr != nil && evidence.ResultingBranchVerified && evidence.ResultingHeadKnown && actualHead == previousHead && evidence.ResultingCleanKnown && clean {
 		evidence.Advancement = core.GitContinueAdvanceNotApplied
 	}
-	evidence.ResultingHead = actualHead
-	evidence.CleanKnown = statusErr == nil
-	evidence.Clean = clean
 	return core.DecideGitContinue(evidence).Result, nil
 }
 

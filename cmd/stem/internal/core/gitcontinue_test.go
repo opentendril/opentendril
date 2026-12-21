@@ -230,6 +230,10 @@ func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
 	evidence := validGitContinueEvidenceForDecisionTest()
 	evidence.RemoteRevalidation = GitContinueRevalidationSame
 	evidence.WorkspaceRevalidation = GitContinueWorkspaceRevalidationSame
+	evidence.ResultingHeadKnown = true
+	evidence.ResultingBranchVerified = true
+	evidence.ResultingCleanKnown = true
+	evidence.ResultingClean = true
 	decision := DecideGitContinue(evidence)
 	if !decision.Advance || decision.NeedEvidence || decision.Result.Outcome != "advance-authorized" {
 		t.Fatalf("fully revalidated decision = %+v", decision)
@@ -244,5 +248,109 @@ func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
 	advanced := DecideGitContinue(evidence).Result
 	if advanced.Status != "completed" || advanced.Outcome != "advanced" || advanced.ResultingHead != evidence.VerifiedRemoteHead {
 		t.Fatalf("verified advancement = %+v", advanced)
+	}
+}
+
+func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t *testing.T) {
+	verified := validGitContinueEvidenceForDecisionTest()
+	verified.Advancement = GitContinueAdvanceVerified
+	verified.ResultingHead = verified.VerifiedRemoteHead
+	verified.ResultingHeadKnown = true
+	verified.ResultingBranchVerified = true
+	verified.ResultingCleanKnown = true
+	verified.ResultingClean = true
+	verified.WorkspaceAvailable = false
+	verified.CleanKnown = false
+	result := DecideGitContinue(verified)
+	if result.Advance || result.NeedEvidence || result.Result.Status != "completed" ||
+		result.Result.Outcome != "advanced" || result.Result.ResultingHead != verified.VerifiedRemoteHead {
+		t.Fatalf("verified advancement = %+v, want exact verified resulting HEAD despite pre-mutation classifications", result)
+	}
+
+	interrupted := verified
+	interrupted.Advancement = GitContinueAdvanceNotApplied
+	interrupted.ResultingHead = interrupted.PreviousHead
+	result = DecideGitContinue(interrupted)
+	if result.Advance || result.NeedEvidence || result.Result.Status != "refused" ||
+		result.Result.Outcome != "advance-interrupted" || result.Result.ResultingHead != interrupted.PreviousHead {
+		t.Fatalf("proven interrupted advancement = %+v", result)
+	}
+
+	cases := []struct {
+		name string
+		evidence GitContinueEvidence
+		wantHead string
+		wantClean bool
+	}{
+		{
+			name: "dirty resulting state",
+			evidence: func() GitContinueEvidence {
+				e := verified
+				e.ResultingClean = false
+				return e
+			}(),
+			wantHead: verified.VerifiedRemoteHead,
+			wantClean: false,
+		},
+		{
+			name: "partial advancement",
+			evidence: func() GitContinueEvidence {
+				e := verified
+				e.Advancement = GitContinueAdvanceFailed
+				e.ResultingHead = "3333333333333333333333333333333333333333"
+				return e
+			}(),
+			wantHead: "3333333333333333333333333333333333333333",
+			wantClean: true,
+		},
+		{
+			name: "resulting HEAD unavailable",
+			evidence: func() GitContinueEvidence {
+				e := verified
+				e.Advancement = GitContinueAdvanceFailed
+				e.ResultingHead = ""
+				e.ResultingHeadKnown = false
+				return e
+			}(),
+			wantHead: "",
+			wantClean: true,
+		},
+		{
+			name: "post-mutation verification unavailable",
+			evidence: func() GitContinueEvidence {
+				e := verified
+				e.Advancement = GitContinueAdvanceFailed
+				e.ResultingHeadKnown = false
+				e.ResultingBranchVerified = false
+				e.ResultingCleanKnown = false
+				e.ResultingHead = ""
+				return e
+			}(),
+			wantHead: "",
+			wantClean: false,
+		},
+		{
+			name: "unknown advancement evidence",
+			evidence: func() GitContinueEvidence {
+				e := verified
+				e.Advancement = "unknown"
+				return e
+			}(),
+			wantHead: verified.VerifiedRemoteHead,
+			wantClean: true,
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got := DecideGitContinue(test.evidence)
+			if got.Advance || got.NeedEvidence || got.Result.Status != "uncertain" ||
+				got.Result.Outcome != "advance-unverified" {
+				t.Fatalf("decision = %+v, want uncertain advancement with no mutation authority", got)
+			}
+			if got.Result.ResultingHead != test.wantHead || got.Result.Clean != test.wantClean {
+				t.Fatalf("resulting head/clean = %q/%t, want %q/%t", got.Result.ResultingHead, got.Result.Clean, test.wantHead, test.wantClean)
+			}
+		})
 	}
 }

@@ -424,3 +424,55 @@ func TestRunGitContinueReportsInterruptedFastForward(t *testing.T) {
 		t.Fatalf("interrupted result = %+v, %v", result, err)
 	}
 }
+
+func TestRunGitContinueUnverifiedPostAdvanceStateIsUncertain(t *testing.T) {
+	t.Run("dirty resulting state", func(t *testing.T) {
+		f := newGitContinueFixture(t)
+		remoteHead := f.advanceRemote(t)
+		original := runGitCommitCommandFn
+		runGitCommitCommandFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+			if len(args) > 0 && args[0] == "merge" {
+				output, err := original(ctx, dir, args...)
+				if err != nil {
+					return output, err
+				}
+				if err := os.WriteFile(filepath.Join(f.workspace, "ignored.txt"), []byte("post-advance content\n"), 0o600); err != nil {
+					return "", err
+				}
+				return output, nil
+			}
+			return original(ctx, dir, args...)
+		}
+		defer func() { runGitCommitCommandFn = original }()
+
+		result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
+		if err != nil || result.Status != "uncertain" || result.Outcome != "advance-unverified" || result.Clean ||
+			result.ResultingHead != remoteHead {
+			t.Fatalf("dirty post-advance result = %+v, %v", result, err)
+		}
+	})
+
+	t.Run("resulting HEAD unavailable", func(t *testing.T) {
+		f := newGitContinueFixture(t)
+		f.advanceRemote(t)
+		original := runGitCommitCommandFn
+		advanceAttempted := false
+		runGitCommitCommandFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+			if len(args) > 0 && args[0] == "merge" {
+				advanceAttempted = true
+				return original(ctx, dir, args...)
+			}
+			if advanceAttempted && len(args) == 3 && args[0] == "rev-parse" && args[1] == "--verify" && args[2] == "HEAD" {
+				return "", errors.New("resulting HEAD unavailable")
+			}
+			return original(ctx, dir, args...)
+		}
+		defer func() { runGitCommitCommandFn = original }()
+
+		result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
+		if err != nil || result.Status != "uncertain" || result.Outcome != "advance-unverified" ||
+			result.ResultingHead != "" || !result.Clean {
+			t.Fatalf("unavailable resulting HEAD result = %+v, %v", result, err)
+		}
+	})
+}

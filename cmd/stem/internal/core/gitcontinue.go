@@ -83,6 +83,10 @@ type GitContinueEvidence struct {
 	PreviousHead          string
 	VerifiedRemoteHead    string
 	ResultingHead         string
+	ResultingHeadKnown    bool
+	ResultingBranchVerified bool
+	ResultingCleanKnown   bool
+	ResultingClean        bool
 	CommitMode            string
 	CleanKnown            bool
 	Clean                 bool
@@ -137,7 +141,7 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 		VerifiedRemoteHead: e.VerifiedRemoteHead, ResultingHead: e.ResultingHead,
 		Clean: e.CleanKnown && e.Clean, CommitMode: e.CommitMode,
 	}
-	if result.ResultingHead == "" && e.WorkspaceRevalidation == "" {
+	if result.ResultingHead == "" && e.Advancement == "" && e.WorkspaceRevalidation == "" {
 		result.ResultingHead = e.PreviousHead
 	}
 	decision := GitContinueDecision{Result: result}
@@ -146,6 +150,31 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 		decision.Result.Outcome = outcome
 		decision.Result.Reason = reason
 		return decision
+	}
+	// An advancement attempt changes the meaning of workspace evidence. Assess
+	// only the post-mutation facts here so pre-mutation eligibility cannot mask
+	// an uncertain result or authorize a retry.
+	if e.Advancement != "" {
+		decision.Result.ResultingHead = ""
+		if e.ResultingHeadKnown {
+			decision.Result.ResultingHead = e.ResultingHead
+		}
+		decision.Result.Clean = e.ResultingCleanKnown && e.ResultingClean
+		if e.Advancement == GitContinueAdvanceVerified &&
+			e.ResultingBranchVerified && e.ResultingHeadKnown &&
+			e.ResultingHead != "" && e.ResultingHead == e.VerifiedRemoteHead &&
+			e.ResultingCleanKnown && e.ResultingClean {
+			decision.Result.Status = "completed"
+			decision.Result.Outcome = "advanced"
+			return decision
+		}
+		if e.Advancement == GitContinueAdvanceNotApplied &&
+			e.ResultingBranchVerified && e.ResultingHeadKnown &&
+			e.ResultingHead == e.PreviousHead &&
+			e.ResultingCleanKnown && e.ResultingClean {
+			return finish("refused", "advance-interrupted", "fast-forward-did-not-change-the-verified-workspace-head")
+		}
+		return finish("uncertain", "advance-unverified", "resulting-branch-head-index-or-working-tree-could-not-be-verified")
 	}
 	if e.CommitMode != "local" && e.CommitMode != "api" {
 		return finish("refused", "commit-mode-unverified", "effective-commit-mode-could-not-be-established")
