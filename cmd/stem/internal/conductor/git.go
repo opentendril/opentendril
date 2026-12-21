@@ -233,6 +233,24 @@ func ResolveSubstrateCredential(spec SubstrateSpec, config *SubstratesConfig) (R
 	return resolveSubstrateCredential(spec, profiles)
 }
 
+// ResolveSubstrateCommitMode applies the existing inline-over-profile commit
+// selection without resolving credentials or reading secret material.
+func ResolveSubstrateCommitMode(spec SubstrateSpec, config *SubstratesConfig) (string, error) {
+	var profiles map[string]CredentialProfile
+	if config != nil {
+		profiles = config.Credentials
+	}
+	_, _, _, mode, err := mergeCredentialProfile(spec, profiles)
+	if err != nil {
+		return "", err
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = CommitModeLocal
+	}
+	return mode, nil
+}
+
 // runGitCommitCommandFn is the git seam, injectable for tests that exercise
 // validation and the deny-closed identity requirement without a real
 // repository.

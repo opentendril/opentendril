@@ -107,3 +107,92 @@ func TestGitContinueRejectsMalformedBranchEnvelopeBeforePort(t *testing.T) {
 		t.Fatalf("malformed requests reached Continue: %d calls", calls)
 	}
 }
+
+func validGitContinueEvidenceForDecisionTest() GitContinueEvidence {
+	return GitContinueEvidence{
+		Substrate: "demo", Pollen: "pollen", Isolated: true,
+		RequestedBranch: "feat/continue", CurrentBranch: "feat/continue",
+		PreviousHead:       "1111111111111111111111111111111111111111",
+		VerifiedRemoteHead: "2222222222222222222222222222222222222222",
+		ResultingHead:      "1111111111111111111111111111111111111111",
+		CommitMode:         "local", CleanKnown: true, Clean: true,
+		WorkspaceAvailable: true, WorkspaceVerified: true, BranchOwned: true,
+		DefaultBranchKnown: true, DefaultBranch: "main",
+		RemoteState: GitContinueRemoteVerified, AncestryKnown: true, LocalIsAncestor: true,
+	}
+}
+
+func TestDecideGitContinueDistinguishesRemoteAndAncestryEvidence(t *testing.T) {
+	remoteAbsent := validGitContinueEvidenceForDecisionTest()
+	remoteAbsent.RemoteState = GitContinueRemoteAbsent
+	if got := DecideGitContinue(remoteAbsent).Result.Outcome; got != "remote-branch-absent" {
+		t.Fatalf("absent remote outcome = %q", got)
+	}
+	remoteFailed := validGitContinueEvidenceForDecisionTest()
+	remoteFailed.RemoteState = GitContinueRemoteFailed
+	if got := DecideGitContinue(remoteFailed).Result.Outcome; got != "remote-verification-failed" {
+		t.Fatalf("failed remote outcome = %q", got)
+	}
+
+	negativeAncestry := validGitContinueEvidenceForDecisionTest()
+	negativeAncestry.AncestryKnown = true
+	negativeAncestry.LocalIsAncestor = false
+	if got := DecideGitContinue(negativeAncestry).Result.Outcome; got != "diverged" {
+		t.Fatalf("negative ancestry outcome = %q", got)
+	}
+	ancestryFailure := validGitContinueEvidenceForDecisionTest()
+	ancestryFailure.AncestryKnown = false
+	if got := DecideGitContinue(ancestryFailure).Result.Outcome; got != "ancestry-unverified" {
+		t.Fatalf("ancestry failure outcome = %q", got)
+	}
+}
+
+func TestDecideGitContinueDistinguishesRemoteRevalidationAndTerminalEvidence(t *testing.T) {
+	changed := validGitContinueEvidenceForDecisionTest()
+	changed.RemoteRevalidation = GitContinueRevalidationChanged
+	if got := DecideGitContinue(changed).Result.Outcome; got != "remote-changed" {
+		t.Fatalf("changed remote outcome = %q", got)
+	}
+	failed := validGitContinueEvidenceForDecisionTest()
+	failed.RemoteRevalidation = GitContinueRevalidationFailed
+	if got := DecideGitContinue(failed).Result.Outcome; got != "remote-revalidation-failed" {
+		t.Fatalf("failed remote revalidation outcome = %q", got)
+	}
+
+	unavailable := validGitContinueEvidenceForDecisionTest()
+	unavailable.WorkspaceAvailable = false
+	if got := DecideGitContinue(unavailable).Result.Outcome; got != "workspace-unavailable" {
+		t.Fatalf("unavailable workspace outcome = %q", got)
+	}
+	unowned := validGitContinueEvidenceForDecisionTest()
+	unowned.BranchOwned = false
+	if got := DecideGitContinue(unowned).Result.Outcome; got != "ownership-unverified" {
+		t.Fatalf("unverified ownership outcome = %q", got)
+	}
+	merged := validGitContinueEvidenceForDecisionTest()
+	merged.TerminalMerged = true
+	if got := DecideGitContinue(merged).Result.Outcome; got != "terminal-merged" {
+		t.Fatalf("merged branch outcome = %q", got)
+	}
+}
+
+func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
+	evidence := validGitContinueEvidenceForDecisionTest()
+	decision := DecideGitContinue(evidence)
+	if !decision.Advance || decision.Result.Outcome != "advance-eligible" {
+		t.Fatalf("eligible decision = %+v", decision)
+	}
+	evidence.RemoteRevalidation = GitContinueRevalidationSame
+	evidence.WorkspaceRevalidation = GitContinueWorkspaceRevalidationSame
+	evidence.Advancement = GitContinueAdvanceNotApplied
+	interrupted := DecideGitContinue(evidence).Result
+	if interrupted.Status != "refused" || interrupted.Outcome != "advance-interrupted" {
+		t.Fatalf("interrupted advancement = %+v", interrupted)
+	}
+	evidence.Advancement = GitContinueAdvanceVerified
+	evidence.ResultingHead = evidence.VerifiedRemoteHead
+	advanced := DecideGitContinue(evidence).Result
+	if advanced.Status != "completed" || advanced.Outcome != "advanced" || advanced.ResultingHead != evidence.VerifiedRemoteHead {
+		t.Fatalf("verified advancement = %+v", advanced)
+	}
+}

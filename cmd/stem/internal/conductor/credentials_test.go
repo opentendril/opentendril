@@ -310,3 +310,29 @@ func TestMaterializeGitAuth(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveSubstrateCommitModeUsesLocalAndAPIConnectionSettings(t *testing.T) {
+	profiles := map[string]CredentialProfile{
+		"github-app": {Commit: CommitModeAPI},
+	}
+	cases := []struct {
+		name   string
+		spec   SubstrateSpec
+		config *SubstratesConfig
+		want   string
+	}{
+		{name: "local default", want: CommitModeLocal},
+		{name: "local inline", spec: SubstrateSpec{Commit: CommitModeLocal}, want: CommitModeLocal},
+		{name: "api inline", spec: SubstrateSpec{Commit: CommitModeAPI}, want: CommitModeAPI},
+		{name: "api profile", spec: SubstrateSpec{Profile: "github-app"}, config: &SubstratesConfig{Credentials: profiles}, want: CommitModeAPI},
+		{name: "inline overrides profile", spec: SubstrateSpec{Profile: "github-app", Commit: CommitModeLocal}, config: &SubstratesConfig{Credentials: profiles}, want: CommitModeLocal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveSubstrateCommitMode(tc.spec, tc.config)
+			if err != nil || got != tc.want {
+				t.Fatalf("mode = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}

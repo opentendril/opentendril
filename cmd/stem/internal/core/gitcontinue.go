@@ -68,6 +68,174 @@ func (e GitContinueError) Error() string {
 	return "git.continue: " + e.Category
 }
 
+// GitContinueEvidence is the bounded set of facts acquired by the Conductor.
+// It contains no policy decisions: Core classifies it and determines whether
+// the guarded fast-forward may proceed.
+type GitContinueEvidence struct {
+	Substrate             string
+	Pollen                string
+	Isolated              bool
+	RequestedBranch       string
+	CurrentBranch         string
+	PreviousHead          string
+	VerifiedRemoteHead    string
+	ResultingHead         string
+	CommitMode            string
+	CleanKnown            bool
+	Clean                 bool
+	WorkspaceAvailable    bool
+	WorkspaceVerified     bool
+	BranchOwned           bool
+	TerminalMerged        bool
+	DefaultBranchKnown    bool
+	DefaultBranch         string
+	RemoteState           string
+	AncestryKnown         bool
+	RemoteIsAncestor      bool
+	LocalIsAncestor       bool
+	RemoteRevalidation    string
+	WorkspaceRevalidation string
+	Advancement           string
+}
+
+// GitContinueDecision is Core's deterministic decision. Advance is true only
+// when all required evidence establishes a clean, strict fast-forward and the
+// latest remote/workspace revalidation still matches that evidence.
+type GitContinueDecision struct {
+	Result       GitContinueResult
+	Advance      bool
+	NeedEvidence bool
+}
+
+const (
+	GitContinueRemotePending                = "pending"
+	GitContinueRemoteVerified               = "verified"
+	GitContinueRemoteAbsent                 = "absent"
+	GitContinueRemoteFailed                 = "failed"
+	GitContinueRevalidationSame             = "same"
+	GitContinueRevalidationChanged          = "changed"
+	GitContinueRevalidationFailed           = "failed"
+	GitContinueWorkspaceRevalidationSame    = "same"
+	GitContinueWorkspaceRevalidationChanged = "changed"
+	GitContinueWorkspaceRevalidationFailed  = "failed"
+	GitContinueAdvanceVerified              = "verified"
+	GitContinueAdvanceFailed                = "failed"
+)
+
+// DecideGitContinue is the sole deterministic state classifier for
+// git.continue. The Conductor supplies facts and performs the operation
+// selected here while holding the workspace guard.
+func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
+	result := GitContinueResult{
+		Status: "refused", Substrate: strings.TrimSpace(e.Substrate),
+		Pollen: strings.TrimSpace(e.Pollen), Isolated: e.Isolated,
+		Branch: e.CurrentBranch, PreviousHead: e.PreviousHead,
+		VerifiedRemoteHead: e.VerifiedRemoteHead, ResultingHead: e.ResultingHead,
+		Clean: e.CleanKnown && e.Clean, CommitMode: e.CommitMode,
+	}
+	if result.ResultingHead == "" {
+		result.ResultingHead = e.PreviousHead
+	}
+	decision := GitContinueDecision{Result: result}
+	finish := func(status, outcome, reason string) GitContinueDecision {
+		decision.Result.Status = status
+		decision.Result.Outcome = outcome
+		decision.Result.Reason = reason
+		return decision
+	}
+	if e.CommitMode != "local" && e.CommitMode != "api" {
+		return finish("refused", "commit-mode-unverified", "effective-commit-mode-could-not-be-established")
+	}
+	if !e.WorkspaceAvailable {
+		return finish("refused", "workspace-unavailable", "existing-owned-workspace-is-unavailable")
+	}
+	if !e.WorkspaceVerified {
+		return finish("refused", "workspace-unverified", "workspace-identity-could-not-be-established")
+	}
+	if !e.BranchOwned {
+		return finish("refused", "ownership-unverified", "checked-out-branch-ownership-could-not-be-established")
+	}
+	if e.CurrentBranch != e.RequestedBranch {
+		return finish("refused", "branch-mismatch", "requested-branch-is-not-current-owned-branch")
+	}
+	if !e.CleanKnown {
+		return finish("refused", "workspace-unverified", "workspace-cleanliness-could-not-be-established")
+	}
+	if e.TerminalMerged {
+		return finish("refused", "terminal-merged", "branch-tip-is-verified-merged")
+	}
+	if !e.DefaultBranchKnown || strings.TrimSpace(e.DefaultBranch) == "" {
+		return finish("refused", "default-branch-unverified", "default-branch-could-not-be-established")
+	}
+	if e.CurrentBranch == e.DefaultBranch {
+		return finish("refused", "default-branch", "default-branch-continuation-is-refused")
+	}
+	if e.RemoteState == GitContinueRemotePending {
+		decision.NeedEvidence = true
+		decision.Result.Status = "pending"
+		decision.Result.Outcome = "evidence-pending"
+		return decision
+	}
+	if e.RemoteState == GitContinueRemoteAbsent {
+		return finish("refused", "remote-branch-absent", "configured-remote-branch-does-not-exist")
+	}
+	if e.RemoteState != GitContinueRemoteVerified || strings.TrimSpace(e.VerifiedRemoteHead) == "" {
+		return finish("refused", "remote-verification-failed", "configured-remote-branch-state-could-not-be-verified")
+	}
+	if e.RemoteRevalidation == GitContinueRevalidationChanged {
+		return finish("refused", "remote-changed", "remote-branch-changed-after-evidence-acquisition")
+	}
+	if e.PreviousHead == e.VerifiedRemoteHead {
+		decision.Result.Status = "completed"
+		decision.Result.Outcome = "current"
+		decision.Result.ResultingHead = e.PreviousHead
+		return decision
+	}
+	if !e.AncestryKnown {
+		return finish("refused", "ancestry-unverified", "commit-ancestry-could-not-be-established")
+	}
+	if e.RemoteIsAncestor {
+		return finish("completed", "ahead", "workspace-head-is-ahead-of-remote")
+	}
+	if !e.LocalIsAncestor {
+		return finish("completed", "diverged", "workspace-and-remote-branch-have-diverged")
+	}
+	if !e.Clean {
+		decision.Result.Clean = false
+		return finish("completed", "dirty", "workspace-has-staged-unstaged-untracked-or-ignored-content")
+	}
+	if e.RemoteRevalidation == GitContinueRevalidationFailed {
+		return finish("refused", "remote-revalidation-failed", "remote-branch-could-not-be-revalidated")
+	}
+	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationChanged ||
+		e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationFailed {
+		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
+	}
+	if e.Advancement == GitContinueAdvanceFailed {
+		return finish("uncertain", "advance-unverified", "resulting-branch-head-index-or-working-tree-could-not-be-verified")
+	}
+	if e.Advancement == GitContinueAdvanceNotApplied {
+		return finish("refused", "advance-interrupted", "fast-forward-did-not-change-the-verified-workspace-head")
+	}
+	if e.Advancement == GitContinueAdvanceVerified {
+		decision.Result.Status = "completed"
+		decision.Result.Outcome = "advanced"
+		decision.Result.ResultingHead = e.ResultingHead
+		decision.Result.Clean = true
+		return decision
+	}
+	if e.RemoteRevalidation != "" && e.RemoteRevalidation != GitContinueRevalidationSame {
+		return finish("refused", "remote-revalidation-failed", "remote-branch-could-not-be-revalidated")
+	}
+	if e.WorkspaceRevalidation != "" && e.WorkspaceRevalidation != GitContinueWorkspaceRevalidationSame {
+		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
+	}
+	decision.Advance = true
+	decision.Result.Status = "pending"
+	decision.Result.Outcome = "advance-eligible"
+	return decision
+}
+
 // GitContinue validates the exact delegated authority and request envelope
 // before invoking the Stem-side continuation port.
 func (s *Service) GitContinue(ctx context.Context, in GitContinueInput) (GitContinueResult, error) {

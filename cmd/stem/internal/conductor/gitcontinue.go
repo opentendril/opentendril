@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/core"
@@ -20,6 +21,7 @@ type GitContinueExecution struct {
 	Substrate         string
 	Pollen            string
 	Branch            string
+	CommitMode        string
 	ConfiguredBranch  string
 	RemoteURL         string
 	Credential        ResolvedCredential
@@ -74,14 +76,11 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 		inspectWorkspace = inspectDelegatedWorkspaceUnlocked
 	}
 	report, err := inspectWorkspace(ctx, target, workspace)
-	if err != nil || !report.WorkspaceVerified || !report.BranchOwned {
+	if err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureWorkspaceUnverified)
 	}
-	if report.CurrentBranch != branch {
-		return continueState(execution, report, "", report.Head, "branch-mismatch", "requested-branch-is-not-current-owned-branch", report.CleanKnown && report.Clean), nil
-	}
-	if !report.CleanKnown {
-		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureWorkspaceUnverified)
+	if !report.WorkspaceVerified || !report.BranchOwned || !report.CleanKnown {
+		return core.DecideGitContinue(gitContinueEvidence(execution, report, "", false)).Result, nil
 	}
 
 	branchRef := "refs/heads/" + branch
@@ -110,18 +109,17 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 	}
 	target.Credential = credential
 	report, err = inspectWorkspace(ctx, target, workspace)
-	if err != nil || !report.WorkspaceVerified || !report.BranchOwned || report.CurrentBranch != branch || !report.CleanKnown {
+	if err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureWorkspaceUnverified)
 	}
-	if report.FruitState == FruitStateMerged {
-		return continueState(execution, report, "", report.Head, "terminal-merged", "branch-tip-is-verified-merged", report.Clean), nil
+	if !report.WorkspaceVerified || !report.BranchOwned || !report.CleanKnown {
+		return core.DecideGitContinue(gitContinueEvidence(execution, report, "", false)).Result, nil
 	}
 	defaultBranch := ResolveDefaultBranch(ctx, repository, execution.ConfiguredBranch, credential)
-	if defaultBranch.Branch == "" {
-		return continueState(execution, report, "", report.Head, "default-branch-unverified", "default-branch-could-not-be-established", report.Clean), nil
-	}
-	if branch == defaultBranch.Branch {
-		return continueState(execution, report, "", report.Head, "default-branch", "default-branch-continuation-is-refused", report.Clean), nil
+	evidence := gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+	decision := core.DecideGitContinue(evidence)
+	if !decision.NeedEvidence {
+		return decision.Result, nil
 	}
 
 	previousHead := strings.TrimSpace(report.Head)
@@ -138,8 +136,8 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 	}
 	defer unlockRefs()
 
-	// The origin identity is re-read while the shared repository guard is held,
-	// before any credential is used for transport.
+	// Re-read origin identity under the shared repository guard, before
+	// credential-backed remote evidence acquisition.
 	localURL, err = readLocalOriginURL(ctx, repository)
 	if err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureRemoteIdentityMismatch)
@@ -162,27 +160,53 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 	}
 	stageDir, env, _, err := prepareGitFetchStage(ctx, root, configuredRemote, credential, hooks.allowFileTransport)
 	if err != nil {
-		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureRemoteUnavailable)
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		evidence.RemoteState = core.GitContinueRemoteFailed
+		return core.DecideGitContinue(evidence).Result, nil
 	}
 	if err := initializeGitFetchStage(ctx, root, stageDir, env, objectFormat); err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureGit)
+	}
+
+	remoteHead, err := verifyGitContinueRemoteTip(ctx, root, env.local, configuredRemote, branch)
+	if err != nil {
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		if errors.Is(err, errGitContinueRemoteBranchAbsent) {
+			evidence.RemoteState = core.GitContinueRemoteAbsent
+		} else {
+			evidence.RemoteState = core.GitContinueRemoteFailed
+		}
+		return core.DecideGitContinue(evidence).Result, nil
 	}
 	refspec := "+" + branchRef + ":" + gitContinueStageRef
 	_, err = runGitFetchCommand(ctx, root, env.local,
 		"-c", "http.followRedirects=false", "-c", "http.proxy=", "-c", "https.proxy=",
 		"--git-dir="+stageDir, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remoteURLFromParsed(configuredRemote), refspec)
 	if err != nil {
-		return core.GitContinueResult{}, classifyGitContinueRemoteError(err)
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		evidence.RemoteState = core.GitContinueRemoteFailed
+		return core.DecideGitContinue(evidence).Result, nil
 	}
 	stagedRefs, err := readGitFetchRefs(ctx, root, stageDir, env.local, "refs/opentendril/continue", false)
 	if err != nil || len(stagedRefs) != 1 {
-		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureRemoteUnavailable)
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		evidence.RemoteState = core.GitContinueRemoteFailed
+		return core.DecideGitContinue(evidence).Result, nil
 	}
-	remoteHead := strings.TrimSpace(stagedRefs[gitContinueStageRef].oid)
-	if !validGitFetchOID(remoteHead) {
-		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureRemoteUnavailable)
+	fetchedHead := strings.TrimSpace(stagedRefs[gitContinueStageRef].oid)
+	if !validGitFetchOID(fetchedHead) {
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		evidence.RemoteState = core.GitContinueRemoteFailed
+		return core.DecideGitContinue(evidence).Result, nil
 	}
-	objectType, err := runGitFetchCommand(ctx, root, env.local, "--git-dir="+stageDir, "cat-file", "-t", remoteHead)
+	if fetchedHead != remoteHead {
+		evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+		evidence.RemoteState = core.GitContinueRemoteVerified
+		evidence.VerifiedRemoteHead = fetchedHead
+		evidence.RemoteRevalidation = core.GitContinueRevalidationChanged
+		return core.DecideGitContinue(evidence).Result, nil
+	}
+	objectType, err := runGitFetchCommand(ctx, root, env.local, "--git-dir="+stageDir, "cat-file", "-t", fetchedHead)
 	if err != nil || strings.TrimSpace(string(objectType)) != "commit" {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureGit)
 	}
@@ -192,148 +216,141 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 			return importMissingGitFetchObjects(ctx, root, stageDir, commonDir, env, refs, verifyGitFetchPackKeep)
 		}
 	}
-	keepPath, err := importObjects(ctx, root, stageDir, commonDir, env.local, map[string]string{gitContinueStageRef: remoteHead})
+	keepPath, err := importObjects(ctx, root, stageDir, commonDir, env.local, map[string]string{gitContinueStageRef: fetchedHead})
 	if err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureGit)
 	}
 	if keepPath != "" {
 		defer os.Remove(keepPath)
 	}
-	if _, err := runGitFetchCommand(ctx, root, env.local, "--git-dir="+commonDir, "cat-file", "-e", remoteHead+"^{commit}"); err != nil {
+	if _, err := runGitFetchCommand(ctx, root, env.local, "--git-dir="+commonDir, "cat-file", "-e", fetchedHead+"^{commit}"); err != nil {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureGit)
 	}
 
-	result := continueState(execution, report, remoteHead, previousHead, "", "", report.CleanKnown && report.Clean)
-	if previousHead == remoteHead {
-		result.Status = "completed"
-		result.Outcome = "current"
-		result.ResultingHead = previousHead
-		return result, nil
+	evidence = gitContinueEvidence(execution, report, defaultBranch.Branch, defaultBranch.Branch != "")
+	evidence.RemoteState = core.GitContinueRemoteVerified
+	evidence.VerifiedRemoteHead = fetchedHead
+	evidence.ResultingHead = previousHead
+	if previousHead != fetchedHead {
+		remoteIsAncestor, ancestryErr := gitContinueIsAncestor(ctx, workspace, fetchedHead, previousHead)
+		if ancestryErr != nil {
+			evidence.AncestryKnown = false
+			return core.DecideGitContinue(evidence).Result, nil
+		}
+		localIsAncestor, ancestryErr := gitContinueIsAncestor(ctx, workspace, previousHead, fetchedHead)
+		if ancestryErr != nil {
+			evidence.AncestryKnown = false
+			return core.DecideGitContinue(evidence).Result, nil
+		}
+		evidence.AncestryKnown = true
+		evidence.RemoteIsAncestor = remoteIsAncestor
+		evidence.LocalIsAncestor = localIsAncestor
 	}
-	if isGitAncestor(ctx, workspace, remoteHead, previousHead) {
-		result.Status = "completed"
-		result.Outcome = "ahead"
-		result.Reason = "workspace-head-is-ahead-of-remote"
-		result.ResultingHead = previousHead
-		return result, nil
-	}
-	if !isGitAncestor(ctx, workspace, previousHead, remoteHead) {
-		result.Status = "completed"
-		result.Outcome = "diverged"
-		result.Reason = "workspace-and-remote-branch-have-diverged"
-		result.ResultingHead = previousHead
-		return result, nil
-	}
-	if !report.CleanKnown || !report.Clean {
-		result.Status = "completed"
-		result.Outcome = "dirty"
-		result.Reason = "workspace-has-staged-unstaged-untracked-or-ignored-content"
-		result.ResultingHead = previousHead
-		result.Clean = false
-		return result, nil
+	decision = core.DecideGitContinue(evidence)
+	if !decision.Advance {
+		return decision.Result, nil
 	}
 
-	// Verify the remote branch did not move after acquisition. This is an
-	// exact single-ref query and does not alter local or remote-tracking refs.
+	// Keep the exclusive workspace and common-ref guards through both exact
+	// revalidations and the fast-forward. Core still makes the advancement
+	// decision from the revalidated evidence; no decision is cached across the
+	// boundary.
 	verifyRemoteTip := hooks.verifyRemoteTip
 	if verifyRemoteTip == nil {
 		verifyRemoteTip = verifyGitContinueRemoteTip
 	}
 	remoteNow, verifyErr := verifyRemoteTip(ctx, root, env.local, configuredRemote, branch)
-	if verifyErr != nil || remoteNow != remoteHead {
-		result.Status = "refused"
-		result.Outcome = "remote-changed"
-		result.Reason = "remote-branch-changed-after-evidence-acquisition"
-		result.ResultingHead = previousHead
-		return result, nil
+	if verifyErr != nil {
+		if errors.Is(verifyErr, errGitContinueRemoteBranchAbsent) {
+			evidence.RemoteRevalidation = core.GitContinueRevalidationChanged
+		} else {
+			evidence.RemoteRevalidation = core.GitContinueRevalidationFailed
+		}
+	} else if remoteNow != fetchedHead {
+		evidence.RemoteRevalidation = core.GitContinueRevalidationChanged
+	} else {
+		evidence.RemoteRevalidation = core.GitContinueRevalidationSame
 	}
 
-	// Revalidate workspace identity, ownership, branch, exact HEAD and full
-	// cleanliness immediately before changing its checked-out branch.
 	rechecked, recheckErr := inspectWorkspace(ctx, target, workspace)
 	currentHead := strings.TrimSpace(rechecked.Head)
-	if recheckErr != nil || !rechecked.WorkspaceVerified || !rechecked.BranchOwned || rechecked.CurrentBranch != branch || currentHead != previousHead || !rechecked.CleanKnown || !rechecked.Clean {
-		result.Status = "refused"
-		result.Outcome = "workspace-changed"
-		result.Reason = "workspace-identity-branch-head-or-cleanliness-changed"
-		result.ResultingHead = currentHead
-		result.Clean = rechecked.CleanKnown && rechecked.Clean
-		return result, nil
+	if recheckErr != nil || !rechecked.WorkspaceVerified || !rechecked.BranchOwned || !rechecked.CleanKnown {
+		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationFailed
+	} else if rechecked.CurrentBranch != branch || currentHead != previousHead || !rechecked.Clean || rechecked.FruitState == FruitStateMerged {
+		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationChanged
+	} else {
+		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationSame
 	}
-	if rechecked.FruitState == FruitStateMerged {
-		result.Status = "refused"
-		result.Outcome = "terminal-merged"
-		result.Reason = "branch-tip-is-verified-merged"
-		result.ResultingHead = currentHead
-		return result, nil
+	evidence.TerminalMerged = rechecked.FruitState == FruitStateMerged
+	evidence.ResultingHead = currentHead
+	decision = core.DecideGitContinue(evidence)
+	if !decision.Advance {
+		return decision.Result, nil
 	}
 
-	_, mergeErr := runGitCommitCommandFn(ctx, workspace, "merge", "--ff-only", "--no-edit", remoteHead)
+	_, mergeErr := runGitCommitCommandFn(ctx, workspace, "merge", "--ff-only", "--no-edit", fetchedHead)
 	afterBranch, branchErr := runGitCommitCommandFn(ctx, workspace, "branch", "--show-current")
 	afterHead, headErr := runGitCommitCommandFn(ctx, workspace, "rev-parse", "--verify", "HEAD")
 	afterStatus, statusErr := runGitCommandRawOutput(ctx, workspace, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 	actualHead := strings.TrimSpace(afterHead)
 	clean := statusErr == nil && len(afterStatus) == 0
-	if mergeErr != nil || branchErr != nil || headErr != nil || strings.TrimSpace(afterBranch) != branch || actualHead != remoteHead || !clean {
-		result.Status = "uncertain"
-		result.Outcome = "advance-unverified"
-		result.Reason = "resulting-branch-head-index-or-working-tree-could-not-be-verified"
-		result.ResultingHead = actualHead
-		result.Clean = clean
-		return result, nil
+	evidence.Advancement = core.GitContinueAdvanceFailed
+	if branchErr == nil && headErr == nil && strings.TrimSpace(afterBranch) == branch && actualHead == fetchedHead && clean {
+		evidence.Advancement = core.GitContinueAdvanceVerified
+	} else if mergeErr != nil && branchErr == nil && headErr == nil && strings.TrimSpace(afterBranch) == branch && actualHead == previousHead && clean {
+		evidence.Advancement = core.GitContinueAdvanceNotApplied
 	}
-	result.Status = "completed"
-	result.Outcome = "advanced"
-	result.ResultingHead = actualHead
-	result.Clean = true
-	result.CommitMode = "none"
-	return result, nil
+	evidence.ResultingHead = actualHead
+	evidence.CleanKnown = statusErr == nil
+	evidence.Clean = clean
+	return core.DecideGitContinue(evidence).Result, nil
 }
 
-func continueState(execution GitContinueExecution, report DelegatedWorkspaceReport, remoteHead, resultingHead, outcome, reason string, clean bool) core.GitContinueResult {
-	return core.GitContinueResult{
-		Status: "refused", Substrate: strings.TrimSpace(execution.Substrate),
-		Pollen: strings.TrimSpace(execution.Pollen), Isolated: true,
-		Branch: report.CurrentBranch, PreviousHead: report.Head,
-		VerifiedRemoteHead: remoteHead, ResultingHead: resultingHead,
-		Clean: clean, CommitMode: "none", Outcome: outcome, Reason: reason,
+func gitContinueEvidence(execution GitContinueExecution, report DelegatedWorkspaceReport, defaultBranch string, defaultBranchKnown bool) core.GitContinueEvidence {
+	return core.GitContinueEvidence{
+		Substrate: strings.TrimSpace(execution.Substrate), Pollen: strings.TrimSpace(execution.Pollen),
+		Isolated: true, RequestedBranch: execution.Branch, CurrentBranch: report.CurrentBranch,
+		PreviousHead: strings.TrimSpace(report.Head), ResultingHead: strings.TrimSpace(report.Head),
+		CommitMode: execution.CommitMode, CleanKnown: report.CleanKnown, Clean: report.Clean,
+		WorkspaceAvailable: true, WorkspaceVerified: report.WorkspaceVerified,
+		BranchOwned: report.BranchOwned, TerminalMerged: report.FruitState == FruitStateMerged,
+		DefaultBranchKnown: defaultBranchKnown, DefaultBranch: defaultBranch,
+		RemoteState: core.GitContinueRemotePending,
 	}
 }
 
-func isGitAncestor(ctx context.Context, workspace, ancestor, descendant string) bool {
+var errGitContinueRemoteBranchAbsent = errors.New("configured remote branch is absent")
+
+func gitContinueIsAncestor(ctx context.Context, workspace, ancestor, descendant string) (bool, error) {
 	if ancestor == "" || descendant == "" {
-		return false
+		return false, errors.New("git.continue ancestry evidence is incomplete")
 	}
 	_, err := runGitCommitCommandFn(ctx, workspace, "merge-base", "--is-ancestor", ancestor, descendant)
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
 }
 
 func verifyGitContinueRemoteTip(ctx context.Context, root string, env []string, remote gitFetchRemote, branch string) (string, error) {
 	output, err := runGitFetchCommand(ctx, root, env,
 		"-c", "http.followRedirects=false", "-c", "http.proxy=", "-c", "https.proxy=",
-		"ls-remote", "--heads", "--exit-code", "--", remoteURLFromParsed(remote), "refs/heads/"+branch)
+		"ls-remote", "--heads", "--", remoteURLFromParsed(remote), "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}
 	fields := strings.Fields(string(output))
+	if len(fields) == 0 {
+		return "", errGitContinueRemoteBranchAbsent
+	}
 	if len(fields) != 2 || fields[1] != "refs/heads/"+branch || !validGitFetchOID(fields[0]) {
 		return "", errors.New("remote branch evidence is malformed")
 	}
 	return fields[0], nil
-}
-
-func classifyGitContinueRemoteError(err error) error {
-	if err == nil {
-		return nil
-	}
-	classified := classifyGitFetchCommand(err)
-	var fetchErr core.GitFetchError
-	if errors.As(classified, &fetchErr) {
-		if fetchErr.Category == core.GitFetchFailureAuthentication {
-			return gitContinueError(core.GitContinueFailureAuthentication)
-		}
-	}
-	return gitContinueError(core.GitContinueFailureRemoteUnavailable)
 }
 
 func gitContinueError(category string) error {

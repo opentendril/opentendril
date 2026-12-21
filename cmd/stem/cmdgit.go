@@ -180,12 +180,17 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 			if err != nil || substrateSpec == nil {
 				return core.GitContinueResult{}, core.GitContinueError{Category: core.GitContinueFailureSubstrateUnavailable}
 			}
+			commitMode, err := conductor.ResolveSubstrateCommitMode(*substrateSpec, substratesConfig)
+			if err != nil {
+				return core.GitContinueResult{}, core.GitContinueError{Category: core.GitContinueFailureGit}
+			}
 			return conductor.RunGitContinue(ctx, conductor.GitContinueExecution{
 				Workspace:        workspace.Path,
 				Repository:       workspace.Repository,
 				Substrate:        spec.Substrate,
 				Pollen:           workspace.Pollen,
 				Branch:           spec.Branch,
+				CommitMode:       commitMode,
 				ConfiguredBranch: substrateSpec.Branch,
 				RemoteURL:        substrateSpec.URL,
 				ResolveCredential: func() (conductor.ResolvedCredential, error) {

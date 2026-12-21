@@ -60,7 +60,7 @@ func newGitContinueFixture(t *testing.T) gitContinueFixture {
 func (f gitContinueFixture) execution() GitContinueExecution {
 	return GitContinueExecution{
 		Workspace: f.workspace, Repository: f.repository, Substrate: "demo", Pollen: f.pollen,
-		Branch: f.branch, ConfiguredBranch: "main", RemoteURL: f.remoteURL,
+		Branch: f.branch, CommitMode: "local", ConfiguredBranch: "main", RemoteURL: f.remoteURL,
 	}
 }
 
@@ -89,7 +89,7 @@ func TestRunGitContinueFastForwardsExactBranchWithoutTrackingRefMutation(t *test
 	if err != nil {
 		t.Fatalf("continue: %v", err)
 	}
-	if result.Status != "completed" || result.Outcome != "advanced" || result.ResultingHead != remoteHead || result.VerifiedRemoteHead != remoteHead || !result.Clean || result.CommitMode != "none" {
+	if result.Status != "completed" || result.Outcome != "advanced" || result.ResultingHead != remoteHead || result.VerifiedRemoteHead != remoteHead || !result.Clean || result.CommitMode != "local" {
 		t.Fatalf("continuation result = %+v, want exact clean fast-forward to %s", result, remoteHead)
 	}
 	if result.Pollen != f.pollen || !result.Isolated || result.Branch != f.branch || result.PreviousHead != f.base {
@@ -193,10 +193,9 @@ func TestRunGitContinueRefusesUnownedMismatchedDefaultAndUnverifiedBranches(t *t
 		if err := ForgetOwnedRef(f.repository, f.branch); err != nil {
 			t.Fatal(err)
 		}
-		_, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
-		var continueErr core.GitContinueError
-		if !errors.As(err, &continueErr) || continueErr.Category != core.GitContinueFailureWorkspaceUnverified {
-			t.Fatalf("unowned workspace error = %v", err)
+		result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
+		if err != nil || result.Outcome != "ownership-unverified" {
+			t.Fatalf("unowned workspace result = %+v, %v", result, err)
 		}
 	})
 	t.Run("branch mismatch", func(t *testing.T) {
@@ -231,10 +230,9 @@ func TestRunGitContinueRefusesUnownedMismatchedDefaultAndUnverifiedBranches(t *t
 	t.Run("missing remote branch", func(t *testing.T) {
 		f := newGitContinueFixture(t)
 		gitFetchTestGit(t, f.remote, "update-ref", "-d", "refs/heads/"+f.branch)
-		_, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
-		var continueErr core.GitContinueError
-		if !errors.As(err, &continueErr) || continueErr.Category != core.GitContinueFailureRemoteUnavailable {
-			t.Fatalf("missing remote branch error = %v", err)
+		result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
+		if err != nil || result.Outcome != "remote-branch-absent" {
+			t.Fatalf("missing remote branch result = %+v, %v", result, err)
 		}
 		if got := gitFetchTestGit(t, f.workspace, "rev-parse", "HEAD"); got != f.base {
 			t.Fatalf("workspace moved for missing remote branch: %s", got)
@@ -255,6 +253,19 @@ func TestRunGitContinueVerifiesRemoteAndRevalidatesWorkspaceBeforeAdvance(t *tes
 		})
 		if err != nil || result.Outcome != "remote-changed" || result.ResultingHead != f.base {
 			t.Fatalf("changed remote result = %+v, %v", result, err)
+		}
+	})
+	t.Run("remote verification failed", func(t *testing.T) {
+		f := newGitContinueFixture(t)
+		f.advanceRemote(t)
+		result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{
+			allowFileTransport: true,
+			verifyRemoteTip: func(context.Context, string, []string, gitFetchRemote, string) (string, error) {
+				return "", errors.New("verification unavailable")
+			},
+		})
+		if err != nil || result.Outcome != "remote-revalidation-failed" || result.ResultingHead != f.base {
+			t.Fatalf("unavailable remote verification result = %+v, %v", result, err)
 		}
 	})
 	t.Run("workspace changed", func(t *testing.T) {
@@ -316,5 +327,78 @@ func TestRunGitContinueChecksRemoteIdentityBeforeCredentialResolution(t *testing
 	}
 	if called {
 		t.Fatal("credential was resolved before configured remote identity was verified")
+	}
+}
+
+func TestGitContinueRemoteBranchAbsenceIsTypedAndNotACommandFailure(t *testing.T) {
+	f := newGitContinueFixture(t)
+	remote, err := parseGitFetchRemote(f.remoteURL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyGitContinueRemoteTip(context.Background(), f.repository, fetchLocalEnv(), remote, f.branch); err != nil {
+		t.Fatalf("existing branch verification failed: %v", err)
+	}
+	gitFetchTestGit(t, f.remote, "update-ref", "-d", "refs/heads/"+f.branch)
+	_, absentErr := verifyGitContinueRemoteTip(context.Background(), f.repository, fetchLocalEnv(), remote, f.branch)
+	if !errors.Is(absentErr, errGitContinueRemoteBranchAbsent) {
+		t.Fatalf("missing branch error = %v, want authoritative absence", absentErr)
+	}
+
+	missingURL := (&url.URL{Scheme: "file", Path: filepath.Join(t.TempDir(), "missing.git")}).String()
+	missingRemote, err := parseGitFetchRemote(missingURL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, failedErr := verifyGitContinueRemoteTip(context.Background(), f.repository, fetchLocalEnv(), missingRemote, f.branch)
+	if failedErr == nil || errors.Is(failedErr, errGitContinueRemoteBranchAbsent) {
+		t.Fatalf("unavailable remote error = %v, want verification failure", failedErr)
+	}
+}
+
+func TestGitContinueAncestryFailureIsNotNegativeAncestry(t *testing.T) {
+	f := newGitContinueFixture(t)
+	remoteHead := f.advanceRemote(t)
+	isAncestor, err := gitContinueIsAncestor(context.Background(), f.workspace, remoteHead, f.base)
+	if err != nil || isAncestor {
+		t.Fatalf("negative ancestry = %v, %v; want false without error", isAncestor, err)
+	}
+	if _, err := gitContinueIsAncestor(context.Background(), filepath.Join(t.TempDir(), "missing-repository"), f.base, remoteHead); err == nil {
+		t.Fatal("ancestry command failure was reported as a negative ancestry result")
+	}
+}
+
+func TestRunGitContinueReportsEffectiveCommitModeWithoutCreatingCommit(t *testing.T) {
+	for _, mode := range []string{"local", "api"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGitContinueFixture(t)
+			remoteHead := f.advanceRemote(t)
+			execution := f.execution()
+			execution.CommitMode = mode
+			result, err := runGitContinueWithHooks(context.Background(), execution, gitContinueHooks{allowFileTransport: true})
+			if err != nil || result.Outcome != "advanced" || result.CommitMode != mode || result.ResultingHead != remoteHead {
+				t.Fatalf("continuation result = %+v, %v; mode=%q", result, err, mode)
+			}
+			if got := gitFetchTestGit(t, f.workspace, "rev-parse", "HEAD"); got != remoteHead {
+				t.Fatalf("HEAD=%s, want existing remote commit %s", got, remoteHead)
+			}
+		})
+	}
+}
+
+func TestRunGitContinueReportsInterruptedFastForward(t *testing.T) {
+	f := newGitContinueFixture(t)
+	f.advanceRemote(t)
+	original := runGitCommitCommandFn
+	runGitCommitCommandFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "merge" {
+			return "", errors.New("interrupted")
+		}
+		return original(ctx, dir, args...)
+	}
+	defer func() { runGitCommitCommandFn = original }()
+	result, err := runGitContinueWithHooks(context.Background(), f.execution(), gitContinueHooks{allowFileTransport: true})
+	if err != nil || result.Outcome != "advance-interrupted" || result.ResultingHead != f.base {
+		t.Fatalf("interrupted result = %+v, %v", result, err)
 	}
 }
