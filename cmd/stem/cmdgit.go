@@ -98,18 +98,42 @@ func runGitCmd(ctx context.Context, args []string) {
 
 	result, err := svc.Invoke(ctx, command.capability, input)
 	if err != nil {
+		switch typed := result.(type) {
+		case core.GitCommitResult:
+			if typed.CommitMode != "" {
+				if encodeErr := writeGitDeliveryError(os.Stdout, err, typed); encodeErr != nil {
+					fmt.Fprintln(os.Stderr, "❌ Failed to encode git.commit error result")
+				}
+				os.Exit(1)
+			}
+		case core.GitPushResult:
+			if typed.Status != "" {
+				if encodeErr := writeGitDeliveryError(os.Stdout, err, typed); encodeErr != nil {
+					fmt.Fprintln(os.Stderr, "❌ Failed to encode git.push error result")
+				}
+				os.Exit(1)
+			}
+		}
 		fmt.Fprintf(os.Stderr, "❌ Git %s failed: %v\n", strings.TrimPrefix(command.capability, "git."), err)
 		os.Exit(1)
 	}
 
 	switch typed := result.(type) {
 	case core.GitCommitResult:
+		if err := json.NewEncoder(os.Stdout).Encode(typed); err != nil {
+			fmt.Fprintln(os.Stderr, "❌ Failed to encode git.commit result")
+			os.Exit(1)
+		}
 		if typed.Status == "committed" {
 			fmt.Fprintf(os.Stderr, "🌱 Committed %s\n", typed.CommitHash)
 		} else {
 			fmt.Fprintln(os.Stderr, "🌱 Nothing to commit")
 		}
 	case core.GitPushResult:
+		if err := json.NewEncoder(os.Stdout).Encode(typed); err != nil {
+			fmt.Fprintln(os.Stderr, "❌ Failed to encode git.push result")
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "🌱 Pushed %s\n", typed.Branch)
 	case core.GitStatusResult:
 		printGitStatus(typed)
@@ -147,6 +171,10 @@ func runGitCmd(ctx context.Context, args []string) {
 			os.Exit(1)
 		}
 	}
+}
+
+func writeGitDeliveryError(writer io.Writer, err error, result any) error {
+	return json.NewEncoder(writer).Encode(map[string]any{"error": err.Error(), "result": result})
 }
 
 // buildGitCore constructs a Core with the delegated git execution port wired,
@@ -272,6 +300,11 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 			if err != nil {
 				return core.GitCommitResult{}, err
 			}
+			commitMode, err := conductor.ResolveSubstrateCommitMode(*substrateSpec, substratesConfig)
+			if err != nil {
+				return core.GitCommitResult{}, err
+			}
+			credential.CommitMode = commitMode
 
 			result, err := conductor.RunGitCommit(ctx, conductor.GitCommitExecution{
 				Workspace:                workspace.Path,
@@ -281,17 +314,17 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 				Message:                  spec.Message,
 				Paths:                    spec.Paths,
 				Credential:               credential,
+				CommitMode:               commitMode,
 				ConfiguredBranch:         configuredBranch,
 				AllowDefaultBranchCommit: allowDefaultBranchCommit,
 			})
-			if err != nil {
-				return core.GitCommitResult{}, err
-			}
-
 			return core.GitCommitResult{
-				Status:     result.Status,
-				CommitHash: result.CommitHash,
-			}, nil
+				Status:                 result.Status,
+				CommitHash:             result.CommitHash,
+				EffectiveCommitMode:    commitMode,
+				PublicationEvidence:    result.PublicationEvidence,
+				ReconciliationEvidence: result.ReconciliationEvidence,
+			}, err
 		},
 		Push: func(ctx context.Context, spec core.GitPushSpec) (core.GitPushResult, error) {
 			workspace, substrateSpec, err := resolveGitWorkspace(ctx, spec.Substrate, substratesConfig)
@@ -315,11 +348,7 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 				ConfiguredBranch: configuredBranch,
 				Credential:       credential,
 			})
-			if err != nil {
-				return core.GitPushResult{}, err
-			}
-
-			return core.GitPushResult{Status: result.Status, Branch: result.Branch}, nil
+			return core.GitPushResult{Status: result.Status, Branch: result.Branch, PushEvidence: result.PushEvidence}, err
 		},
 		PullRequest: func(ctx context.Context, spec core.GitPRSpec) (core.GitPRResult, error) {
 			workspace, substrateSpec, err := resolveGitWorkspace(ctx, spec.Substrate, substratesConfig)

@@ -209,6 +209,16 @@ func (h *MCPHandler) callSeedGrow(ctx context.Context, id interface{}, args map[
 // envelope (content plus isError) shared by every capability dispatch path.
 func (h *MCPHandler) formatCapabilityResult(id interface{}, result interface{}, err error) []byte {
 	if err != nil {
+		switch typed := result.(type) {
+		case core.GitCommitResult:
+			if typed.CommitMode != "" {
+				return h.formatGitDeliveryFailure(id, err, typed)
+			}
+		case core.GitPushResult:
+			if typed.Status != "" {
+				return h.formatGitDeliveryFailure(id, err, typed)
+			}
+		}
 		text := err.Error()
 		if errors.Is(err, core.ErrNotFound) {
 			text = "session not found"
@@ -226,6 +236,17 @@ func (h *MCPHandler) formatCapabilityResult(id interface{}, result interface{}, 
 	return h.formatResult(id, map[string]interface{}{
 		"content": []map[string]interface{}{{"type": "text", "text": string(payload)}},
 		"isError": false,
+	})
+}
+
+func (h *MCPHandler) formatGitDeliveryFailure(id interface{}, err error, result any) []byte {
+	payload, marshalErr := json.Marshal(map[string]any{"error": err.Error(), "result": result})
+	if marshalErr != nil {
+		return h.formatError(id, -32603, "Internal error", marshalErr.Error())
+	}
+	return h.formatResult(id, map[string]interface{}{
+		"content": []map[string]interface{}{{"type": "text", "text": string(payload)}},
+		"isError": true,
 	})
 }
 

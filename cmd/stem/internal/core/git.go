@@ -84,6 +84,21 @@ type GitCommitResult struct {
 	// CommitHash is the created commit's hash (empty when nothing was
 	// committed).
 	CommitHash string `json:"commitHash,omitempty"`
+	// CommitMode is the effective local or api mode selected for this
+	// operation.
+	CommitMode string `json:"commitMode,omitempty"`
+	// PublicationState reports whether this operation changed the remote.
+	PublicationState string `json:"publicationState"`
+	// ReconciliationState reports whether a published API commit was applied
+	// to the local workspace.
+	ReconciliationState string `json:"reconciliationState"`
+	// DeliveryAction is the remaining legitimate remote-delivery action, if any.
+	DeliveryAction string `json:"deliveryAction"`
+	// The execution port supplies bounded evidence. Core alone projects it into
+	// the public outcome fields above.
+	EffectiveCommitMode    string `json:"-"`
+	PublicationEvidence    string `json:"-"`
+	ReconciliationEvidence string `json:"-"`
 }
 
 // GitApplyInput is one deterministic patch request for a configured named
@@ -177,10 +192,20 @@ type GitPushSpec struct {
 // GitPushResult is the outcome of a finished delegated push.
 type GitPushResult struct {
 	// Status is always "pushed" when the push command succeeded (git treats an
-	// already-current ref as a successful no-op push).
+	// already-current ref as a successful no-op push). Failed outcomes are
+	// classified as rejected, failed, or uncertain.
 	Status string `json:"status"`
 	// Branch is the branch that was pushed.
 	Branch string `json:"branch,omitempty"`
+	// PublicationState distinguishes an updated ref from an already-current
+	// ref, a rejection, a pre-publication failure, and an unresolved outcome.
+	PublicationState string `json:"publicationState"`
+	// DeliveryAction tells the Pollinator whether publication needs retry,
+	// correction, or authoritative reconciliation.
+	DeliveryAction string `json:"deliveryAction"`
+	// PushEvidence is supplied by the execution port from machine-readable Git
+	// push output. Core alone classifies it into the public outcome fields.
+	PushEvidence string `json:"-"`
 }
 
 // GitPRInput asks the Stem to open a pull request for a branch that has
@@ -632,7 +657,66 @@ func (s *Service) GitCommit(ctx context.Context, in GitCommitInput) (GitCommitRe
 		Paths:     paths,
 		Origin:    in.Origin,
 	}
-	return s.git.Commit(ctx, spec)
+	result, err := s.git.Commit(ctx, spec)
+	return classifyGitCommitResult(result, err), err
+}
+
+func classifyGitCommitResult(result GitCommitResult, runErr error) GitCommitResult {
+	mode := strings.ToLower(strings.TrimSpace(result.EffectiveCommitMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(result.CommitMode))
+	}
+	if mode == "" {
+		if runErr == nil {
+			mode = "local"
+		}
+	}
+	if mode != "" {
+		result.CommitMode = mode
+	}
+	if result.Status == "nothing-to-commit" {
+		result.PublicationState = "unchanged"
+		result.ReconciliationState = "not-required"
+		result.DeliveryAction = "none"
+		return result
+	}
+	if runErr != nil && result.Status == "" {
+		result.Status = "failed"
+	}
+
+	switch result.PublicationEvidence {
+	case "confirmed":
+		result.PublicationState = "confirmed"
+	case "uncertain":
+		result.PublicationState = "unknown"
+	case "not-published":
+		result.PublicationState = "not-published"
+	default:
+		if result.Status == "committed" && mode == "api" {
+			result.PublicationState = "confirmed"
+		} else {
+			result.PublicationState = "not-published"
+		}
+	}
+
+	switch result.ReconciliationEvidence {
+	case "complete":
+		result.ReconciliationState = "complete"
+	case "failed":
+		result.ReconciliationState = "failed"
+	default:
+		result.ReconciliationState = "not-required"
+	}
+
+	switch {
+	case result.PublicationState == "unknown":
+		result.DeliveryAction = "verify-publication"
+	case mode == "local" && result.Status == "committed" && result.PublicationState == "not-published":
+		result.DeliveryAction = "push"
+	default:
+		result.DeliveryAction = "none"
+	}
+	return result
 }
 
 // GitPush validates the request and runs the delegated push to completion via
@@ -649,7 +733,44 @@ func (s *Service) GitPush(ctx context.Context, in GitPushInput) (GitPushResult, 
 		Branch:    strings.TrimSpace(in.Branch),
 		Origin:    in.Origin,
 	}
-	return s.git.Push(ctx, spec)
+	result, err := s.git.Push(ctx, spec)
+	return classifyGitPushResult(result, err), err
+}
+
+func classifyGitPushResult(result GitPushResult, runErr error) GitPushResult {
+	switch result.PushEvidence {
+	case "updated":
+		result.Status = "pushed"
+		result.PublicationState = "updated"
+		result.DeliveryAction = "none"
+	case "already-current":
+		result.Status = "pushed"
+		result.PublicationState = "already-current"
+		result.DeliveryAction = "none"
+	case "rejected":
+		result.Status = "rejected"
+		result.PublicationState = "rejected"
+		result.DeliveryAction = "correct-and-retry"
+	case "uncertain":
+		result.Status = "uncertain"
+		result.PublicationState = "unknown"
+		result.DeliveryAction = "verify-publication"
+	case "failed":
+		result.Status = "failed"
+		result.PublicationState = "not-published"
+		result.DeliveryAction = "retry-push"
+	default:
+		if runErr != nil {
+			result.Status = "failed"
+			result.PublicationState = "not-published"
+			result.DeliveryAction = "retry-push"
+		} else {
+			result.Status = "uncertain"
+			result.PublicationState = "unknown"
+			result.DeliveryAction = "verify-publication"
+		}
+	}
+	return result
 }
 
 // GitPR validates the request and opens the pull request to completion via the

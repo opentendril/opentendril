@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -115,6 +116,9 @@ func TestRunGitCommitCreatesAttributedCommit(t *testing.T) {
 	if result.Status != "committed" || result.CommitHash == "" {
 		t.Fatalf("result = %+v, want a committed status with a hash", result)
 	}
+	if result.CommitMode != CommitModeLocal || result.PublicationEvidence != "not-published" || result.ReconciliationEvidence != "not-required" {
+		t.Fatalf("delivery evidence = %+v, want a local unpublished commit", result)
+	}
 
 	head, err := runGitCommand(ctx, repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -156,6 +160,9 @@ func TestRunGitCommitNothingToCommit(t *testing.T) {
 	if result.Status != "nothing-to-commit" || result.CommitHash != "" {
 		t.Fatalf("result = %+v, want a hash-less nothing-to-commit status", result)
 	}
+	if result.CommitMode != CommitModeLocal || result.PublicationEvidence != "not-published" {
+		t.Fatalf("no-op evidence = %+v, want local mode and no new publication", result)
+	}
 
 	after, err := runGitCommand(ctx, repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -163,6 +170,36 @@ func TestRunGitCommitNothingToCommit(t *testing.T) {
 	}
 	if before != after {
 		t.Fatalf("HEAD moved from %q to %q; an empty delegated commit must never be created", before, after)
+	}
+}
+
+func TestRunGitCommitPreservesDeliveryNeedWhenHashLookupFails(t *testing.T) {
+	ctx := context.Background()
+	workspace := newGitCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(workspace, "delivery.txt"), []byte("needs publication\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original := runGitCommitCommandFn
+	t.Cleanup(func() { runGitCommitCommandFn = original })
+	runGitCommitCommandFn = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "rev-parse" && len(args) > 1 && args[1] == "HEAD" {
+			return "", errors.New("injected commit identity lookup failure")
+		}
+		return original(ctx, dir, args...)
+	}
+
+	result, err := RunGitCommit(ctx, GitCommitExecution{
+		Workspace: workspace,
+		Message:   "feat: keep delivery action",
+		Credential: ResolvedCredential{Identity: ResolvedIdentity{
+			Name: "Delivery Test", Email: "delivery@example.com",
+		}},
+	})
+	if err == nil {
+		t.Fatal("commit identity lookup unexpectedly succeeded")
+	}
+	if result.Status != "committed" || result.CommitMode != CommitModeLocal || result.PublicationEvidence != "not-published" {
+		t.Fatalf("result = %+v, want known local commit despite missing hash lookup", result)
 	}
 }
 
@@ -238,6 +275,9 @@ func TestRunGitPushPushesCurrentBranch(t *testing.T) {
 	if result.Status != "pushed" || result.Branch != "feat/current" {
 		t.Fatalf("result = %+v, want pushed on feat/current", result)
 	}
+	if result.PushEvidence != "updated" {
+		t.Fatalf("push evidence = %q, want updated from Git porcelain", result.PushEvidence)
+	}
 
 	local, err := runGitCommand(ctx, workspace, "rev-parse", "HEAD")
 	if err != nil {
@@ -249,6 +289,63 @@ func TestRunGitPushPushesCurrentBranch(t *testing.T) {
 	}
 	if strings.TrimSpace(local) != strings.TrimSpace(remoteRef) {
 		t.Fatalf("remote ref %q does not match local HEAD %q", remoteRef, local)
+	}
+
+	currentResult, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace})
+	if err != nil {
+		t.Fatalf("already-current push: %v", err)
+	}
+	if currentResult.PushEvidence != "already-current" {
+		t.Fatalf("already-current push evidence = %q, want already-current", currentResult.PushEvidence)
+	}
+}
+
+func TestRunGitPushClassifiesPorcelainAndUncertainResults(t *testing.T) {
+	ctx := context.Background()
+	workspace, _ := newGitPushRepoWithRemote(t, "feat/evidence", "main")
+	originalAuth := materializeGitAuthFn
+	originalPush := runGitPushCommandFn
+	t.Cleanup(func() {
+		materializeGitAuthFn = originalAuth
+		runGitPushCommandFn = originalPush
+	})
+	materializeGitAuthFn = func(context.Context, ResolvedCredential, string) ([]string, error) { return nil, nil }
+
+	cases := []struct {
+		name    string
+		output  string
+		pushErr error
+		want    string
+		wantErr bool
+	}{
+		{name: "new remote ref", output: "*\tHEAD:refs/heads/feat/evidence\t[new branch]\n", want: "updated"},
+		{name: "already current", output: "=\tHEAD:refs/heads/feat/evidence\t[up to date]\n", want: "already-current"},
+		{name: "rejected", output: "!\tHEAD:refs/heads/feat/evidence\t[rejected]\n", pushErr: errors.New("push failed"), want: "rejected", wantErr: true},
+		{name: "ambiguous transport failure", pushErr: errors.New("connection lost"), want: "uncertain", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotArgs []string
+			runGitPushCommandFn = func(_ context.Context, _ string, _ []string, args ...string) (string, error) {
+				gotArgs = append([]string(nil), args...)
+				return tc.output, tc.pushErr
+			}
+			result, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error=%t", err, tc.wantErr)
+			}
+			if result.PushEvidence != tc.want {
+				t.Fatalf("result = %+v, want evidence %q", result, tc.want)
+			}
+			if len(gotArgs) < 2 || gotArgs[1] != "--porcelain" {
+				t.Fatalf("push args = %v, want --porcelain machine-readable evidence", gotArgs)
+			}
+		})
+	}
+
+	failed, err := RunGitPush(ctx, GitPushExecution{})
+	if err == nil || failed.PushEvidence != "failed" {
+		t.Fatalf("preflight result = %+v, err=%v, want failed before publication", failed, err)
 	}
 }
 
@@ -517,7 +614,7 @@ func TestRunGitPushAPIDiscoveryBeatsStaleRemoteHeadAndIsolatesCredentials(t *tes
 	}
 	runGitPushCommandFn = func(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 		pushCalls++
-		return "", nil
+		return "*\tHEAD:refs/heads/feat/api-allowed\t[new branch]\n", nil
 	}
 	defer func() {
 		runGitCommitCommandFn = origRead

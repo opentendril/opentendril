@@ -35,6 +35,10 @@ type GitHandler struct {
 	registered []string
 }
 
+func writeGitDeliveryError(w http.ResponseWriter, err error, result any, status int) {
+	writeJSON(w, status, map[string]any{"error": err.Error(), "result": result})
+}
+
 // NewGitHandler creates the git REST surface over the shared Core.
 func NewGitHandler(coreSvc core.Core) *GitHandler {
 	return &GitHandler{core: coreSvc}
@@ -328,6 +332,10 @@ func (h *GitHandler) commit(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.core.GitCommit(r.Context(), req)
 	if err != nil {
+		if result.CommitMode != "" {
+			writeGitDeliveryError(w, err, result, http.StatusBadGateway)
+			return
+		}
 		writeCoreErr(w, err)
 		return
 	}
@@ -378,7 +386,11 @@ func (h *GitHandler) push(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.core.GitPush(r.Context(), req)
 	if err != nil {
-		writeCoreErr(w, err)
+		status := http.StatusBadGateway
+		if result.Status == "rejected" {
+			status = http.StatusConflict
+		}
+		writeGitDeliveryError(w, err, result, status)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

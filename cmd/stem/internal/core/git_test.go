@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,96 @@ func TestGitPushNotWired(t *testing.T) {
 	_, err := svc.GitPush(context.Background(), GitPushInput{Substrate: "core"})
 	if err == nil || !strings.Contains(err.Error(), "not wired") {
 		t.Fatalf("unwired git push error = %v, want a not-wired report", err)
+	}
+}
+
+func TestGitCommitDeliveryClassification(t *testing.T) {
+	cases := []struct {
+		name               string
+		port               GitCommitResult
+		portErr            error
+		wantStatus         string
+		wantMode           string
+		wantPublication    string
+		wantReconciliation string
+		wantDeliveryAction string
+		wantCommitHash     string
+	}{
+		{
+			name:       "local commit needs push",
+			port:       GitCommitResult{Status: "committed", CommitHash: "local-sha", EffectiveCommitMode: "local", PublicationEvidence: "not-published"},
+			wantStatus: "committed", wantMode: "local", wantPublication: "not-published", wantReconciliation: "not-required", wantDeliveryAction: "push", wantCommitHash: "local-sha",
+		},
+		{
+			name:       "api commit is already published",
+			port:       GitCommitResult{Status: "committed", CommitHash: "api-sha", EffectiveCommitMode: "api", PublicationEvidence: "confirmed", ReconciliationEvidence: "complete"},
+			wantStatus: "committed", wantMode: "api", wantPublication: "confirmed", wantReconciliation: "complete", wantDeliveryAction: "none", wantCommitHash: "api-sha",
+		},
+		{
+			name:       "api no-op is unchanged",
+			port:       GitCommitResult{Status: "nothing-to-commit", EffectiveCommitMode: "api", PublicationEvidence: "not-published"},
+			wantStatus: "nothing-to-commit", wantMode: "api", wantPublication: "unchanged", wantReconciliation: "not-required", wantDeliveryAction: "none",
+		},
+		{
+			name:       "published api commit with failed local reconciliation",
+			port:       GitCommitResult{Status: "failed", CommitHash: "api-sha", EffectiveCommitMode: "api", PublicationEvidence: "confirmed", ReconciliationEvidence: "failed"},
+			portErr:    errors.New("workspace reconciliation failed"),
+			wantStatus: "failed", wantMode: "api", wantPublication: "confirmed", wantReconciliation: "failed", wantDeliveryAction: "none", wantCommitHash: "api-sha",
+		},
+		{
+			name:       "ambiguous api publication remains unresolved",
+			port:       GitCommitResult{Status: "failed", EffectiveCommitMode: "api", PublicationEvidence: "uncertain", ReconciliationEvidence: "failed"},
+			portErr:    errors.New("publication outcome unresolved"),
+			wantStatus: "failed", wantMode: "api", wantPublication: "unknown", wantReconciliation: "failed", wantDeliveryAction: "verify-publication",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(nil).WithGit(GitOperations{
+				Commit: func(context.Context, GitCommitSpec) (GitCommitResult, error) { return tc.port, tc.portErr },
+			})
+			got, err := svc.GitCommit(context.Background(), GitCommitInput{Substrate: "core", Message: "feat: result"})
+			if (err != nil) != (tc.portErr != nil) {
+				t.Fatalf("error = %v, want error=%t", err, tc.portErr != nil)
+			}
+			if got.Status != tc.wantStatus || got.CommitMode != tc.wantMode || got.PublicationState != tc.wantPublication || got.ReconciliationState != tc.wantReconciliation || got.DeliveryAction != tc.wantDeliveryAction || got.CommitHash != tc.wantCommitHash {
+				t.Fatalf("result = %+v", got)
+			}
+		})
+	}
+}
+
+func TestGitPushDeliveryClassification(t *testing.T) {
+	cases := []struct {
+		name               string
+		evidence           string
+		portErr            error
+		wantStatus         string
+		wantPublication    string
+		wantDeliveryAction string
+	}{
+		{name: "remote updated", evidence: "updated", wantStatus: "pushed", wantPublication: "updated", wantDeliveryAction: "none"},
+		{name: "remote already current", evidence: "already-current", wantStatus: "pushed", wantPublication: "already-current", wantDeliveryAction: "none"},
+		{name: "rejected", evidence: "rejected", portErr: errors.New("rejected"), wantStatus: "rejected", wantPublication: "rejected", wantDeliveryAction: "correct-and-retry"},
+		{name: "failed before publication", evidence: "failed", portErr: errors.New("failed"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "retry-push"},
+		{name: "uncertain after invocation", evidence: "uncertain", portErr: errors.New("uncertain"), wantStatus: "uncertain", wantPublication: "unknown", wantDeliveryAction: "verify-publication"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(nil).WithGit(GitOperations{
+				Push: func(context.Context, GitPushSpec) (GitPushResult, error) {
+					return GitPushResult{Branch: "feat/result", PushEvidence: tc.evidence}, tc.portErr
+				},
+			})
+			got, err := svc.GitPush(context.Background(), GitPushInput{Substrate: "core"})
+			if (err != nil) != (tc.portErr != nil) {
+				t.Fatalf("error = %v, want error=%t", err, tc.portErr != nil)
+			}
+			if got.Status != tc.wantStatus || got.PublicationState != tc.wantPublication || got.DeliveryAction != tc.wantDeliveryAction {
+				t.Fatalf("result = %+v", got)
+			}
+		})
 	}
 }
 

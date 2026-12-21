@@ -45,6 +45,7 @@ type delegatedAPIGitForge struct {
 	materializeRefOn4xx   bool
 	createRefRequestID    string
 	ambiguousGraphQL      bool
+	failTargetRefReads    bool
 	ambiguousRefSpent     bool
 	ambiguousGQLSpent     bool
 	graphQLStatus         int
@@ -181,6 +182,10 @@ func (f *delegatedAPIGitForge) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		branch := strings.TrimPrefix(r.URL.Path, strings.SplitN(r.URL.Path, "/git/ref/heads/", 2)[0]+"/git/ref/heads/")
 		if branch == "feat/api" {
 			f.targetRefReadCalls++
+			if f.failTargetRefReads && f.graphQLCalls > 0 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 		}
 		if oid := f.refs[branch]; oid != "" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": oid, "type": "commit"}})
@@ -412,6 +417,9 @@ func TestDelegatedAPICommitCreatesAbsentFeatureBranchAndReconcilesWorkspace(t *t
 	if result.Status != "committed" || result.CommitHash == "" {
 		t.Fatalf("result = %+v, want an authoritative commit", result)
 	}
+	if result.CommitMode != CommitModeAPI || result.PublicationEvidence != "confirmed" || result.ReconciliationEvidence != "complete" {
+		t.Fatalf("delivery evidence = %+v, want API publication confirmed and reconciliation complete", result)
+	}
 	if f.startOID("feat/api") != result.CommitHash {
 		t.Fatalf("remote feature tip = %s, want %s", f.startOID("feat/api"), result.CommitHash)
 	}
@@ -435,6 +443,9 @@ func TestDelegatedAPICommitCreatesAbsentFeatureBranchAndReconcilesWorkspace(t *t
 	}
 	if push.Status != "pushed" || push.Branch != "feat/api" {
 		t.Fatalf("push = %+v, want successful push of the same branch", push)
+	}
+	if push.PushEvidence != "already-current" {
+		t.Fatalf("push evidence = %q, want already-current", push.PushEvidence)
 	}
 	if f.startOID("feat/api") != result.CommitHash || f.fake.commitCount != 1 {
 		t.Fatal("subsequent git.push changed the already-published commit")
@@ -720,8 +731,47 @@ func TestDelegatedAPICommitReconcilesAmbiguousCommitWithoutDuplicate(t *testing.
 	if result.CommitHash == "" || f.fake.graphQLCalls != 1 || f.fake.commitCount != 1 {
 		t.Fatalf("result = %+v; GraphQL calls:%d commits:%d, want one exact idempotent recovery", result, f.fake.graphQLCalls, f.fake.commitCount)
 	}
+	if result.PublicationEvidence != "confirmed" || result.ReconciliationEvidence != "complete" {
+		t.Fatalf("delivery evidence = %+v, want confirmed publication and complete reconciliation", result)
+	}
 	if status, statusErr := RunGitStatus(context.Background(), GitStatusExecution{Workspace: f.workspace.Path, ConfiguredBranch: "main"}); statusErr != nil || status.Head != result.CommitHash || !status.Clean {
 		t.Fatalf("post-commit status = %+v, err=%v", status, statusErr)
+	}
+}
+
+func TestDelegatedAPICommitPreservesUnresolvedPublicationUncertainty(t *testing.T) {
+	f := newDelegatedAPIGitFixture(t, "base")
+	f.fake.ambiguousGraphQL = true
+	f.fake.failTargetRefReads = true
+	result, err := RunGitCommit(context.Background(), f.execution("feat: unresolved response"))
+	if err == nil {
+		t.Fatal("commit reported success without authoritative publication evidence")
+	}
+	if result.CommitMode != CommitModeAPI || result.PublicationEvidence != "uncertain" || result.ReconciliationEvidence != "failed" {
+		t.Fatalf("result = %+v, want API mode with unresolved publication and failed reconciliation evidence", result)
+	}
+}
+
+func TestDelegatedAPICommitPreservesUncertaintyWhenPriorPublicationVerificationFails(t *testing.T) {
+	f := newDelegatedAPIGitFixture(t, "base")
+	execution := f.execution("feat: recover verify failure")
+	execution.Paths = []string{"keep.txt"}
+	if _, err := RunGitCommit(context.Background(), execution); err != nil {
+		t.Fatalf("initial delegated API commit: %v", err)
+	}
+	// The path-limited commit leaves unselected changes so the retry enters the
+	// existing-intent recovery path. Fail the authoritative remote ref read.
+	if err := os.WriteFile(filepath.Join(f.workspace.Path, "leftover.txt"), []byte("unselected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.failTargetRefReads = true
+
+	result, err := RunGitCommit(context.Background(), execution)
+	if err == nil {
+		t.Fatal("verification failure was not returned")
+	}
+	if result.PublicationEvidence != "uncertain" || result.ReconciliationEvidence != "failed" {
+		t.Fatalf("result = %+v, want unresolved prior publication evidence", result)
 	}
 }
 
@@ -767,8 +817,12 @@ func TestDelegatedAPICommitRecoversAfterLocalReconciliationFailure(t *testing.T)
 		return original(ctx, dir, env, args...)
 	}
 	t.Cleanup(func() { runGitAPICommitReconcileCommandFn = original })
-	if _, err := RunGitCommit(context.Background(), execution); err == nil {
+	partial, err := RunGitCommit(context.Background(), execution)
+	if err == nil {
 		t.Fatal("commit reported success despite local reconciliation failure")
+	}
+	if partial.Status != "failed" || partial.CommitHash == "" || partial.CommitMode != CommitModeAPI || partial.PublicationEvidence != "confirmed" || partial.ReconciliationEvidence != "failed" {
+		t.Fatalf("partial result = %+v, want confirmed publication preserved separately from failed local reconciliation", partial)
 	}
 	if f.fake.commitCount != 1 || f.fake.graphQLCalls != 1 {
 		t.Fatalf("first call mutations = GraphQL:%d commits:%d, want exactly one remote commit", f.fake.graphQLCalls, f.fake.commitCount)
