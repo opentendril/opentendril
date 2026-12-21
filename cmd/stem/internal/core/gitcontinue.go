@@ -120,6 +120,7 @@ const (
 	GitContinueWorkspaceRevalidationFailed  = "failed"
 	GitContinueAdvanceVerified              = "verified"
 	GitContinueAdvanceFailed                = "failed"
+	GitContinueAdvanceNotApplied            = "not-applied"
 )
 
 // DecideGitContinue is the sole deterministic state classifier for
