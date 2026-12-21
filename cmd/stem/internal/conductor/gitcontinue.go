@@ -52,14 +52,20 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 	substrate := strings.TrimSpace(execution.Substrate)
 	pollen := strings.TrimSpace(execution.Pollen)
 	branch := execution.Branch
-	if workspace == "" || repository == "" || substrate == "" || pollen == "" {
+	if repository == "" || substrate == "" {
 		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureSubstrateUnavailable)
+	}
+	if workspace == "" {
+		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureWorkspaceUnavailable)
+	}
+	if pollen == "" {
+		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureAuthorizationDenied)
 	}
 	if branch == "" || branch != strings.TrimSpace(branch) || strings.ContainsAny(branch, "\x00\r\n") || branch == "HEAD" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "refs/") || strings.Contains(branch, "@{") {
 		return core.GitContinueResult{}, errors.New("git.continue requires an exact branch name")
 	}
 	if _, err := os.Stat(workspace); err != nil {
-		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureSubstrateUnavailable)
+		return core.GitContinueResult{}, gitContinueError(core.GitContinueFailureWorkspaceUnavailable)
 	}
 	unlock, err := LockWorkspacePortable(ctx, workspace)
 	if err != nil {
@@ -247,7 +253,7 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 		evidence.LocalIsAncestor = localIsAncestor
 	}
 	decision = core.DecideGitContinue(evidence)
-	if !decision.Advance {
+	if !decision.NeedEvidence {
 		return decision.Result, nil
 	}
 
@@ -274,15 +280,22 @@ func runGitContinueWithHooks(ctx context.Context, execution GitContinueExecution
 
 	rechecked, recheckErr := inspectWorkspace(ctx, target, workspace)
 	currentHead := strings.TrimSpace(rechecked.Head)
-	if recheckErr != nil || !rechecked.WorkspaceVerified || !rechecked.BranchOwned || !rechecked.CleanKnown {
+	if recheckErr != nil || !rechecked.WorkspaceVerified || !rechecked.BranchOwned || !rechecked.CleanKnown || !validGitFetchOID(currentHead) {
 		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationFailed
-	} else if rechecked.CurrentBranch != branch || currentHead != previousHead || !rechecked.Clean || rechecked.FruitState == FruitStateMerged {
-		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationChanged
+		evidence.CleanKnown = false
+		evidence.Clean = false
+		evidence.ResultingHead = ""
 	} else {
-		evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationSame
+		evidence.CleanKnown = rechecked.CleanKnown
+		evidence.Clean = rechecked.Clean
+		evidence.ResultingHead = currentHead
+		evidence.TerminalMerged = rechecked.FruitState == FruitStateMerged
+		if rechecked.CurrentBranch != branch || currentHead != previousHead || !rechecked.Clean || evidence.TerminalMerged {
+			evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationChanged
+		} else {
+			evidence.WorkspaceRevalidation = core.GitContinueWorkspaceRevalidationSame
+		}
 	}
-	evidence.TerminalMerged = rechecked.FruitState == FruitStateMerged
-	evidence.ResultingHead = currentHead
 	decision = core.DecideGitContinue(evidence)
 	if !decision.Advance {
 		return decision.Result, nil

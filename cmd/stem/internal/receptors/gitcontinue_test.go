@@ -110,29 +110,47 @@ func TestGitContinueMCPProjectsExactGrantAndRedactsTypedErrors(t *testing.T) {
 			t.Fatalf("wrong grant result isError=%v calls=%d", isError, calls.Load())
 		}
 	})
-	t.Run("typed failure is bounded", func(t *testing.T) {
-		failure := core.GitContinueError{Category: core.GitContinueFailureRemoteIdentityMismatch}
-		_, mcp, calls := newGitContinueAdapterFixtures(t, core.CapGitContinue, "demo", failure)
-		text, isError := mcpCallTool(t, mcp, "gitContinue", args)
-		if !isError || calls.Load() != 1 || !strings.Contains(text, core.GitContinueFailureRemoteIdentityMismatch) {
-			t.Fatalf("failure result isError=%v calls=%d text=%s", isError, calls.Load(), text)
-		}
-		for _, forbidden := range []string{"/home/", "https://", "token", "stderr"} {
-			if strings.Contains(strings.ToLower(text), forbidden) {
-				t.Fatalf("failure disclosed %q: %s", forbidden, text)
+	for _, category := range []string{
+		core.GitContinueFailureRemoteIdentityMismatch,
+		core.GitContinueFailureSubstrateUnavailable,
+		core.GitContinueFailureWorkspaceUnavailable,
+		core.GitContinueFailureOwnershipUnverified,
+		core.GitContinueFailureTerminalMerged,
+	} {
+		t.Run("typed failure "+category+" is bounded", func(t *testing.T) {
+			failure := core.GitContinueError{Category: category}
+			_, mcp, calls := newGitContinueAdapterFixtures(t, core.CapGitContinue, "demo", failure)
+			text, isError := mcpCallTool(t, mcp, "gitContinue", args)
+			if !isError || calls.Load() != 1 || !strings.Contains(text, category) {
+				t.Fatalf("failure result isError=%v calls=%d text=%s", isError, calls.Load(), text)
 			}
-		}
-	})
+			for _, forbidden := range []string{"/home/", "https://", "token", "stderr"} {
+				if strings.Contains(strings.ToLower(text), forbidden) {
+					t.Fatalf("failure disclosed %q: %s", forbidden, text)
+				}
+			}
+		})
+	}
 }
 
 func TestGitContinueRESTMapsTypedFailureWithoutDiagnostics(t *testing.T) {
-	failure := core.GitContinueError{Category: core.GitContinueFailureRemoteIdentityMismatch}
-	mux, _, calls := newGitContinueAdapterFixtures(t, core.CapGitContinue, "demo", failure)
-	response := gitContinueRESTRequest(mux, `{"substrate":"demo","branch":"feat/leaf"}`, "continue-pollen")
-	if response.Code != http.StatusConflict || calls.Load() != 1 {
-		t.Fatalf("status=%d calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
-	}
-	if strings.TrimSpace(response.Body.String()) != failure.Error() {
-		t.Fatalf("REST surfaced unsafe/inconsistent error: %q", response.Body.String())
+	for _, category := range []string{
+		core.GitContinueFailureRemoteIdentityMismatch,
+		core.GitContinueFailureSubstrateUnavailable,
+		core.GitContinueFailureWorkspaceUnavailable,
+		core.GitContinueFailureOwnershipUnverified,
+		core.GitContinueFailureTerminalMerged,
+	} {
+		t.Run(category, func(t *testing.T) {
+			failure := core.GitContinueError{Category: category}
+			mux, _, calls := newGitContinueAdapterFixtures(t, core.CapGitContinue, "demo", failure)
+			response := gitContinueRESTRequest(mux, `{"substrate":"demo","branch":"feat/leaf"}`, "continue-pollen")
+			if response.Code != http.StatusConflict || calls.Load() != 1 {
+				t.Fatalf("status=%d calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
+			}
+			if strings.TrimSpace(response.Body.String()) != failure.Error() {
+				t.Fatalf("REST surfaced unsafe/inconsistent error: %q", response.Body.String())
+			}
+		})
 	}
 }

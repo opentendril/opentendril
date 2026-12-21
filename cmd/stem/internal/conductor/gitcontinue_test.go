@@ -292,6 +292,27 @@ func TestRunGitContinueVerifiesRemoteAndRevalidatesWorkspaceBeforeAdvance(t *tes
 			t.Fatalf("workspace moved despite concurrent dirty content: HEAD=%s remote=%s", got, remoteHead)
 		}
 	})
+	t.Run("workspace revalidation unavailable", func(t *testing.T) {
+		f := newGitContinueFixture(t)
+		execution := f.execution()
+		calls := 0
+		result, err := runGitContinueWithHooks(context.Background(), execution, gitContinueHooks{
+			allowFileTransport: true,
+			inspectWorkspace: func(ctx context.Context, target DelegatedWorkspaceTarget, path string) (DelegatedWorkspaceReport, error) {
+				calls++
+				if calls == 3 {
+					return DelegatedWorkspaceReport{}, errors.New("workspace revalidation unavailable")
+				}
+				return inspectDelegatedWorkspaceUnlocked(ctx, target, path)
+			},
+		})
+		if err != nil || result.Outcome != "workspace-revalidation-failed" || result.Clean || result.ResultingHead != "" {
+			t.Fatalf("unavailable workspace revalidation result = %+v, %v", result, err)
+		}
+		if calls != 3 {
+			t.Fatalf("workspace inspection calls = %d, want initial, preflight, and revalidation", calls)
+		}
+	})
 	t.Run("merged branch", func(t *testing.T) {
 		f := newGitContinueFixture(t)
 		execution := f.execution()

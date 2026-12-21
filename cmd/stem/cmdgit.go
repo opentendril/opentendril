@@ -177,7 +177,10 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 	return core.GitOperations{
 		Continue: func(ctx context.Context, spec core.GitContinueSpec) (core.GitContinueResult, error) {
 			workspace, substrateSpec, err := resolveExistingGitContinueWorkspace(ctx, spec.Substrate, substratesConfig)
-			if err != nil || substrateSpec == nil {
+			if err != nil {
+				return core.GitContinueResult{}, err
+			}
+			if substrateSpec == nil {
 				return core.GitContinueResult{}, core.GitContinueError{Category: core.GitContinueFailureSubstrateUnavailable}
 			}
 			commitMode, err := conductor.ResolveSubstrateCommitMode(*substrateSpec, substratesConfig)
@@ -553,26 +556,36 @@ func resolveExistingGitContinueWorkspace(ctx context.Context, substrate string, 
 	name := strings.TrimSpace(substrate)
 	substrateSpec, configured := conductor.ResolveSubstrate(name, substratesConfig)
 	if !configured || substrateSpec == nil {
-		return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("git.continue requires a configured named Substrate")
+		return conductor.DelegatedWorkspace{}, nil, core.GitContinueError{Category: core.GitContinueFailureSubstrateUnavailable}
 	}
 	repository, err := conductor.ResolveSubstrateWorkspace(name, substrateSpec)
 	if err != nil {
-		return conductor.DelegatedWorkspace{}, nil, err
+		return conductor.DelegatedWorkspace{}, nil, core.GitContinueError{Category: core.GitContinueFailureSubstrateUnavailable}
 	}
 	pollen := core.PollenFromContext(ctx)
 	if strings.TrimSpace(pollen) == "" {
-		return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("git.continue requires an authorized Pollen")
+		return conductor.DelegatedWorkspace{}, nil, core.GitContinueError{Category: core.GitContinueFailureAuthorizationDenied}
 	}
 	workspace, err := conductor.ResolveDelegatedWorkspaceWithModeAndDefaultBranch(
 		ctx, name, repository, pollen, conductor.ResolvedCredential{}, conductor.ExistingDelegatedWorkspaceOnly, substrateSpec.Branch,
 	)
 	if err != nil {
-		if errors.Is(err, conductor.ErrDelegatedWorkspaceAbsent) {
-			return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("delegated workspace is absent")
-		}
-		return conductor.DelegatedWorkspace{}, nil, err
+		return conductor.DelegatedWorkspace{}, nil, classifyGitContinueWorkspaceResolutionError(err)
 	}
 	return workspace, substrateSpec, nil
+}
+
+func classifyGitContinueWorkspaceResolutionError(err error) core.GitContinueError {
+	switch {
+	case errors.Is(err, conductor.ErrDelegatedWorkspaceAbsent):
+		return core.GitContinueError{Category: core.GitContinueFailureWorkspaceUnavailable}
+	case errors.Is(err, conductor.ErrDelegatedWorkspaceOwnershipUnverified):
+		return core.GitContinueError{Category: core.GitContinueFailureOwnershipUnverified}
+	case errors.Is(err, conductor.ErrDelegatedWorkspaceTerminalMerged):
+		return core.GitContinueError{Category: core.GitContinueFailureTerminalMerged}
+	default:
+		return core.GitContinueError{Category: core.GitContinueFailureWorkspaceUnverified}
+	}
 }
 
 // resolveExistingGitApplyWorkspace accepts only an explicitly configured

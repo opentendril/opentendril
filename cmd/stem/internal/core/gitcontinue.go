@@ -47,7 +47,10 @@ const maxGitContinueBranchBytes = 255
 
 const (
 	GitContinueFailureAuthorizationDenied    = "authorization-denied"
-	GitContinueFailureSubstrateUnavailable   = "substrate-or-workspace-unavailable"
+	GitContinueFailureSubstrateUnavailable   = "substrate-unavailable"
+	GitContinueFailureWorkspaceUnavailable   = "workspace-unavailable"
+	GitContinueFailureOwnershipUnverified    = "ownership-unverified"
+	GitContinueFailureTerminalMerged         = "terminal-merged"
 	GitContinueFailureWorkspaceUnverified    = "workspace-unverified"
 	GitContinueFailureRemoteIdentityMismatch = "remote-identity-mismatch"
 	GitContinueFailureRemoteUnavailable      = "remote-branch-unavailable"
@@ -134,7 +137,7 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 		VerifiedRemoteHead: e.VerifiedRemoteHead, ResultingHead: e.ResultingHead,
 		Clean: e.CleanKnown && e.Clean, CommitMode: e.CommitMode,
 	}
-	if result.ResultingHead == "" {
+	if result.ResultingHead == "" && e.WorkspaceRevalidation == "" {
 		result.ResultingHead = e.PreviousHead
 	}
 	decision := GitContinueDecision{Result: result}
@@ -186,6 +189,17 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 	if e.RemoteRevalidation == GitContinueRevalidationChanged {
 		return finish("refused", "remote-changed", "remote-branch-changed-after-evidence-acquisition")
 	}
+	if e.RemoteRevalidation == GitContinueRevalidationFailed {
+		return finish("refused", "remote-revalidation-failed", "remote-branch-could-not-be-revalidated")
+	}
+	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationChanged {
+		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
+	}
+	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationFailed {
+		decision.Result.Clean = false
+		decision.Result.ResultingHead = ""
+		return finish("refused", "workspace-revalidation-failed", "workspace-identity-branch-head-or-cleanliness-could-not-be-reverified")
+	}
 	if e.PreviousHead == e.VerifiedRemoteHead {
 		decision.Result.Status = "completed"
 		decision.Result.Outcome = "current"
@@ -205,12 +219,16 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 		decision.Result.Clean = false
 		return finish("completed", "dirty", "workspace-has-staged-unstaged-untracked-or-ignored-content")
 	}
-	if e.RemoteRevalidation == GitContinueRevalidationFailed {
-		return finish("refused", "remote-revalidation-failed", "remote-branch-could-not-be-revalidated")
+	if (e.RemoteRevalidation != "" && e.RemoteRevalidation != GitContinueRevalidationSame) ||
+		(e.WorkspaceRevalidation != "" && e.WorkspaceRevalidation != GitContinueWorkspaceRevalidationSame) {
+		return finish("refused", "revalidation-failed", "remote-or-workspace-revalidation-evidence-is-invalid")
 	}
-	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationChanged ||
-		e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationFailed {
-		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
+	if e.RemoteRevalidation != GitContinueRevalidationSame ||
+		e.WorkspaceRevalidation != GitContinueWorkspaceRevalidationSame {
+		decision.NeedEvidence = true
+		decision.Result.Status = "pending"
+		decision.Result.Outcome = "revalidation-pending"
+		return decision
 	}
 	if e.Advancement == GitContinueAdvanceFailed {
 		return finish("uncertain", "advance-unverified", "resulting-branch-head-index-or-working-tree-could-not-be-verified")
@@ -225,15 +243,9 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 		decision.Result.Clean = true
 		return decision
 	}
-	if e.RemoteRevalidation != "" && e.RemoteRevalidation != GitContinueRevalidationSame {
-		return finish("refused", "remote-revalidation-failed", "remote-branch-could-not-be-revalidated")
-	}
-	if e.WorkspaceRevalidation != "" && e.WorkspaceRevalidation != GitContinueWorkspaceRevalidationSame {
-		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
-	}
 	decision.Advance = true
 	decision.Result.Status = "pending"
-	decision.Result.Outcome = "advance-eligible"
+	decision.Result.Outcome = "advance-authorized"
 	return decision
 }
 

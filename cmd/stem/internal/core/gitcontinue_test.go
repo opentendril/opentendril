@@ -177,13 +177,57 @@ func TestDecideGitContinueDistinguishesRemoteRevalidationAndTerminalEvidence(t *
 }
 
 func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
-	evidence := validGitContinueEvidenceForDecisionTest()
-	decision := DecideGitContinue(evidence)
-	if !decision.Advance || decision.Result.Outcome != "advance-eligible" {
-		t.Fatalf("eligible decision = %+v", decision)
+	t.Run("missing revalidation requests evidence but grants no authority", func(t *testing.T) {
+		decision := DecideGitContinue(validGitContinueEvidenceForDecisionTest())
+		if decision.Advance || !decision.NeedEvidence || decision.Result.Outcome != "revalidation-pending" {
+			t.Fatalf("missing revalidation decision = %+v", decision)
+		}
+	})
+	t.Run("incomplete revalidation grants no authority", func(t *testing.T) {
+		evidence := validGitContinueEvidenceForDecisionTest()
+		evidence.RemoteRevalidation = GitContinueRevalidationSame
+		decision := DecideGitContinue(evidence)
+		if decision.Advance || !decision.NeedEvidence || decision.Result.Outcome != "revalidation-pending" {
+			t.Fatalf("incomplete revalidation decision = %+v", decision)
+		}
+	})
+	for _, test := range []struct {
+		name        string
+		remote      string
+		workspace   string
+		wantOutcome string
+		wantHead    string
+		wantClean   bool
+	}{
+		{name: "remote failed", remote: GitContinueRevalidationFailed, workspace: GitContinueWorkspaceRevalidationSame, wantOutcome: "remote-revalidation-failed", wantHead: "1111111111111111111111111111111111111111", wantClean: true},
+		{name: "workspace failed", remote: GitContinueRevalidationSame, workspace: GitContinueWorkspaceRevalidationFailed, wantOutcome: "workspace-revalidation-failed"},
+		{name: "remote changed", remote: GitContinueRevalidationChanged, workspace: GitContinueWorkspaceRevalidationSame, wantOutcome: "remote-changed", wantHead: "1111111111111111111111111111111111111111", wantClean: true},
+		{name: "workspace changed", remote: GitContinueRevalidationSame, workspace: GitContinueWorkspaceRevalidationChanged, wantOutcome: "workspace-changed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			evidence := validGitContinueEvidenceForDecisionTest()
+			evidence.RemoteRevalidation = test.remote
+			evidence.WorkspaceRevalidation = test.workspace
+			evidence.ResultingHead = ""
+			if test.workspace == GitContinueWorkspaceRevalidationChanged {
+				evidence.Clean = false
+			}
+			decision := DecideGitContinue(evidence)
+			if decision.Advance || decision.NeedEvidence || decision.Result.Outcome != test.wantOutcome {
+				t.Fatalf("decision = %+v, want no authority and outcome %q", decision, test.wantOutcome)
+			}
+			if decision.Result.ResultingHead != test.wantHead || decision.Result.Clean != test.wantClean {
+				t.Fatalf("failed revalidation reported head/clean = %q/%t, want %q/%t", decision.Result.ResultingHead, decision.Result.Clean, test.wantHead, test.wantClean)
+			}
+		})
 	}
+	evidence := validGitContinueEvidenceForDecisionTest()
 	evidence.RemoteRevalidation = GitContinueRevalidationSame
 	evidence.WorkspaceRevalidation = GitContinueWorkspaceRevalidationSame
+	decision := DecideGitContinue(evidence)
+	if !decision.Advance || decision.NeedEvidence || decision.Result.Outcome != "advance-authorized" {
+		t.Fatalf("fully revalidated decision = %+v", decision)
+	}
 	evidence.Advancement = GitContinueAdvanceNotApplied
 	interrupted := DecideGitContinue(evidence).Result
 	if interrupted.Status != "refused" || interrupted.Outcome != "advance-interrupted" {
