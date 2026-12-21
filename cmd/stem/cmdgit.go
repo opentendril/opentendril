@@ -300,9 +300,12 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 			if err != nil {
 				return core.GitCommitResult{}, err
 			}
-			commitMode, err := conductor.ResolveSubstrateCommitMode(*substrateSpec, substratesConfig)
-			if err != nil {
-				return core.GitCommitResult{}, err
+			commitMode := conductor.CommitModeLocal
+			if substrateSpec != nil {
+				commitMode, err = conductor.ResolveSubstrateCommitMode(*substrateSpec, substratesConfig)
+				if err != nil {
+					return core.GitCommitResult{}, err
+				}
 			}
 			credential.CommitMode = commitMode
 
@@ -329,17 +332,17 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 		Push: func(ctx context.Context, spec core.GitPushSpec) (core.GitPushResult, error) {
 			workspace, substrateSpec, err := resolveGitWorkspace(ctx, spec.Substrate, substratesConfig)
 			if err != nil {
-				return core.GitPushResult{}, err
+				return core.GitPushResult{PushEvidence: "correction-required"}, fmt.Errorf("git push Substrate workspace could not be resolved")
 			}
 			unlock, err := conductor.LockWorkspacePortable(ctx, workspace.Path)
 			if err != nil {
-				return core.GitPushResult{}, err
+				return core.GitPushResult{PushEvidence: "retryable"}, fmt.Errorf("git push workspace is temporarily unavailable")
 			}
 			defer unlock()
 
 			credential, configuredBranch, _, err := gitSubstrateSettings(substrateSpec, substratesConfig)
 			if err != nil {
-				return core.GitPushResult{}, err
+				return core.GitPushResult{PushEvidence: "correction-required"}, fmt.Errorf("git push credential settings could not be resolved")
 			}
 
 			result, err := conductor.RunGitPush(ctx, conductor.GitPushExecution{

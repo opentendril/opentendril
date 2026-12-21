@@ -44,6 +44,32 @@ func TestGitDeliveryErrorEncodingPreservesStructuredResult(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:   "deterministic push refusal",
+			result: core.GitPushResult{Status: "failed", Branch: "main", PublicationState: "not-published", DeliveryAction: "correct-request"},
+			check: func(t *testing.T, raw json.RawMessage) {
+				var got core.GitPushResult
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != "failed" || got.PublicationState != "not-published" || got.DeliveryAction != "correct-request" {
+					t.Fatalf("result = %+v", got)
+				}
+			},
+		},
+		{
+			name:   "genuinely retryable push refusal",
+			result: core.GitPushResult{Status: "failed", Branch: "feat/push", PublicationState: "not-published", DeliveryAction: "retry-push"},
+			check: func(t *testing.T, raw json.RawMessage) {
+				var got core.GitPushResult
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != "failed" || got.PublicationState != "not-published" || got.DeliveryAction != "retry-push" {
+					t.Fatalf("result = %+v", got)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {

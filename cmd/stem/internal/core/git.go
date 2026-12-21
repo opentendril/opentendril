@@ -723,10 +723,12 @@ func classifyGitCommitResult(result GitCommitResult, runErr error) GitCommitResu
 // the injected execution port.
 func (s *Service) GitPush(ctx context.Context, in GitPushInput) (GitPushResult, error) {
 	if s.git.Push == nil {
-		return GitPushResult{}, fmt.Errorf("git.push is not wired: construct the Core with WithGit(GitOperations{Push: …})")
+		err := fmt.Errorf("git.push is not wired: construct the Core with WithGit(GitOperations{Push: …})")
+		return classifyGitPushResult(GitPushResult{PushEvidence: "correction-required"}, err), err
 	}
 	if strings.TrimSpace(in.Substrate) == "" {
-		return GitPushResult{}, fmt.Errorf("substrate is required")
+		err := fmt.Errorf("substrate is required")
+		return classifyGitPushResult(GitPushResult{PushEvidence: "correction-required"}, err), err
 	}
 	spec := GitPushSpec{
 		Substrate: strings.TrimSpace(in.Substrate),
@@ -755,20 +757,21 @@ func classifyGitPushResult(result GitPushResult, runErr error) GitPushResult {
 		result.Status = "uncertain"
 		result.PublicationState = "unknown"
 		result.DeliveryAction = "verify-publication"
-	case "failed":
+	case "correction-required", "failed":
+		result.Status = "failed"
+		result.PublicationState = "not-published"
+		result.DeliveryAction = "correct-request"
+	case "retryable":
 		result.Status = "failed"
 		result.PublicationState = "not-published"
 		result.DeliveryAction = "retry-push"
 	default:
-		if runErr != nil {
-			result.Status = "failed"
-			result.PublicationState = "not-published"
-			result.DeliveryAction = "retry-push"
-		} else {
-			result.Status = "uncertain"
-			result.PublicationState = "unknown"
-			result.DeliveryAction = "verify-publication"
-		}
+		// The port supplied no bounded evidence. Once execution may have
+		// started, Core cannot claim definite non-publication or recommend a
+		// blind replay, regardless of the raw error text.
+		result.Status = "uncertain"
+		result.PublicationState = "unknown"
+		result.DeliveryAction = "verify-publication"
 	}
 	return result
 }

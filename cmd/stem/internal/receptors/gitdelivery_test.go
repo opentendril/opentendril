@@ -113,3 +113,89 @@ func TestGitPushDeliveryErrorIsStructuredAcrossRESTAndMCP(t *testing.T) {
 		t.Fatalf("MCP envelope = %+v, want the same uncertain push evidence as REST", mcpEnvelope)
 	}
 }
+
+func TestGitPushDeliveryOutcomesMatchAcrossRESTAndMCP(t *testing.T) {
+	cases := []struct {
+		name               string
+		evidence           string
+		portErr            error
+		wantStatus         string
+		wantPublication    string
+		wantDeliveryAction string
+		wantHTTPStatus     int
+	}{
+		{name: "updated", evidence: "updated", wantStatus: "pushed", wantPublication: "updated", wantDeliveryAction: "none", wantHTTPStatus: http.StatusOK},
+		{name: "already current", evidence: "already-current", wantStatus: "pushed", wantPublication: "already-current", wantDeliveryAction: "none", wantHTTPStatus: http.StatusOK},
+		{name: "rejected", evidence: "rejected", portErr: errors.New("branch needs correction"), wantStatus: "rejected", wantPublication: "rejected", wantDeliveryAction: "correct-and-retry", wantHTTPStatus: http.StatusConflict},
+		{name: "deterministic refusal", evidence: "correction-required", portErr: errors.New("request needs correction"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "correct-request", wantHTTPStatus: http.StatusBadGateway},
+		{name: "safe retry", evidence: "retryable", portErr: errors.New("push was not started"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "retry-push", wantHTTPStatus: http.StatusBadGateway},
+		{name: "uncertain", evidence: "uncertain", portErr: errors.New("verify the remote"), wantStatus: "uncertain", wantPublication: "unknown", wantDeliveryAction: "verify-publication", wantHTTPStatus: http.StatusBadGateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := core.NewService(nil).WithGit(core.GitOperations{
+				Push: func(context.Context, core.GitPushSpec) (core.GitPushResult, error) {
+					return core.GitPushResult{Branch: "feat/push", PushEvidence: tc.evidence}, tc.portErr
+				},
+			})
+			want := core.GitPushResult{
+				Status: tc.wantStatus, Branch: "feat/push", PublicationState: tc.wantPublication,
+				DeliveryAction: tc.wantDeliveryAction,
+			}
+
+			mux := http.NewServeMux()
+			NewGitHandler(service).Register(mux, nil)
+			restRecorder := httptest.NewRecorder()
+			mux.ServeHTTP(restRecorder, httptest.NewRequest(http.MethodPost, "/v1/git/push", strings.NewReader(gitPushBody)))
+			if restRecorder.Code != tc.wantHTTPStatus {
+				t.Fatalf("REST status = %d, want %d: %s", restRecorder.Code, tc.wantHTTPStatus, restRecorder.Body.String())
+			}
+			var restResult core.GitPushResult
+			if tc.portErr != nil {
+				var envelope struct {
+					Error  string             `json:"error"`
+					Result core.GitPushResult `json:"result"`
+				}
+				if err := json.Unmarshal(restRecorder.Body.Bytes(), &envelope); err != nil {
+					t.Fatalf("decode REST error envelope: %v", err)
+				}
+				if envelope.Error == "" {
+					t.Fatal("REST error envelope omitted its error field")
+				}
+				restResult = envelope.Result
+			} else if err := json.Unmarshal(restRecorder.Body.Bytes(), &restResult); err != nil {
+				t.Fatalf("decode REST result: %v", err)
+			}
+			if restResult != want {
+				t.Fatalf("REST result = %+v, want %+v", restResult, want)
+			}
+
+			grant := core.DelegationGrant{Pollen: "delivery-pollen", OperationClasses: []string{core.CapGitPush}, Substrates: []string{"core"}}
+			gate := &DelegationGate{Authorizer: core.NewDelegationAuthorizer([]core.DelegationGrant{grant})}
+			mcp := NewMCPHandler().WithCore(service).WithDelegation(gate, "delivery-pollen")
+			mcpText, isError := mcpCallTool(t, mcp, core.CapGitPush, map[string]any{"substrate": "core", "branch": "feat/push"})
+			if isError != (tc.portErr != nil) {
+				t.Fatalf("MCP isError = %t, want %t: %s", isError, tc.portErr != nil, mcpText)
+			}
+			var mcpResult core.GitPushResult
+			if tc.portErr != nil {
+				var envelope struct {
+					Error  string             `json:"error"`
+					Result core.GitPushResult `json:"result"`
+				}
+				if err := json.Unmarshal([]byte(mcpText), &envelope); err != nil {
+					t.Fatalf("decode MCP error envelope: %v; body=%q", err, mcpText)
+				}
+				if envelope.Error == "" {
+					t.Fatal("MCP error envelope omitted its error field")
+				}
+				mcpResult = envelope.Result
+			} else if err := json.Unmarshal([]byte(mcpText), &mcpResult); err != nil {
+				t.Fatalf("decode MCP result: %v; body=%q", err, mcpText)
+			}
+			if mcpResult != want {
+				t.Fatalf("MCP result = %+v, want %+v", mcpResult, want)
+			}
+		})
+	}
+}

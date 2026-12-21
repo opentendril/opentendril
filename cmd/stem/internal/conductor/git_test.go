@@ -344,8 +344,106 @@ func TestRunGitPushClassifiesPorcelainAndUncertainResults(t *testing.T) {
 	}
 
 	failed, err := RunGitPush(ctx, GitPushExecution{})
-	if err == nil || failed.PushEvidence != "failed" {
+	if err == nil || failed.PushEvidence != "correction-required" {
 		t.Fatalf("preflight result = %+v, err=%v, want failed before publication", failed, err)
+	}
+}
+
+func TestParseGitPushPorcelainRequiresExactSingleDestinationRecord(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{name: "exact updated record", output: "*\tHEAD:refs/heads/feat/target\t[new branch]\n", want: "updated"},
+		{name: "exact rejected record among diagnostics", output: "remote says refs/heads/feat/target-extra\n!\tHEAD:refs/heads/feat/target\t[rejected]\n", want: "rejected"},
+		{name: "substring target is not evidence", output: "!\tHEAD:refs/heads/feat/target-extra\t[rejected]\n", want: ""},
+		{name: "wrong source is not evidence", output: "*\trefs/heads/other:refs/heads/feat/target\t[new branch]\n", want: ""},
+		{name: "arbitrary diagnostic line is not evidence", output: "push rejected for refs/heads/feat/target\n", want: ""},
+		{name: "conflicting duplicate records are inconclusive", output: "*\tHEAD:refs/heads/feat/target\t[new branch]\n!\tHEAD:refs/heads/feat/target\t[rejected]\n", want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := parseGitPushPorcelain(test.output, "feat/target"); got != test.want {
+				t.Fatalf("evidence = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRunGitPushRealNonFastForwardRejectionPreservesPorcelainEvidence(t *testing.T) {
+	ctx := context.Background()
+	workspace, remote := newGitPushRepoWithRemote(t, "feat/rejected", "main")
+	if _, err := runGitCommand(ctx, workspace, "push", "origin", "HEAD:refs/heads/feat/rejected"); err != nil {
+		t.Fatalf("seed remote branch: %v", err)
+	}
+	if _, err := runGitCommand(ctx, workspace, "commit", "--allow-empty", "-m", "local advance"); err != nil {
+		t.Fatalf("create local advance: %v", err)
+	}
+
+	diverged := t.TempDir()
+	for _, args := range [][]string{
+		{"clone", "--no-checkout", remote, "."},
+		{"checkout", "-b", "feat/rejected", "refs/remotes/origin/feat/rejected"},
+		{"config", "user.name", "Remote Tester"},
+		{"config", "user.email", "remote@example.invalid"},
+		{"commit", "--allow-empty", "-m", "remote advance"},
+		{"push", "--force", "origin", "HEAD:refs/heads/feat/rejected"},
+	} {
+		if _, err := runGitCommand(ctx, diverged, args...); err != nil {
+			t.Fatalf("diverge remote with git %v: %v", args, err)
+		}
+	}
+	remoteBefore, err := runGitCommand(ctx, remote, "rev-parse", "refs/heads/feat/rejected")
+	if err != nil {
+		t.Fatalf("inspect divergent remote: %v", err)
+	}
+
+	// Keep the production command runner intact: the rejected porcelain record
+	// is emitted by a real Git push to the disposable bare remote.
+	result, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace})
+	if err == nil || result.PushEvidence != "rejected" || result.Status != "" {
+		t.Fatalf("result = %+v, err=%v; want a real rejected push with porcelain evidence", result, err)
+	}
+	remoteAfter, readErr := runGitCommand(ctx, remote, "rev-parse", "refs/heads/feat/rejected")
+	if readErr != nil || strings.TrimSpace(remoteAfter) != strings.TrimSpace(remoteBefore) {
+		t.Fatalf("remote ref after rejection = %q, err=%v; want unchanged %q", strings.TrimSpace(remoteAfter), readErr, strings.TrimSpace(remoteBefore))
+	}
+}
+
+func TestRunGitPushCommandKeepsStdoutAndStderrSeparate(t *testing.T) {
+	bin := t.TempDir()
+	gitPath := filepath.Join(bin, "git")
+	script := "#!/bin/sh\nprintf '!\\tHEAD:refs/heads/feat/target\\t[rejected]\\n'\nprintf 'credential=do-not-forward\\n' >&2\nexit 1\n"
+	if err := os.WriteFile(gitPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	output, err := runGitPushCommand(context.Background(), t.TempDir(), nil, "push", "--porcelain")
+	if err == nil || !strings.Contains(output, "HEAD:refs/heads/feat/target") {
+		t.Fatalf("stdout = %q, err=%v; want retained porcelain stdout and non-zero status", output, err)
+	}
+	if strings.Contains(err.Error(), "do-not-forward") || strings.Contains(err.Error(), "credential=") {
+		t.Fatalf("push error exposed stderr diagnostics: %v", err)
+	}
+}
+
+func TestRunGitPushCommandBoundsPorcelainOutput(t *testing.T) {
+	bin := t.TempDir()
+	gitPath := filepath.Join(bin, "git")
+	script := "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 200 ]; do printf '%512s' x; i=$((i + 1)); done\nprintf '\\tHEAD:refs/heads/feat/target\\t[new branch]\\n'\nexit 1\n"
+	if err := os.WriteFile(gitPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	output, err := runGitPushCommand(context.Background(), t.TempDir(), nil, "push", "--porcelain")
+	var commandErr *gitPushCommandError
+	if !errors.As(err, &commandErr) || !commandErr.outputTruncated {
+		t.Fatalf("output length = %d, command error = %+v, err = %v; want bounded-output error", len(output), commandErr, err)
+	}
+	if len(output) != maxGitPushStdoutBytes {
+		t.Fatalf("retained stdout length = %d, want cap %d", len(output), maxGitPushStdoutBytes)
 	}
 }
 
@@ -540,7 +638,7 @@ func TestRunGitPushRefusesDefaultUnresolvedAndMalformedTargets(t *testing.T) {
 				runGitPushCommandFn = origPush
 			}()
 
-			_, err := RunGitPush(ctx, GitPushExecution{
+			result, err := RunGitPush(ctx, GitPushExecution{
 				Workspace:        workspace,
 				Branch:           tc.targetBranch,
 				ConfiguredBranch: tc.configuredBranch,
@@ -548,6 +646,9 @@ func TestRunGitPushRefusesDefaultUnresolvedAndMalformedTargets(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatalf("expected refusal for case %q, got nil", tc.name)
+			}
+			if result.PushEvidence != "correction-required" {
+				t.Fatalf("result = %+v; deterministic refusal must require correction", result)
 			}
 			for _, want := range tc.wantErrContains {
 				if !strings.Contains(err.Error(), want) {
@@ -564,6 +665,12 @@ func TestRunGitPushRefusesDefaultUnresolvedAndMalformedTargets(t *testing.T) {
 				t.Fatalf("runGitPushCommandFn called %d times on refused push, want 0", pushCalls)
 			}
 		})
+	}
+
+	workspace, _ := newGitPushRepoWithRemote(t, "feat/no-credential", "main")
+	result, err := RunGitPush(ctx, GitPushExecution{Workspace: workspace, Credential: ResolvedCredential{Method: CredentialPAT}})
+	if err == nil || result.PushEvidence != "correction-required" {
+		t.Fatalf("missing credential result = %+v, err=%v; want correction-required before publication", result, err)
 	}
 }
 
@@ -959,6 +1066,47 @@ func TestRunAPICommitSendsGraphQLMutation(t *testing.T) {
 	}
 	if strings.TrimSpace(head) != headBeforeChanges {
 		t.Fatalf("local HEAD moved to %q, want unchanged %q — api mode must never create a local commit", strings.TrimSpace(head), headBeforeChanges)
+	}
+}
+
+func TestRunAPICommitTreatsGraphQLMutationErrorAsPublicationUncertain(t *testing.T) {
+	_, keyPath := genTestKeyPEM(t)
+	workspace, _ := newAPICommitWorkspace(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/graphql" {
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]string{{"message": "resolver failed after mutation began"}},
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "ghs_test_token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(RedirectGitHubAPIBaseURL(server.URL))
+	t.Cleanup(redirectGitHubGraphQLURL(server.URL + "/graphql"))
+	resetGitHubAppTokenCache()
+	t.Cleanup(resetGitHubAppTokenCache)
+
+	result, err := RunGitCommit(context.Background(), GitCommitExecution{
+		Workspace: workspace,
+		Message:   "feat: preserve API publication uncertainty",
+		Credential: ResolvedCredential{
+			Method: CredentialApp, CommitMode: CommitModeAPI,
+			App: AppCredential{AppID: "4276558", InstallationID: 99001, PrivateKeyPath: keyPath},
+		},
+	})
+	if err == nil {
+		t.Fatal("GraphQL mutation error was reported as success")
+	}
+	if result.Status != "" || result.PublicationEvidence != "uncertain" {
+		t.Fatalf("result = %+v; want unresolved publication evidence", result)
 	}
 }
 

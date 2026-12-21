@@ -149,8 +149,10 @@ func TestGitPushDeliveryClassification(t *testing.T) {
 		{name: "remote updated", evidence: "updated", wantStatus: "pushed", wantPublication: "updated", wantDeliveryAction: "none"},
 		{name: "remote already current", evidence: "already-current", wantStatus: "pushed", wantPublication: "already-current", wantDeliveryAction: "none"},
 		{name: "rejected", evidence: "rejected", portErr: errors.New("rejected"), wantStatus: "rejected", wantPublication: "rejected", wantDeliveryAction: "correct-and-retry"},
-		{name: "failed before publication", evidence: "failed", portErr: errors.New("failed"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "retry-push"},
+		{name: "deterministic refusal", evidence: "correction-required", portErr: errors.New("refused"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "correct-request"},
+		{name: "safe pre-invocation retry", evidence: "retryable", portErr: errors.New("not started"), wantStatus: "failed", wantPublication: "not-published", wantDeliveryAction: "retry-push"},
 		{name: "uncertain after invocation", evidence: "uncertain", portErr: errors.New("uncertain"), wantStatus: "uncertain", wantPublication: "unknown", wantDeliveryAction: "verify-publication"},
+		{name: "missing evidence with error", evidence: "", portErr: errors.New("opaque failure"), wantStatus: "uncertain", wantPublication: "unknown", wantDeliveryAction: "verify-publication"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +169,13 @@ func TestGitPushDeliveryClassification(t *testing.T) {
 				t.Fatalf("result = %+v", got)
 			}
 		})
+	}
+
+	for _, input := range []GitPushInput{{Substrate: "core"}, {Substrate: ""}} {
+		got, err := NewService(nil).GitPush(context.Background(), input)
+		if err == nil || got.Status != "failed" || got.PublicationState != "not-published" || got.DeliveryAction != "correct-request" {
+			t.Fatalf("preflight input %+v = %+v, err=%v; want structured correction-required failure", input, got, err)
+		}
 	}
 }
 

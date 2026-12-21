@@ -36,9 +36,12 @@ func TestGitOperationsPushForwardsConfiguredBranchAndIgnoresProtectDefaultBranch
 
 	ctx := context.Background()
 	for _, branch := range []string{"", "trunk", "refs/heads/trunk"} {
-		_, err := push(ctx, core.GitPushSpec{Substrate: "demo", Branch: branch})
+		result, err := push(ctx, core.GitPushSpec{Substrate: "demo", Branch: branch})
 		if err == nil {
 			t.Fatalf("push for branch %q succeeded despite configured default branch trunk", branch)
+		}
+		if result.PushEvidence != "correction-required" {
+			t.Fatalf("push result for protected branch %q = %+v, want correction-required evidence", branch, result)
 		}
 		if !strings.Contains(err.Error(), "trunk") || !strings.Contains(err.Error(), "from config") {
 			t.Fatalf("push error for %q = %v, want refusal citing trunk from config", branch, err)
@@ -50,7 +53,14 @@ func TestGitOperationsPushForwardsConfiguredBranchAndIgnoresProtectDefaultBranch
 	if err != nil {
 		t.Fatalf("push on feature branch failed: %v", err)
 	}
-	if result.Status != "pushed" || result.Branch != "feat/allowed" {
+	if result.Status != "pushed" || result.Branch != "feat/allowed" || result.PushEvidence != "updated" {
 		t.Fatalf("result = %+v, want pushed feat/allowed", result)
+	}
+}
+
+func TestGitOperationsPushClassifiesMissingSubstrateAsCorrectionRequired(t *testing.T) {
+	result, err := gitOperationsForConfig(nil).Push(context.Background(), core.GitPushSpec{Substrate: "missing"})
+	if err == nil || result.PushEvidence != "correction-required" {
+		t.Fatalf("push result = %+v, err=%v; want bounded pre-publication correction evidence", result, err)
 	}
 }
