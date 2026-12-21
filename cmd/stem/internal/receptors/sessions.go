@@ -120,7 +120,10 @@ func writeCoreErr(w http.ResponseWriter, err error) {
 			status = http.StatusForbidden
 		case core.GitContinueFailureSubstrateUnavailable:
 			status = http.StatusServiceUnavailable
-		case core.GitContinueFailureWorkspaceUnverified, core.GitContinueFailureRemoteIdentityMismatch:
+		case core.GitContinueFailureWorkspaceUnavailable:
+			status = http.StatusNotFound
+		case core.GitContinueFailureOwnershipUnverified, core.GitContinueFailureTerminalMerged,
+			core.GitContinueFailureWorkspaceUnverified, core.GitContinueFailureRemoteIdentityMismatch:
 			status = http.StatusConflict
 		case core.GitContinueFailureRemoteUnavailable:
 			status = http.StatusBadGateway

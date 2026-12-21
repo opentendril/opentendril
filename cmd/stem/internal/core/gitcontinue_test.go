@@ -208,7 +208,9 @@ func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
 			evidence := validGitContinueEvidenceForDecisionTest()
 			evidence.RemoteRevalidation = test.remote
 			evidence.WorkspaceRevalidation = test.workspace
-			evidence.ResultingHead = ""
+			if test.workspace == GitContinueWorkspaceRevalidationFailed || test.workspace == GitContinueWorkspaceRevalidationChanged {
+				evidence.ResultingHead = ""
+			}
 			if test.workspace == GitContinueWorkspaceRevalidationChanged {
 				evidence.Clean = false
 			}

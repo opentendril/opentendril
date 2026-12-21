@@ -134,19 +134,22 @@ func TestGitContinueMCPProjectsExactGrantAndRedactsTypedErrors(t *testing.T) {
 }
 
 func TestGitContinueRESTMapsTypedFailureWithoutDiagnostics(t *testing.T) {
-	for _, category := range []string{
-		core.GitContinueFailureRemoteIdentityMismatch,
-		core.GitContinueFailureSubstrateUnavailable,
-		core.GitContinueFailureWorkspaceUnavailable,
-		core.GitContinueFailureOwnershipUnverified,
-		core.GitContinueFailureTerminalMerged,
+	for _, test := range []struct {
+		category string
+		status   int
+	}{
+		{category: core.GitContinueFailureRemoteIdentityMismatch, status: http.StatusConflict},
+		{category: core.GitContinueFailureSubstrateUnavailable, status: http.StatusServiceUnavailable},
+		{category: core.GitContinueFailureWorkspaceUnavailable, status: http.StatusNotFound},
+		{category: core.GitContinueFailureOwnershipUnverified, status: http.StatusConflict},
+		{category: core.GitContinueFailureTerminalMerged, status: http.StatusConflict},
 	} {
-		t.Run(category, func(t *testing.T) {
-			failure := core.GitContinueError{Category: category}
+		t.Run(test.category, func(t *testing.T) {
+			failure := core.GitContinueError{Category: test.category}
 			mux, _, calls := newGitContinueAdapterFixtures(t, core.CapGitContinue, "demo", failure)
 			response := gitContinueRESTRequest(mux, `{"substrate":"demo","branch":"feat/leaf"}`, "continue-pollen")
-			if response.Code != http.StatusConflict || calls.Load() != 1 {
-				t.Fatalf("status=%d calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
+			if response.Code != test.status || calls.Load() != 1 {
+				t.Fatalf("status=%d want=%d calls=%d body=%s", response.Code, test.status, calls.Load(), response.Body.String())
 			}
 			if strings.TrimSpace(response.Body.String()) != failure.Error() {
 				t.Fatalf("REST surfaced unsafe/inconsistent error: %q", response.Body.String())

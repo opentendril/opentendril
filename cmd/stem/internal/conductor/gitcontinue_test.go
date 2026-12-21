@@ -294,6 +294,7 @@ func TestRunGitContinueVerifiesRemoteAndRevalidatesWorkspaceBeforeAdvance(t *tes
 	})
 	t.Run("workspace revalidation unavailable", func(t *testing.T) {
 		f := newGitContinueFixture(t)
+		f.advanceRemote(t)
 		execution := f.execution()
 		calls := 0
 		result, err := runGitContinueWithHooks(context.Background(), execution, gitContinueHooks{
