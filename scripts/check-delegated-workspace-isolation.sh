@@ -31,8 +31,9 @@
 #   bash scripts/check-delegated-workspace-isolation.sh
 #
 # Revision history:
-#   2026-12-21 - Check git.continue's existing-only workspace routing.
+#   2026-12-21 - Cover git.continue and standardize the file header.
 #   2026-10-01 - Check repository-scoped git.pr.update routing.
+
 set -euo pipefail
 
 adapter="cmd/stem/cmdgit.go"
