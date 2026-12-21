@@ -124,7 +124,11 @@ func (f *reconcileFruitFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			mutation = f.mutations[index]
 		}
 		if mutation.state != "" {
-			f.refState = mutation.state
+			if mutation.state == "absent" {
+				f.refState = ""
+			} else {
+				f.refState = mutation.state
+			}
 		}
 		if mutation.oid == "" {
 			mutation.oid = reconcileFruitOID
@@ -351,6 +355,33 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 			wantDefaultBranch: reconcileMainOID,
 		},
 		{
+			name:              "ambiguous mutation followed by unexpected HEAD remains unresolved",
+			mutations:         []reconcileMutation{{response: "lost", state: "unexpected"}},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
+			wantMutations:     1,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
+			name:              "ambiguous mutation followed by absent ref remains unresolved",
+			mutations:         []reconcileMutation{{response: "lost", state: "absent"}},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
+			wantMutations:     1,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
+			name:              "incomplete written mutation with unexpected HEAD remains unresolved",
+			mutations:         []reconcileMutation{{response: "partial", state: "unexpected"}},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
+			wantMutations:     1,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
 			name:              "GraphQL rejection with base state is classified without retry",
 			mutations:         []reconcileMutation{{response: "error", state: "base"}},
 			wantErr:           apiFruitOutcomeMutationRejected,
@@ -434,6 +465,30 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 				{response: "lost", state: "exact"},
 			},
 			wantOID:           reconcileFruitOID,
+			wantMutations:     2,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
+			name: "bounded retry followed by unexpected HEAD remains unresolved",
+			mutations: []reconcileMutation{
+				{response: "http-error", state: "base"},
+				{response: "lost", state: "unexpected"},
+			},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
+			wantMutations:     2,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
+			name: "bounded retry followed by absent ref remains unresolved",
+			mutations: []reconcileMutation{
+				{response: "http-error", state: "base"},
+				{response: "lost", state: "absent"},
+			},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
 			wantMutations:     2,
 			wantReads:         true,
 			wantDefaultBranch: reconcileMainOID,

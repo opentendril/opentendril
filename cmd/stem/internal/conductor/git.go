@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/opentendril/opentendril/cmd/stem/internal/gitsafety"
 )
@@ -198,6 +199,9 @@ type GitCommitExecution struct {
 	// fully configured (deny-closed) and its Sign configuration is applied
 	// when present.
 	Credential ResolvedCredential
+	// CommitMode is the effective inline-over-profile mode resolved by the
+	// existing substrate configuration resolver.
+	CommitMode string
 	// ConfiguredBranch is the substrate's explicitly configured branch, which
 	// is the most authoritative answer to "what is the default branch here".
 	ConfiguredBranch string
@@ -218,6 +222,11 @@ type GitCommitResult struct {
 	// CommitHash is the created commit's hash (empty when nothing was
 	// committed).
 	CommitHash string
+	// The following fields are bounded execution evidence consumed by Stem
+	// Core. Core classifies them into the Pollinator-facing result contract.
+	CommitMode             string
+	PublicationEvidence    string
+	ReconciliationEvidence string
 }
 
 // ResolveSubstrateCredential resolves a substrate spec against the config's
@@ -270,11 +279,20 @@ func RunGitCommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	mode := strings.ToLower(strings.TrimSpace(execution.CommitMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(execution.Credential.CommitMode))
+	}
+	if mode == "" {
+		mode = CommitModeLocal
+	}
+	execution.CommitMode = mode
+	failure := GitCommitResult{CommitMode: mode, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}
 	if strings.TrimSpace(execution.Workspace) == "" {
-		return GitCommitResult{}, fmt.Errorf("git commit workspace is required")
+		return failure, fmt.Errorf("git commit workspace is required")
 	}
 	if strings.TrimSpace(execution.Message) == "" {
-		return GitCommitResult{}, fmt.Errorf("git commit message is required")
+		return failure, fmt.Errorf("git commit message is required")
 	}
 
 	// Deny-closed attribution: an unattributable delegated commit must never
@@ -284,16 +302,16 @@ func RunGitCommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	//
 	// It is checked first because it costs nothing — no git invocation, no
 	// network — so a refusal on these grounds still runs zero commands.
-	localMode := execution.Credential.CommitMode != CommitModeAPI
+	localMode := mode != CommitModeAPI
 	if localMode {
 		if strings.TrimSpace(execution.Credential.Identity.Name) == "" || strings.TrimSpace(execution.Credential.Identity.Email) == "" {
-			return GitCommitResult{}, fmt.Errorf("delegated git commit refused: the substrate has no configured commit identity (set identity name and email in substrates.yaml) — an unattributable delegated commit is never created")
+			return failure, fmt.Errorf("delegated git commit refused: the substrate has no configured commit identity (set identity name and email in substrates.yaml) - an unattributable delegated commit is never created")
 		}
 	} else if execution.Credential.Method != CredentialApp {
 		// Api mode has no meaning against a Personal Access Token, Secure
 		// Shell key, or ambient credential — and this is a pure inspection of
 		// the credential, so it belongs in the same zero-cost phase.
-		return GitCommitResult{}, fmt.Errorf("commit mode %q requires a GitHub App connection (auth.method: app)", CommitModeAPI)
+		return failure, fmt.Errorf("commit mode %q requires a GitHub App connection (auth.method: app)", CommitModeAPI)
 	}
 
 	// Default-branch protection, applied before staging and before any mode
@@ -304,7 +322,7 @@ func RunGitCommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	// straight onto the remote branch, where landing on the default branch is
 	// worse, not better.
 	if err := guardDefaultBranchCommit(ctx, execution); err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 
 	if !localMode {
@@ -320,17 +338,17 @@ func RunGitCommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 		addArgs = append([]string{"add", "--"}, execution.Paths...)
 	}
 	if _, err := runGitCommitCommandFn(ctx, execution.Workspace, addArgs...); err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 
 	// Nothing staged means nothing to commit: report it cleanly instead of
 	// creating an empty commit.
 	staged, err := runGitCommitCommandFn(ctx, execution.Workspace, "diff", "--cached", "--name-only")
 	if err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 	if strings.TrimSpace(staged) == "" {
-		return GitCommitResult{Status: "nothing-to-commit"}, nil
+		return GitCommitResult{Status: "nothing-to-commit", CommitMode: mode, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}, nil
 	}
 
 	// Signing and identity config (`-c ...`) must precede the `commit`
@@ -338,15 +356,18 @@ func RunGitCommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	configArgs := append(signingGitConfigArgs(execution.Credential.Sign), identityGitConfigArgs(execution.Credential.Identity)...)
 	commitArgs := append(append([]string{}, configArgs...), "commit", "-m", execution.Message)
 	if _, err := runGitCommitCommandFn(ctx, execution.Workspace, commitArgs...); err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 
 	commitHash, err := runGitCommitCommandFn(ctx, execution.Workspace, "rev-parse", "HEAD")
 	if err != nil {
-		return GitCommitResult{}, err
+		// The commit command completed successfully, so delivery is still
+		// required even if the follow-up identity lookup failed.
+		failure.Status = "committed"
+		return failure, err
 	}
 
-	return GitCommitResult{Status: "committed", CommitHash: commitHash}, nil
+	return GitCommitResult{Status: "committed", CommitHash: strings.TrimSpace(commitHash), CommitMode: mode, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}, nil
 }
 
 // guardDefaultBranchCommit refuses a delegated commit whose target branch is
@@ -510,6 +531,7 @@ type createCommitOnBranchResponse struct {
 // commit and local workspace have one coherent postcondition.
 func runAPICommit(ctx context.Context, execution GitCommitExecution) (GitCommitResult, error) {
 	cred := execution.Credential
+	failure := GitCommitResult{CommitMode: CommitModeAPI, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}
 
 	// Identity for an api-mode commit is the GitHub App itself (GitHub sets
 	// author and committer server-side), so — unlike local mode — no local
@@ -518,7 +540,7 @@ func runAPICommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	// way to authenticate the mutation) against a PAT, SSH key, or ambient
 	// credential.
 	if cred.Method != CredentialApp {
-		return GitCommitResult{}, fmt.Errorf("commit mode %q requires a GitHub App connection (auth.method: app)", CommitModeAPI)
+		return failure, fmt.Errorf("commit mode %q requires a GitHub App connection (auth.method: app)", CommitModeAPI)
 	}
 
 	originURL, err := runGitCommitCommandFn(ctx, execution.Workspace, "remote", "get-url", "origin")
@@ -553,7 +575,7 @@ func runAPICommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 	// No changes means nothing to commit: report it cleanly instead of
 	// asking GitHub to create an empty commit, mirroring the local path.
 	if len(additions) == 0 && len(deletions) == 0 {
-		return GitCommitResult{Status: "nothing-to-commit"}, nil
+		return GitCommitResult{Status: "nothing-to-commit", CommitMode: CommitModeAPI, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}, nil
 	}
 
 	token, err := githubAppInstallationToken(ctx, cred.App, originURL)
@@ -577,14 +599,26 @@ func runAPICommit(ctx context.Context, execution GitCommitExecution) (GitCommitR
 
 	var response createCommitOnBranchResponse
 	if _, err := githubGraphQLPost(ctx, token, createCommitOnBranchMutation, map[string]any{"input": input}, &response); err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode commit: %w", err)
+		publication := "not-published"
+		var mutationErr *githubMutationError
+		if errors.As(err, &mutationErr) && (ambiguousGitHubMutation(mutationErr) ||
+			((mutationErr.RequestWritten || mutationErr.ResponseReceived) && !explicitGitHub4xx(mutationErr))) {
+			// This direct API commit path has no authoritative ref reconciliation
+			// after GraphQL errors or malformed/partial responses. A request that
+			// reached GitHub is therefore not proof of non-publication unless
+			// GitHub returned an explicit 4xx rejection.
+			publication = "uncertain"
+		}
+		failure.PublicationEvidence = publication
+		return failure, fmt.Errorf("api-mode commit: %w", err)
 	}
 	oid := strings.TrimSpace(response.CreateCommitOnBranch.Commit.Oid)
 	if oid == "" {
-		return GitCommitResult{}, fmt.Errorf("api-mode commit: github returned no commit oid")
+		failure.PublicationEvidence = "uncertain"
+		return failure, fmt.Errorf("api-mode commit: github returned no commit oid")
 	}
 
-	return GitCommitResult{Status: "committed", CommitHash: oid}, nil
+	return GitCommitResult{Status: "committed", CommitHash: oid, CommitMode: CommitModeAPI, PublicationEvidence: "confirmed", ReconciliationEvidence: "not-required"}, nil
 }
 
 // splitCommitMessage splits a commit message into its headline (first line)
@@ -696,10 +730,116 @@ func apiCommitFileChangesFromWorkspace(ctx context.Context, workspace string, pa
 	return additions, deletions, nil
 }
 
-// runGitPushCommandFn is the authenticated-push seam, injectable for tests that
-// exercise branch resolution and credential materialization without a real
-// remote.
-var runGitPushCommandFn = runGitCommandWithEnv
+const (
+	maxGitPushStdoutBytes = 64 * 1024
+	maxGitPushStderrBytes = 16 * 1024
+	gitPushCommandTimeout = 2 * time.Minute
+)
+
+// boundedGitPushOutput drains the complete pipe while retaining only a fixed
+// prefix. Git's porcelain record is small; an oversized response is not
+// authoritative because a complete set of records was not observed.
+type boundedGitPushOutput struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (output *boundedGitPushOutput) Write(value []byte) (int, error) {
+	remaining := output.limit - output.buffer.Len()
+	if remaining > 0 {
+		if len(value) > remaining {
+			_, _ = output.buffer.Write(value[:remaining])
+			output.truncated = true
+		} else {
+			_, _ = output.buffer.Write(value)
+		}
+	} else if len(value) > 0 {
+		output.truncated = true
+	}
+	return len(value), nil
+}
+
+func (output *boundedGitPushOutput) String() string {
+	return output.buffer.String()
+}
+
+// gitPushCommandError deliberately omits stdout and stderr. Push diagnostics
+// can contain credential-bearing remote URLs or server output and must never
+// enter a Pollinator delivery envelope.
+type gitPushCommandError struct {
+	started         bool
+	exitCode        int
+	outputTruncated bool
+	timedOut        bool
+}
+
+func (err *gitPushCommandError) Error() string {
+	if err == nil {
+		return "git push failed"
+	}
+	if err.outputTruncated {
+		return "git push output exceeded the bounded evidence limit"
+	}
+	if err.timedOut {
+		return "git push timed out before authoritative publication evidence was available"
+	}
+	if !err.started {
+		return "git push could not be started"
+	}
+	if err.exitCode >= 0 {
+		return fmt.Sprintf("git push failed with exit code %d", err.exitCode)
+	}
+	return "git push failed before authoritative publication evidence was available"
+}
+
+// runGitPushCommandFn is the authenticated-push seam. Unlike the general Git
+// helper it preserves bounded stdout even on a non-zero exit because push's
+// porcelain record is authoritative evidence. Stderr is captured separately
+// and intentionally excluded from the returned error.
+var runGitPushCommandFn = runGitPushCommand
+
+func runGitPushCommand(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	effectiveEnv := os.Environ()
+	if len(extraEnv) > 0 {
+		effectiveEnv = append(append([]string{}, effectiveEnv...), extraEnv...)
+	}
+	args, err := gitArgsForPosture(ctx, dir, effectiveEnv, args)
+	if err != nil {
+		return "", &gitPushCommandError{exitCode: -1}
+	}
+
+	pushCtx, cancel := context.WithTimeout(ctx, gitPushCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(pushCtx, "git", args...)
+	cmd.Dir = dir
+	if len(extraEnv) > 0 {
+		cmd.Env = effectiveEnv
+	}
+	stdout := &boundedGitPushOutput{limit: maxGitPushStdoutBytes}
+	stderr := &boundedGitPushOutput{limit: maxGitPushStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return stdout.String(), &gitPushCommandError{exitCode: -1}
+	}
+	err = cmd.Wait()
+	if stdout.truncated {
+		return stdout.String(), &gitPushCommandError{started: true, exitCode: -1, outputTruncated: true}
+	}
+	if err != nil {
+		pushErr := &gitPushCommandError{started: true, exitCode: -1, timedOut: errors.Is(pushCtx.Err(), context.DeadlineExceeded)}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+			pushErr.exitCode = exitErr.ExitCode()
+		}
+		return stdout.String(), pushErr
+	}
+	return stdout.String(), nil
+}
 
 // materializeGitAuthFn is the push-credential materialization seam, injectable
 // for tests verifying refused pushes never materialize credentials.
@@ -749,6 +889,9 @@ type GitPushResult struct {
 	Status string
 	// Branch is the branch that was pushed.
 	Branch string
+	// PushEvidence is the bounded interpretation of Git's --porcelain status
+	// record. Stem Core maps this evidence to the public delivery outcome.
+	PushEvidence string
 }
 
 // RunGitPush pushes the workspace's branch to its origin remote using the
@@ -766,52 +909,98 @@ func RunGitPush(ctx context.Context, execution GitPushExecution) (GitPushResult,
 		ctx = context.Background()
 	}
 	if strings.TrimSpace(execution.Workspace) == "" {
-		return GitPushResult{}, fmt.Errorf("git push workspace is required")
+		return GitPushResult{PushEvidence: "correction-required"}, fmt.Errorf("git push workspace is required")
 	}
 
 	rawTarget := strings.TrimSpace(execution.Branch)
 	if rawTarget == "" {
 		current, err := runGitCommitCommandFn(ctx, execution.Workspace, "branch", "--show-current")
 		if err != nil {
-			return GitPushResult{}, err
+			return GitPushResult{PushEvidence: "correction-required"}, fmt.Errorf("git push could not determine the current branch")
 		}
 		rawTarget = strings.TrimSpace(current)
 	}
 	if rawTarget == "" {
-		return GitPushResult{}, fmt.Errorf("unable to determine branch for push (the workspace has no current branch; pass an explicit branch)")
+		return GitPushResult{PushEvidence: "correction-required"}, fmt.Errorf("unable to determine branch for push (the workspace has no current branch; pass an explicit branch)")
 	}
 	targetBranch := normalizeBranchName(rawTarget)
 	if err := validatePushTargetBranch(targetBranch); err != nil {
-		return GitPushResult{}, err
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, err
 	}
 
 	resolution := ResolveDefaultBranch(ctx, execution.Workspace, execution.ConfiguredBranch, execution.Credential)
 	if !resolution.Known() {
-		return GitPushResult{}, fmt.Errorf("delegated push refused: unable to determine the repository's default branch for target %q (no configured branch, GitHub API default branch, or refs/remotes/origin/HEAD); configure the substrate's branch or set refs/remotes/origin/HEAD before pushing", targetBranch)
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, fmt.Errorf("delegated push refused: unable to determine the repository's default branch for target %q (no configured branch, GitHub API default branch, or refs/remotes/origin/HEAD); configure the substrate's branch or set refs/remotes/origin/HEAD before pushing", targetBranch)
 	}
 	if resolution.IsProtected(targetBranch) {
-		return GitPushResult{}, fmt.Errorf("delegated push refused: %q is the repository's default branch (default branch %s); create or switch to a feature branch first (tendril git branch --substrate <name> --branch <feature-branch> or git.branch)", targetBranch, resolution.Describe())
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, fmt.Errorf("delegated push refused: %q is the repository's default branch (default branch %s); create or switch to a feature branch first (tendril git branch --substrate <name> --branch <feature-branch> or git.branch)", targetBranch, resolution.Describe())
 	}
 
 	originURL, err := runGitCommitCommandFn(ctx, execution.Workspace, "remote", "get-url", "origin")
 	if err != nil {
-		return GitPushResult{}, err
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, fmt.Errorf("git push could not resolve the origin remote")
 	}
 
 	pushEnv, authErr := materializeGitAuthFn(ctx, execution.Credential, strings.TrimSpace(originURL))
 	if authErr != nil {
-		return GitPushResult{}, authErr
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, fmt.Errorf("git push credentials could not be prepared")
 	}
 
 	if err := requireGitHubPushAuth(pushEnv, strings.TrimSpace(originURL), execution.Credential); err != nil {
-		return GitPushResult{}, err
+		return GitPushResult{Branch: targetBranch, PushEvidence: "correction-required"}, fmt.Errorf("git push requires a configured credential for the origin remote")
 	}
 
-	if _, err := runGitPushCommandFn(ctx, execution.Workspace, pushEnv, "push", "origin", "--", "HEAD:refs/heads/"+targetBranch); err != nil {
-		return GitPushResult{}, err
+	if err := ctx.Err(); err != nil {
+		return GitPushResult{Branch: targetBranch, PushEvidence: "retryable"}, fmt.Errorf("git push was not started because its execution context was canceled")
 	}
+	output, pushErr := runGitPushCommandFn(ctx, execution.Workspace, pushEnv, "push", "--porcelain", "origin", "--", "HEAD:refs/heads/"+targetBranch)
+	evidence := parseGitPushPorcelain(output, targetBranch)
+	var commandErr *gitPushCommandError
+	if errors.As(pushErr, &commandErr) && (!commandErr.started || commandErr.outputTruncated) {
+		if !commandErr.started {
+			return GitPushResult{Branch: targetBranch, PushEvidence: "retryable"}, commandErr
+		}
+		return GitPushResult{Branch: targetBranch, PushEvidence: "uncertain"}, fmt.Errorf("git push output was incomplete; verify the remote ref before retrying")
+	}
+	if evidence == "" {
+		if pushErr != nil {
+			return GitPushResult{Branch: targetBranch, PushEvidence: "uncertain"}, fmt.Errorf("git push did not provide authoritative publication evidence; verify the remote ref before retrying")
+		}
+		return GitPushResult{Branch: targetBranch, PushEvidence: "uncertain"}, fmt.Errorf("git push completed without an authoritative porcelain status")
+	}
+	if evidence == "rejected" {
+		return GitPushResult{Branch: targetBranch, PushEvidence: evidence}, fmt.Errorf("git push was rejected by the remote; correct the branch state before retrying")
+	}
+	result := GitPushResult{Status: "pushed", Branch: targetBranch, PushEvidence: evidence}
+	return result, nil
+}
 
-	return GitPushResult{Status: "pushed", Branch: targetBranch}, nil
+func parseGitPushPorcelain(output, targetBranch string) string {
+	wantRef := "refs/heads/" + targetBranch
+	matched := ""
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 || len(fields[0]) != 1 || fields[1] != "HEAD:"+wantRef {
+			continue
+		}
+		evidence := ""
+		switch fields[0][0] {
+		case ' ', '*', '+':
+			evidence = "updated"
+		case '=':
+			evidence = "already-current"
+		case '!':
+			evidence = "rejected"
+		default:
+			continue
+		}
+		if matched != "" {
+			return ""
+		}
+		matched = evidence
+	}
+	return matched
 }
 
 // Delegated pull request. It runs on the Stem, the sole secret-holding zone; a
@@ -1442,6 +1631,7 @@ const (
 	apiFruitOutcomeTargetRefAbsent       = "target-ref-absent"
 	apiFruitOutcomeUnexpectedState       = "unexpected-target-state"
 	apiFruitOutcomeReconciliationFailure = "reconciliation-unavailable"
+	apiFruitOutcomePublicationUncertain  = "publication-unresolved"
 	apiFruitOutcomeMutationFailed        = "mutation-failed"
 	apiFruitOutcomeMutationRejected      = "mutation-rejected"
 	apiFruitOutcomeRetryExhausted        = "retry-exhausted"
@@ -1613,6 +1803,8 @@ func apiFruitFailureMessage(outcome string) string {
 		return "the target review ref advanced to an unexpected state; it was not modified"
 	case apiFruitOutcomeReconciliationFailure:
 		return "read-only GitHub reconciliation could not establish the target state"
+	case apiFruitOutcomePublicationUncertain:
+		return "the attempted commit mutation has unresolved publication evidence; verify the target branch before retrying"
 	case apiFruitOutcomeMutationFailed:
 		return "the GitHub commit mutation did not produce an authoritative result"
 	case apiFruitOutcomeMutationRejected:
@@ -1629,6 +1821,22 @@ func apiFruitMutationFailureOutcome(mutationErr *githubMutationError) string {
 		return apiFruitOutcomeMutationRejected
 	}
 	return apiFruitOutcomeMutationFailed
+}
+
+// apiFruitMutationMayHavePublished is deliberately broader than
+// ambiguousGitHubMutation: it preserves unknown publication evidence for any
+// written mutation that was not deterministically rejected, without widening
+// the exact-base retry gate.
+func apiFruitMutationMayHavePublished(mutationErr *githubMutationError) bool {
+	if mutationErr == nil || !mutationErr.RequestWritten || explicitGitHub4xx(mutationErr) {
+		return false
+	}
+	switch mutationErr.Kind {
+	case githubMutationBeforeWrite, githubMutationGraphQLError, githubMutationRefConflict:
+		return false
+	default:
+		return true
+	}
 }
 
 func validateAPIFruitIntent(owner, repo, branch, baseCommit, commitMessage string, additions []apiCommitFileAddition, deletions []apiCommitFileDeletion) (apiFruitPublicationIntent, error) {
@@ -2004,6 +2212,9 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return reconciliation.OID, nil
 	}
 	if reconciliation.Outcome != apiFruitReconciledBase {
+		if apiFruitMutationMayHavePublished(mutationErr) {
+			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, mutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
+		}
 		outcome := apiFruitOutcomeUnexpectedState
 		if reconciliation.Outcome == apiFruitReconciledAbsent {
 			outcome = apiFruitOutcomeTargetRefAbsent
@@ -2036,6 +2247,9 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return finalReconciliation.OID, nil
 	}
 	if finalReconciliation.Outcome != apiFruitReconciledBase {
+		if apiFruitMutationMayHavePublished(secondMutationErr) {
+			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, secondMutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
+		}
 		outcome := apiFruitOutcomeUnexpectedState
 		if finalReconciliation.Outcome == apiFruitReconciledAbsent {
 			outcome = apiFruitOutcomeTargetRefAbsent

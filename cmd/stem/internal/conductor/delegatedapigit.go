@@ -17,79 +17,101 @@ import (
 var runGitAPICommitReconcileCommandFn = runGitCommandWithEnv
 
 func runDelegatedAPICommit(ctx context.Context, execution GitCommitExecution) (GitCommitResult, error) {
+	failure := GitCommitResult{CommitMode: CommitModeAPI, PublicationEvidence: "not-published", ReconciliationEvidence: "not-required"}
 	branch, err := runGitCommitCommandFn(ctx, execution.Workspace, "branch", "--show-current")
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: determine current branch: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: determine current branch: %w", err)
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit requires the current feature branch")
+		return failure, fmt.Errorf("api-mode delegated commit requires the current feature branch")
 	}
 	if err := validateDelegatedAPICommitWorkspace(ctx, execution, branch); err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 
 	headOID, err := runGitCommitCommandFn(ctx, execution.Workspace, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: resolve pre-commit HEAD: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: resolve pre-commit HEAD: %w", err)
 	}
 	headOID = strings.TrimSpace(headOID)
 
 	allAdditions, allDeletions, err := apiCommitFileChangesFromWorkspace(ctx, execution.Workspace, nil)
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: enumerate workspace changes: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: enumerate workspace changes: %w", err)
 	}
 	selectedAdditions, selectedDeletions, err := apiCommitFileChangesFromWorkspace(ctx, execution.Workspace, execution.Paths)
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: enumerate selected changes: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: enumerate selected changes: %w", err)
 	}
 	if len(selectedAdditions) == 0 && len(selectedDeletions) == 0 {
 		if len(allAdditions)+len(allDeletions) > 0 {
 			recovered, found, recoveryErr := recoverDelegatedAPICommitAtHead(ctx, execution, branch, headOID)
 			if recoveryErr != nil {
-				return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: verify previously reconciled intent: %w", recoveryErr)
+				failure.PublicationEvidence = "uncertain"
+				failure.ReconciliationEvidence = "failed"
+				return failure, fmt.Errorf("api-mode delegated commit: verify previously reconciled intent: %w", recoveryErr)
 			}
 			if found {
+				recovered.CommitMode = CommitModeAPI
+				recovered.PublicationEvidence = "confirmed"
+				recovered.ReconciliationEvidence = "complete"
 				return recovered, nil
 			}
 		}
-		return GitCommitResult{Status: "nothing-to-commit"}, nil
+		failure.Status = "nothing-to-commit"
+		return failure, nil
 	}
 
 	originURL, err := runGitCommitCommandFn(ctx, execution.Workspace, "remote", "get-url", "origin")
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: resolve origin remote: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: resolve origin remote: %w", err)
 	}
 	originURL = strings.TrimSpace(originURL)
 	owner, repo, err := parseOwnerRepo(originURL)
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: %w", err)
+		return failure, fmt.Errorf("api-mode delegated commit: %w", err)
 	}
 	token, err := githubAppInstallationToken(ctx, execution.Credential.App, originURL)
 	if err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: GitHub App authentication failed")
+		return failure, fmt.Errorf("api-mode delegated commit: GitHub App authentication failed")
 	}
 
 	intent, err := validateAPIFruitIntent(owner, repo, branch, headOID, execution.Message, selectedAdditions, selectedDeletions)
 	if err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 	branchState, err := establishDelegatedAPICommitBranch(ctx, intent, token)
 	if err != nil {
-		return GitCommitResult{}, err
+		return failure, err
 	}
 	commitOID := branchState.OID
 	if branchState.Outcome != apiFruitReconciledExact {
 		commitOID, err = publishAPIFruitCommit(ctx, token, intent)
 		if err != nil {
-			return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: %w", err)
+			failure.PublicationEvidence = delegatedAPICommitPublicationEvidence(err)
+			if failure.PublicationEvidence == "uncertain" {
+				failure.ReconciliationEvidence = "failed"
+			}
+			return failure, fmt.Errorf("api-mode delegated commit: %w", err)
 		}
 	}
 
 	if err := reconcileDelegatedAPICommitWorkspace(ctx, execution, intent, token, commitOID, allAdditions, allDeletions, selectedAdditions, selectedDeletions); err != nil {
-		return GitCommitResult{}, fmt.Errorf("api-mode delegated commit: remote commit %s exists but local workspace reconciliation failed: %w", commitOID, err)
+		return GitCommitResult{Status: "failed", CommitHash: commitOID, CommitMode: CommitModeAPI, PublicationEvidence: "confirmed", ReconciliationEvidence: "failed"}, fmt.Errorf("api-mode delegated commit: remote commit exists but local workspace reconciliation failed: %w", err)
 	}
-	return GitCommitResult{Status: "committed", CommitHash: commitOID}, nil
+	return GitCommitResult{Status: "committed", CommitHash: commitOID, CommitMode: CommitModeAPI, PublicationEvidence: "confirmed", ReconciliationEvidence: "complete"}, nil
+}
+
+func delegatedAPICommitPublicationEvidence(err error) string {
+	var publicationErr *apiFruitPublicationFailure
+	if errors.As(err, &publicationErr) {
+		switch publicationErr.Outcome {
+		case apiFruitOutcomeReconciliationFailure, apiFruitOutcomePublicationUncertain:
+			return "uncertain"
+		}
+	}
+	return "not-published"
 }
 
 func recoverDelegatedAPICommitAtHead(ctx context.Context, execution GitCommitExecution, branch, headOID string) (GitCommitResult, bool, error) {
