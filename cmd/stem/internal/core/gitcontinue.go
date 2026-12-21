@@ -162,6 +162,11 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 	if e.CurrentBranch != e.RequestedBranch {
 		return finish("refused", "branch-mismatch", "requested-branch-is-not-current-owned-branch")
 	}
+	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationFailed {
+		decision.Result.Clean = false
+		decision.Result.ResultingHead = ""
+		return finish("refused", "workspace-revalidation-failed", "workspace-identity-branch-head-or-cleanliness-could-not-be-reverified")
+	}
 	if !e.CleanKnown {
 		return finish("refused", "workspace-unverified", "workspace-cleanliness-could-not-be-established")
 	}
@@ -194,11 +199,6 @@ func DecideGitContinue(e GitContinueEvidence) GitContinueDecision {
 	}
 	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationChanged {
 		return finish("refused", "workspace-changed", "workspace-identity-branch-head-or-cleanliness-changed")
-	}
-	if e.WorkspaceRevalidation == GitContinueWorkspaceRevalidationFailed {
-		decision.Result.Clean = false
-		decision.Result.ResultingHead = ""
-		return finish("refused", "workspace-revalidation-failed", "workspace-identity-branch-head-or-cleanliness-could-not-be-reverified")
 	}
 	if e.PreviousHead == e.VerifiedRemoteHead {
 		decision.Result.Status = "completed"

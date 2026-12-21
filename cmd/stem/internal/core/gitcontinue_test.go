@@ -214,6 +214,10 @@ func TestDecideGitContinueOnlyAdvancesAfterRevalidation(t *testing.T) {
 			if test.workspace == GitContinueWorkspaceRevalidationChanged {
 				evidence.Clean = false
 			}
+			if test.workspace == GitContinueWorkspaceRevalidationFailed {
+				evidence.CleanKnown = false
+				evidence.Clean = false
+			}
 			decision := DecideGitContinue(evidence)
 			if decision.Advance || decision.NeedEvidence || decision.Result.Outcome != test.wantOutcome {
 				t.Fatalf("decision = %+v, want no authority and outcome %q", decision, test.wantOutcome)
