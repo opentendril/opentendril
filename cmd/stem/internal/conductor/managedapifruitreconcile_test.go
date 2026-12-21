@@ -373,6 +373,15 @@ func TestPublishAPIFruitReconcilesManagedMutationOutcomes(t *testing.T) {
 			wantDefaultBranch: reconcileMainOID,
 		},
 		{
+			name:              "incomplete written mutation with unexpected HEAD remains unresolved",
+			mutations:         []reconcileMutation{{response: "partial", state: "unexpected"}},
+			wantErr:           apiFruitOutcomePublicationUncertain,
+			wantOutcome:       apiFruitOutcomePublicationUncertain,
+			wantMutations:     1,
+			wantReads:         true,
+			wantDefaultBranch: reconcileMainOID,
+		},
+		{
 			name:              "GraphQL rejection with base state is classified without retry",
 			mutations:         []reconcileMutation{{response: "error", state: "base"}},
 			wantErr:           apiFruitOutcomeMutationRejected,

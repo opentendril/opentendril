@@ -1823,6 +1823,22 @@ func apiFruitMutationFailureOutcome(mutationErr *githubMutationError) string {
 	return apiFruitOutcomeMutationFailed
 }
 
+// apiFruitMutationMayHavePublished is deliberately broader than
+// ambiguousGitHubMutation: it preserves unknown publication evidence for any
+// written mutation that was not deterministically rejected, without widening
+// the exact-base retry gate.
+func apiFruitMutationMayHavePublished(mutationErr *githubMutationError) bool {
+	if mutationErr == nil || !mutationErr.RequestWritten || explicitGitHub4xx(mutationErr) {
+		return false
+	}
+	switch mutationErr.Kind {
+	case githubMutationBeforeWrite, githubMutationGraphQLError, githubMutationRefConflict:
+		return false
+	default:
+		return true
+	}
+}
+
 func validateAPIFruitIntent(owner, repo, branch, baseCommit, commitMessage string, additions []apiCommitFileAddition, deletions []apiCommitFileDeletion) (apiFruitPublicationIntent, error) {
 	if len(additions) == 0 && len(deletions) == 0 {
 		return apiFruitPublicationIntent{}, newAPIFruitPublicationFailure("intent", "invalid-intent", false, "", "nothing to commit")
@@ -2196,7 +2212,7 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return reconciliation.OID, nil
 	}
 	if reconciliation.Outcome != apiFruitReconciledBase {
-		if ambiguousGitHubMutation(mutationErr) {
+		if apiFruitMutationMayHavePublished(mutationErr) {
 			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, mutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
 		}
 		outcome := apiFruitOutcomeUnexpectedState
@@ -2231,7 +2247,7 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return finalReconciliation.OID, nil
 	}
 	if finalReconciliation.Outcome != apiFruitReconciledBase {
-		if ambiguousGitHubMutation(secondMutationErr) {
+		if apiFruitMutationMayHavePublished(secondMutationErr) {
 			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, secondMutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
 		}
 		outcome := apiFruitOutcomeUnexpectedState
