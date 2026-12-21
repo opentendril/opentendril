@@ -547,6 +547,17 @@ func (h *MCPHandler) handleToolsCall(id interface{}, rawParams json.RawMessage) 
 				params.Arguments["origin"] = session.OriginMCP
 			}
 		}
+		if canonical == core.CapGitContinue {
+			// Origin is MCP-surface metadata; preserve the same defaulting
+			// convention used by the other transports without adding policy to
+			// this adapter.
+			if params.Arguments == nil {
+				params.Arguments = map[string]interface{}{}
+			}
+			if origin, _ := params.Arguments["origin"].(string); strings.TrimSpace(origin) == "" {
+				params.Arguments["origin"] = session.OriginMCP
+			}
+		}
 		if canonical == core.CapStomaPass {
 			// stoma.pass alone needs the typed dispatch: its egress
 			// allow-list is grant material with no JSON surface, so the

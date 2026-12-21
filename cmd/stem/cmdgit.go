@@ -81,7 +81,7 @@ func runGitCmd(ctx context.Context, args []string) {
 	defer delegation.Close()
 	substrate, _ := input["substrate"].(string)
 	ctx = delegation.Authorize(ctx, command.capability, substrate)
-	if (command.capability == core.CapGitApply || command.capability == core.CapGitFetch) && delegation.Pollen != "" {
+	if (command.capability == core.CapGitApply || command.capability == core.CapGitFetch || command.capability == core.CapGitContinue) && delegation.Pollen != "" {
 		ctx = core.WithAuthorizedDelegationRequest(ctx, core.DelegationRequest{
 			Pollen:         delegation.Pollen,
 			OperationClass: command.capability,
@@ -141,6 +141,11 @@ func runGitCmd(ctx context.Context, args []string) {
 			fmt.Fprintln(os.Stderr, "❌ Failed to encode git.fetch result")
 			os.Exit(1)
 		}
+	case core.GitContinueResult:
+		if err := json.NewEncoder(os.Stdout).Encode(typed); err != nil {
+			fmt.Fprintln(os.Stderr, "❌ Failed to encode git.continue result")
+			os.Exit(1)
+		}
 	}
 }
 
@@ -170,6 +175,24 @@ func gitOperations() core.GitOperations {
 
 func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.GitOperations {
 	return core.GitOperations{
+		Continue: func(ctx context.Context, spec core.GitContinueSpec) (core.GitContinueResult, error) {
+			workspace, substrateSpec, err := resolveExistingGitContinueWorkspace(ctx, spec.Substrate, substratesConfig)
+			if err != nil || substrateSpec == nil {
+				return core.GitContinueResult{}, core.GitContinueError{Category: core.GitContinueFailureSubstrateUnavailable}
+			}
+			return conductor.RunGitContinue(ctx, conductor.GitContinueExecution{
+				Workspace:        workspace.Path,
+				Repository:       workspace.Repository,
+				Substrate:        spec.Substrate,
+				Pollen:           workspace.Pollen,
+				Branch:           spec.Branch,
+				ConfiguredBranch: substrateSpec.Branch,
+				RemoteURL:        substrateSpec.URL,
+				ResolveCredential: func() (conductor.ResolvedCredential, error) {
+					return conductor.ResolveSubstrateCredential(*substrateSpec, substratesConfig)
+				},
+			})
+		},
 		Fetch: func(ctx context.Context, spec core.GitFetchSpec) (core.GitFetchResult, error) {
 			name := strings.TrimSpace(spec.Substrate)
 			if name == "" {
@@ -517,6 +540,36 @@ func gitOperationsForConfig(substratesConfig *conductor.SubstratesConfig) core.G
 	}
 }
 
+// resolveExistingGitContinueWorkspace is deliberately existing-only. Unlike
+// ordinary Git resolution it never creates or rotates a delegated worktree or
+// branch; it selects the workspace from trusted Pollen context and verifies
+// its ownership before the continuation port is called.
+func resolveExistingGitContinueWorkspace(ctx context.Context, substrate string, substratesConfig *conductor.SubstratesConfig) (conductor.DelegatedWorkspace, *conductor.SubstrateSpec, error) {
+	name := strings.TrimSpace(substrate)
+	substrateSpec, configured := conductor.ResolveSubstrate(name, substratesConfig)
+	if !configured || substrateSpec == nil {
+		return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("git.continue requires a configured named Substrate")
+	}
+	repository, err := conductor.ResolveSubstrateWorkspace(name, substrateSpec)
+	if err != nil {
+		return conductor.DelegatedWorkspace{}, nil, err
+	}
+	pollen := core.PollenFromContext(ctx)
+	if strings.TrimSpace(pollen) == "" {
+		return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("git.continue requires an authorized Pollen")
+	}
+	workspace, err := conductor.ResolveDelegatedWorkspaceWithModeAndDefaultBranch(
+		ctx, name, repository, pollen, conductor.ResolvedCredential{}, conductor.ExistingDelegatedWorkspaceOnly, substrateSpec.Branch,
+	)
+	if err != nil {
+		if errors.Is(err, conductor.ErrDelegatedWorkspaceAbsent) {
+			return conductor.DelegatedWorkspace{}, nil, fmt.Errorf("delegated workspace is absent")
+		}
+		return conductor.DelegatedWorkspace{}, nil, err
+	}
+	return workspace, substrateSpec, nil
+}
+
 // resolveExistingGitApplyWorkspace accepts only an explicitly configured
 // named Substrate and the trusted Pollen carried by context. Its resolver mode
 // cannot create or rotate a delegated worktree or branch.
@@ -618,6 +671,7 @@ type gitCommand struct {
 // the source of truth the parity coverage test reads for the CLI arm.
 var gitCommands = []gitCommand{
 	{"fetch", core.CapGitFetch},
+	{"continue", core.CapGitContinue},
 	{"apply", core.CapGitApply},
 	{"commit", core.CapGitCommit},
 	{"push", core.CapGitPush},
@@ -682,6 +736,9 @@ func parseGitArgs(capName string, args []string) (map[string]any, error) {
 		}
 		if capName == core.CapGitFetch && args[i] != "--substrate" && args[i] != "--origin" && args[i] != "--json" {
 			return nil, fmt.Errorf("git.fetch accepts only --substrate and --origin")
+		}
+		if capName == core.CapGitContinue && args[i] != "--substrate" && args[i] != "--branch" && args[i] != "--origin" && args[i] != "--json" {
+			return nil, fmt.Errorf("git.continue accepts only --substrate, --branch, and --origin")
 		}
 		if capName == core.CapGitPRUpdate && args[i] != "--substrate" && args[i] != "--number" && args[i] != "--title" && args[i] != "--body" && args[i] != "--draft" && args[i] != "--ready" && args[i] != "--origin" && args[i] != "--json" {
 			return nil, fmt.Errorf("git.pr.update accepts only --substrate, --number, --title, --body, --draft, --ready, and --origin")
@@ -758,7 +815,7 @@ func parseGitArgs(capName string, args []string) (map[string]any, error) {
 	}
 	if substrate, _ := input["substrate"].(string); strings.TrimSpace(substrate) == "" {
 		substrateTarget := "<path|name>"
-		if capName == core.CapGitApply || capName == core.CapGitFetch || capName == core.CapGitPRUpdate {
+		if capName == core.CapGitApply || capName == core.CapGitFetch || capName == core.CapGitPRUpdate || capName == core.CapGitContinue {
 			substrateTarget = "<name>"
 		}
 		return nil, fmt.Errorf("missing substrate. Usage: tendril git %s --substrate %s%s", strings.TrimPrefix(capName, "git."), substrateTarget, gitUsageSuffix(capName))
@@ -772,6 +829,11 @@ func parseGitArgs(capName string, args []string) (map[string]any, error) {
 	if capName == core.CapGitApply {
 		if expectedHead, _ := input["expectedHead"].(string); strings.TrimSpace(expectedHead) == "" {
 			return nil, fmt.Errorf("missing expected head. Usage: tendril git apply --substrate <name> --expected-head <full-oid> < patch.diff")
+		}
+	}
+	if capName == core.CapGitContinue {
+		if branch, _ := input["branch"].(string); strings.TrimSpace(branch) == "" {
+			return nil, fmt.Errorf("missing branch. Usage: tendril git continue --substrate <name> --branch <feature-branch>")
 		}
 	}
 	// A pull request needs a title; head and base are resolved (never assumed)
@@ -820,6 +882,8 @@ func gitUsageSuffix(capName string) string {
 		return " --number <n> [--title <title>] [--body <body>] [--draft|--ready]"
 	case core.CapGitBranch:
 		return " --branch <feature-branch>"
+	case core.CapGitContinue:
+		return " --branch <feature-branch>"
 	case core.CapGitApply:
 		return " --expected-head <full-oid> < patch.diff"
 	}
@@ -845,7 +909,7 @@ func readGitApplyInput(input map[string]any, stdin io.Reader) (map[string]any, e
 }
 
 func printGitUsage() {
-	fmt.Println("Usage: tendril git <setup|bootstrap|fetch|status|branches|branch|apply|commit|push|pr|prune> --substrate <path|name> [flags]")
+	fmt.Println("Usage: tendril git <setup|bootstrap|fetch|continue|status|branches|branch|apply|commit|push|pr|prune> --substrate <path|name> [flags]")
 	fmt.Println()
 	fmt.Println("setup --substrate <name> --repo <owner/repo> [--posture app|pat] ...")
 	fmt.Println("  Writes a git connection (substrates.yaml) and prints the")
@@ -858,6 +922,10 @@ func printGitUsage() {
 	fmt.Println("fetch --substrate <name>")
 	fmt.Println("  Synchronizes configured remote branch state into origin remote-tracking refs.")
 	fmt.Println("  It does not update local branches, tags, HEAD, the index, or working-tree files.")
+	fmt.Println()
+	fmt.Println("continue --substrate <name> --branch <feature-branch>")
+	fmt.Println("  Continues the existing verified delegated workspace to the exact remote branch tip.")
+	fmt.Println("  It never creates a workspace or updates unrelated remote-tracking references.")
 	fmt.Println()
 	fmt.Println("status --substrate <path|name>")
 	fmt.Println("  Reports the workspace's branch, the resolved default branch, uncommitted")

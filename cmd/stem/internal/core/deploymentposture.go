@@ -26,7 +26,7 @@ const (
 func IsGovernedGitCapability(name string) bool {
 	switch strings.TrimSpace(name) {
 	case CapGitCommit, CapGitPush, CapGitPR, CapGitPRUpdate, CapGitBranch,
-		CapGitStatus, CapGitBranchList, CapGitPrune, CapGitApply, CapGitFetch:
+		CapGitStatus, CapGitBranchList, CapGitPrune, CapGitApply, CapGitFetch, CapGitContinue:
 		return true
 	default:
 		return false

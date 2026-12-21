@@ -709,6 +709,11 @@ func (m *mockCore) GitFetch(_ context.Context, in core.GitFetchInput) (core.GitF
 	return core.GitFetchResult{Status: "fetched", Substrate: in.Substrate, Remote: "origin", Changes: []core.GitFetchRefChange{}}, nil
 }
 
+func (m *mockCore) GitContinue(_ context.Context, in core.GitContinueInput) (core.GitContinueResult, error) {
+	m.record("GitContinue", in)
+	return core.GitContinueResult{Status: "completed", Substrate: in.Substrate, Branch: in.Branch, Outcome: "current", CommitMode: "none", Clean: true}, nil
+}
+
 func (m *mockCore) GitPush(_ context.Context, in core.GitPushInput) (core.GitPushResult, error) {
 	m.record("GitPush", in)
 	return core.GitPushResult{
@@ -1013,6 +1018,17 @@ func (m *mockCore) Capabilities() []core.Capability {
 			},
 		},
 		{
+			Name:        core.CapGitContinue,
+			InputSchema: map[string]any{},
+			Invoke: func(ctx context.Context, input map[string]any) (any, error) {
+				var in core.GitContinueInput
+				if err := decodeMockInput(input, &in); err != nil {
+					return nil, err
+				}
+				return m.GitContinue(ctx, in)
+			},
+		},
+		{
 			Name:        core.CapGitFetch,
 			InputSchema: map[string]any{},
 			Invoke: func(ctx context.Context, input map[string]any) (any, error) {
@@ -1183,6 +1199,7 @@ func newMockParityFixture(t *testing.T) (*mockCore, *http.ServeMux, *receptors.M
 				core.CapGitCommit,
 				core.CapGitApply,
 				core.CapGitFetch,
+				core.CapGitContinue,
 				core.CapGitPush,
 				core.CapGitPR,
 				core.CapGitPRUpdate,
@@ -2742,6 +2759,16 @@ func TestBehavioralParity_Git(t *testing.T) {
 		cliArgs       []string
 	}{
 		{
+			name:          core.CapGitContinue,
+			method:        "GitContinue",
+			want:          core.GitContinueInput{Substrate: "core", Branch: "feat", Origin: "parity-origin"},
+			restPath:      "/v1/git/continue",
+			restBody:      `{"substrate":"core","branch":"feat","origin":"parity-origin"}`,
+			mcpArgs:       `{"substrate":"core","branch":"feat","origin":"parity-origin"}`,
+			cliSubcommand: "continue",
+			cliArgs:       []string{"--substrate", "core", "--branch", "feat", "--origin", "parity-origin"},
+		},
+		{
 			name:          core.CapGitFetch,
 			method:        "GitFetch",
 			want:          core.GitFetchInput{Substrate: "core", Origin: "parity-origin"},
@@ -2868,7 +2895,7 @@ func TestBehavioralParity_Git(t *testing.T) {
 				t.Fatalf("REST %s request: %v", tc.name, err)
 			}
 			restRequest.Header.Set("Content-Type", "application/json")
-			if tc.name == core.CapGitApply || tc.name == core.CapGitFetch {
+			if tc.name == core.CapGitApply || tc.name == core.CapGitFetch || tc.name == core.CapGitContinue {
 				restRequest.Header.Set(receptors.PollenHeader, "parity-pollen")
 			}
 			resp, err := http.DefaultClient.Do(restRequest)

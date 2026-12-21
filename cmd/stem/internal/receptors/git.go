@@ -51,6 +51,7 @@ func (h *GitHandler) WithDelegation(gate *DelegationGate) *GitHandler {
 // wires (same contract as StomaHandler.governedRoutes).
 func (h *GitHandler) governedRoutes() []governedRoute {
 	return []governedRoute{
+		{"POST /v1/git/continue", core.CapGitContinue, h.continueWorkspace},
 		{"POST /v1/git/fetch", core.CapGitFetch, h.fetch},
 		{"POST /v1/git/apply", core.CapGitApply, h.apply},
 		{"POST /v1/git/commit", core.CapGitCommit, h.commit},
@@ -62,6 +63,70 @@ func (h *GitHandler) governedRoutes() []governedRoute {
 		{"POST /v1/git/branches", core.CapGitBranchList, h.branchList},
 		{"POST /v1/git/prune", core.CapGitPrune, h.prune},
 	}
+}
+
+// continueWorkspace decodes the exact Substrate and feature branch, obtains
+// trusted Pollen identity, authorizes the separately grantable medium-impact
+// operation, then projects the Core continuation contract.
+func (h *GitHandler) continueWorkspace(w http.ResponseWriter, r *http.Request) {
+	var req core.GitContinueInput
+	if r.Body == nil || r.ContentLength > MaxGitFetchRequestBodyBytes {
+		if r.ContentLength > MaxGitFetchRequestBodyBytes {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+		}
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxGitFetchRequestBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+		}
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Substrate) == "" || strings.TrimSpace(req.Branch) == "" {
+		http.Error(w, "substrate and branch are required", http.StatusBadRequest)
+		return
+	}
+	if h.delegation == nil {
+		http.Error(w, "git.continue requires an authorized Pollinator", http.StatusForbidden)
+		return
+	}
+	pollen, credentialOK := h.delegation.PollenFor(r)
+	if !credentialOK || pollen == "" {
+		http.Error(w, "git.continue requires an authorized Pollinator", http.StatusForbidden)
+		return
+	}
+	request := core.DelegationRequest{
+		Pollen: pollen, OperationClass: core.CapGitContinue,
+		Substrate: strings.TrimSpace(req.Substrate), Impact: core.CapabilityImpact(core.CapGitContinue),
+	}
+	decision := h.delegation.Authorize(request)
+	if !decision.Authorized {
+		http.Error(w, "delegation denied: "+decision.Reason, http.StatusForbidden)
+		return
+	}
+	ctx := core.WithAuthorizedDelegationRequest(core.WithPollen(r.Context(), pollen), request)
+	if strings.TrimSpace(req.Origin) == "" {
+		req.Origin = session.OriginREST
+	}
+	result, err := h.core.GitContinue(ctx, req)
+	if err != nil {
+		writeCoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // MaxGitFetchRequestBodyBytes bounds the small fixed transport projection.
