@@ -105,8 +105,11 @@ func runDelegatedAPICommit(ctx context.Context, execution GitCommitExecution) (G
 
 func delegatedAPICommitPublicationEvidence(err error) string {
 	var publicationErr *apiFruitPublicationFailure
-	if errors.As(err, &publicationErr) && publicationErr.Outcome == apiFruitOutcomeReconciliationFailure {
-		return "uncertain"
+	if errors.As(err, &publicationErr) {
+		switch publicationErr.Outcome {
+		case apiFruitOutcomeReconciliationFailure, apiFruitOutcomePublicationUncertain:
+			return "uncertain"
+		}
 	}
 	return "not-published"
 }

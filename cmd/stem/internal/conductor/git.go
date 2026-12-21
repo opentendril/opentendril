@@ -1631,6 +1631,7 @@ const (
 	apiFruitOutcomeTargetRefAbsent       = "target-ref-absent"
 	apiFruitOutcomeUnexpectedState       = "unexpected-target-state"
 	apiFruitOutcomeReconciliationFailure = "reconciliation-unavailable"
+	apiFruitOutcomePublicationUncertain  = "publication-unresolved"
 	apiFruitOutcomeMutationFailed        = "mutation-failed"
 	apiFruitOutcomeMutationRejected      = "mutation-rejected"
 	apiFruitOutcomeRetryExhausted        = "retry-exhausted"
@@ -1802,6 +1803,8 @@ func apiFruitFailureMessage(outcome string) string {
 		return "the target review ref advanced to an unexpected state; it was not modified"
 	case apiFruitOutcomeReconciliationFailure:
 		return "read-only GitHub reconciliation could not establish the target state"
+	case apiFruitOutcomePublicationUncertain:
+		return "the attempted commit mutation has unresolved publication evidence; verify the target branch before retrying"
 	case apiFruitOutcomeMutationFailed:
 		return "the GitHub commit mutation did not produce an authoritative result"
 	case apiFruitOutcomeMutationRejected:
@@ -2193,6 +2196,9 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return reconciliation.OID, nil
 	}
 	if reconciliation.Outcome != apiFruitReconciledBase {
+		if ambiguousGitHubMutation(mutationErr) {
+			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, mutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
+		}
 		outcome := apiFruitOutcomeUnexpectedState
 		if reconciliation.Outcome == apiFruitReconciledAbsent {
 			outcome = apiFruitOutcomeTargetRefAbsent
@@ -2225,6 +2231,9 @@ func publishAPIFruitCommit(ctx context.Context, token string, intent apiFruitPub
 		return finalReconciliation.OID, nil
 	}
 	if finalReconciliation.Outcome != apiFruitReconciledBase {
+		if ambiguousGitHubMutation(secondMutationErr) {
+			return "", newAPIFruitPublicationFailureFromMutation("reconciliation", apiFruitOutcomePublicationUncertain, false, secondMutationErr, apiFruitFailureMessage(apiFruitOutcomePublicationUncertain))
+		}
 		outcome := apiFruitOutcomeUnexpectedState
 		if finalReconciliation.Outcome == apiFruitReconciledAbsent {
 			outcome = apiFruitOutcomeTargetRefAbsent
