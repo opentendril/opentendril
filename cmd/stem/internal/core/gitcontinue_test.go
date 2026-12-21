@@ -277,9 +277,9 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 	}
 
 	cases := []struct {
-		name string
-		evidence GitContinueEvidence
-		wantHead string
+		name      string
+		evidence  GitContinueEvidence
+		wantHead  string
 		wantClean bool
 	}{
 		{
@@ -289,7 +289,7 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 				e.ResultingClean = false
 				return e
 			}(),
-			wantHead: verified.VerifiedRemoteHead,
+			wantHead:  verified.VerifiedRemoteHead,
 			wantClean: false,
 		},
 		{
@@ -300,7 +300,7 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 				e.ResultingHead = "3333333333333333333333333333333333333333"
 				return e
 			}(),
-			wantHead: "3333333333333333333333333333333333333333",
+			wantHead:  "3333333333333333333333333333333333333333",
 			wantClean: true,
 		},
 		{
@@ -312,7 +312,7 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 				e.ResultingHeadKnown = false
 				return e
 			}(),
-			wantHead: "",
+			wantHead:  "",
 			wantClean: true,
 		},
 		{
@@ -326,7 +326,7 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 				e.ResultingHead = ""
 				return e
 			}(),
-			wantHead: "",
+			wantHead:  "",
 			wantClean: false,
 		},
 		{
@@ -336,7 +336,7 @@ func TestDecideGitContinueAssessesAttemptedAdvancementFromPostMutationEvidence(t
 				e.Advancement = "unknown"
 				return e
 			}(),
-			wantHead: verified.VerifiedRemoteHead,
+			wantHead:  verified.VerifiedRemoteHead,
 			wantClean: true,
 		},
 	}

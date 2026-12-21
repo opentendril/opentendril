@@ -75,34 +75,34 @@ func (e GitContinueError) Error() string {
 // It contains no policy decisions: Core classifies it and determines whether
 // the guarded fast-forward may proceed.
 type GitContinueEvidence struct {
-	Substrate             string
-	Pollen                string
-	Isolated              bool
-	RequestedBranch       string
-	CurrentBranch         string
-	PreviousHead          string
-	VerifiedRemoteHead    string
-	ResultingHead         string
-	ResultingHeadKnown    bool
+	Substrate               string
+	Pollen                  string
+	Isolated                bool
+	RequestedBranch         string
+	CurrentBranch           string
+	PreviousHead            string
+	VerifiedRemoteHead      string
+	ResultingHead           string
+	ResultingHeadKnown      bool
 	ResultingBranchVerified bool
-	ResultingCleanKnown   bool
-	ResultingClean        bool
-	CommitMode            string
-	CleanKnown            bool
-	Clean                 bool
-	WorkspaceAvailable    bool
-	WorkspaceVerified     bool
-	BranchOwned           bool
-	TerminalMerged        bool
-	DefaultBranchKnown    bool
-	DefaultBranch         string
-	RemoteState           string
-	AncestryKnown         bool
-	RemoteIsAncestor      bool
-	LocalIsAncestor       bool
-	RemoteRevalidation    string
-	WorkspaceRevalidation string
-	Advancement           string
+	ResultingCleanKnown     bool
+	ResultingClean          bool
+	CommitMode              string
+	CleanKnown              bool
+	Clean                   bool
+	WorkspaceAvailable      bool
+	WorkspaceVerified       bool
+	BranchOwned             bool
+	TerminalMerged          bool
+	DefaultBranchKnown      bool
+	DefaultBranch           string
+	RemoteState             string
+	AncestryKnown           bool
+	RemoteIsAncestor        bool
+	LocalIsAncestor         bool
+	RemoteRevalidation      string
+	WorkspaceRevalidation   string
+	Advancement             string
 }
 
 // GitContinueDecision is Core's deterministic decision. Advance is true only
