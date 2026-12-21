@@ -106,6 +106,9 @@ type Core interface {
 	// GitFetch refreshes only the configured Substrate's remote branch-tracking
 	// refs through Stem-held transport authority. It never changes local work.
 	GitFetch(ctx context.Context, in GitFetchInput) (GitFetchResult, error)
+	// GitContinue advances only an existing, verified delegated feature
+	// workspace to the exact remote branch requested by the Pollinator.
+	GitContinue(ctx context.Context, in GitContinueInput) (GitContinueResult, error)
 	// GitPush pushes a substrate's branch to its remote using the substrate's
 	// configured credential; the push runs on the Stem, never inside a sealed
 	// Sprout. Runs through the injected GitOperations execution port.

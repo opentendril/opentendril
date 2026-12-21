@@ -1,33 +1,39 @@
 #!/usr/bin/env bash
-# Verifies delegated Git workspace routing and the repository-scoped git.fetch
-# exception.
+# File: scripts/check-delegated-workspace-isolation.sh
+# Purpose: Verify delegated Git workspace isolation and repository-scoped
+#   routing boundaries.
 #
-# Why this exists: before workspace isolation, every delegated operation ran in
-# one shared directory per substrate. Two Pollinators granted the same substrate
-# corrupted each other silently. The delegated commit stages the whole tree, so
-# one Pollinator's uncommitted files were committed by the other, onto the other's
-# branch, under the other's identity. That destroyed the attribution the
-# delegated commit exists to provide, produced no error, and was reachable with
-# the documented setup.
+# Isolation and scope:
+#   Before workspace isolation, every delegated operation ran in one shared
+#   directory per substrate. Two Pollinators granted the same substrate could
+#   silently corrupt each other's work. The delegated commit stages the whole
+#   tree, so one Pollinator's uncommitted files could be committed by another,
+#   onto the other's branch, under the other's identity. That destroyed the
+#   attribution delegated commits exist to provide, produced no error, and was
+#   reachable with the documented setup.
 #
-# Ordinary delegated Git operations route through their approved
-# delegated-workspace resolver. The normal resolver returns a per-Pollinator
-# worktree for a delegated call and the operator's own checkout for a direct
-# one; git.apply uses its existing-only mode. git.fetch is intentionally
-# repository-scoped: it requires a named configured Substrate and resolves its
-# existing configured checkout without creating or rotating a Pollen workspace.
-# git.pr.update is also repository-scoped: it addresses one exact PR through
-# the named Substrate URL and credential and has no local workspace effects.
-# These boundaries are easy to bypass accidentally, so this guard checks them
-# rather than relying on review memory.
+#   Ordinary delegated Git operations route through the approved delegated
+#   workspace resolver. It returns a per-Pollinator worktree for a delegated
+#   call and the operator's own checkout for a direct call; git.apply and
+#   git.continue use existing-only mode. git.fetch is repository-scoped: it
+#   requires a named configured Substrate and resolves its existing checkout
+#   without creating or rotating a Pollen workspace. git.pr.update is also
+#   repository-scoped, using its configured Substrate URL and credential and
+#   having no local workspace effects.
 #
-# The rule: every per-Pollen conductor execution uses the resolved workspace
-# path; git.apply must use ExistingDelegatedWorkspaceOnly; git.fetch must pass
-# the existing configured Substrate checkout as Repository without a delegated
-# resolver; and git.pr.update must use only its configured Substrate URL and
-# credential.
+#   This guard checks those boundaries directly. Per-Pollen conductor
+#   executions must use the resolved workspace path. git.apply and
+#   git.continue must use ExistingDelegatedWorkspaceOnly. git.fetch must use
+#   the existing configured Substrate checkout without a delegated resolver.
+#   git.pr.update must use only its configured Substrate URL and credential.
 #
-# Usage: scripts/check-delegated-workspace-isolation.sh
+# Usage:
+#   bash scripts/check-delegated-workspace-isolation.sh
+#
+# Revision history:
+#   2026-12-21 - Cover git.continue and standardize the file header.
+#   2026-10-01 - Check repository-scoped git.pr.update routing.
+
 set -euo pipefail
 
 adapter="cmd/stem/cmdgit.go"
@@ -58,7 +64,7 @@ fi
 # Fetch is checked separately below because its approved boundary is the
 # configured repository, not a Pollen workspace.
 operations=0
-for operation in Apply Commit Push PullRequest Status BranchList Prune Branch; do
+for operation in Continue Apply Commit Push PullRequest Status BranchList Prune Branch; do
   operation_block="$(awk -v operation="${operation}" '
     BEGIN { start = "^[[:space:]]*" operation ": func\\(" }
     $0 ~ start { in_operation = 1 }
@@ -70,7 +76,7 @@ for operation in Apply Commit Push PullRequest Status BranchList Prune Branch; d
     exit 1
   fi
   operation_executions="$(grep -cE 'conductor\.RunGit[A-Za-z]+\(' <<<"${operation_block}" || true)"
-  resolver_calls="$(grep -cE '^[[:space:]]*workspace, substrateSpec, err := resolve(GitWorkspace|ExistingGitApplyWorkspace)\(ctx,' <<<"${operation_block}" || true)"
+  resolver_calls="$(grep -cE '^[[:space:]]*workspace, substrateSpec, err := resolve(GitWorkspace|ExistingGitApplyWorkspace|ExistingGitContinueWorkspace)\(ctx,' <<<"${operation_block}" || true)"
   workspace_fields="$(grep -cE '^[[:space:]]*Workspace:' <<<"${operation_block}" || true)"
   expected_workspace_fields=1
   if [ "${operation}" = "Status" ]; then
@@ -84,6 +90,9 @@ for operation in Apply Commit Push PullRequest Status BranchList Prune Branch; d
   expected_resolver='resolveGitWorkspace(ctx,'
   if [ "${operation}" = "Apply" ]; then
     expected_resolver='resolveExistingGitApplyWorkspace(ctx, spec.Substrate, substratesConfig)'
+  fi
+  if [ "${operation}" = "Continue" ]; then
+    expected_resolver='resolveExistingGitContinueWorkspace(ctx, spec.Substrate, substratesConfig)'
   fi
   if ! grep -Fq "${expected_resolver}" <<<"${operation_block}"; then
     echo "::error::Delegated Git operation ${operation} does not use its approved workspace resolver."
@@ -99,6 +108,17 @@ fetch_block="$(awk '
 ' "${adapter}")"
 if [ -z "${fetch_block}" ]; then
   echo "::error::Delegated Git operation Fetch is missing from ${adapter}."
+  exit 1
+fi
+
+continue_resolver="$(awk '
+  /^func resolveExistingGitContinueWorkspace\(/ { in_resolver = 1 }
+  /^func resolveExistingGitApplyWorkspace\(/ { if (in_resolver) exit }
+  in_resolver { print }
+' "${adapter}")"
+if ! grep -Fq 'conductor.ResolveDelegatedWorkspaceWithModeAndDefaultBranch(' <<<"${continue_resolver}" \
+    || ! grep -Fq 'conductor.ExistingDelegatedWorkspaceOnly,' <<<"${continue_resolver}"; then
+  echo "::error::git.continue must use the existing-only delegated workspace resolver."
   exit 1
 fi
 fetch_executions="$(grep -cE 'conductor\.RunGitFetch\(' <<<"${fetch_block}" || true)"
@@ -179,6 +199,6 @@ if ! grep -Fq 'conductor.ResolveDelegatedWorkspaceWithMode(' <<<"${apply_resolve
 fi
 
 echo "✅ All ${operations} delegated Git execution closures are checked: per-Pollinator workspaces for ordinary operations and configured Substrate scope for git.fetch and git.pr.update."
-echo "✅ git.apply is verified to use ExistingDelegatedWorkspaceOnly."
+echo "✅ git.apply and git.continue are verified to use ExistingDelegatedWorkspaceOnly."
 echo "✅ git.fetch is verified to use the existing configured Substrate checkout without a Pollen workspace."
 echo "✅ git.pr.update is verified to use only its configured Substrate URL and credential."

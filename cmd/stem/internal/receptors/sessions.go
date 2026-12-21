@@ -112,6 +112,29 @@ func (h *SessionsHandler) Capabilities() []string {
 
 // writeCoreErr maps a transport-neutral core error onto an HTTP status.
 func writeCoreErr(w http.ResponseWriter, err error) {
+	var continueErr core.GitContinueError
+	if errors.As(err, &continueErr) {
+		status := http.StatusBadGateway
+		switch continueErr.Category {
+		case core.GitContinueFailureAuthorizationDenied:
+			status = http.StatusForbidden
+		case core.GitContinueFailureSubstrateUnavailable:
+			status = http.StatusServiceUnavailable
+		case core.GitContinueFailureWorkspaceUnavailable:
+			status = http.StatusNotFound
+		case core.GitContinueFailureOwnershipUnverified, core.GitContinueFailureTerminalMerged,
+			core.GitContinueFailureWorkspaceUnverified, core.GitContinueFailureRemoteIdentityMismatch:
+			status = http.StatusConflict
+		case core.GitContinueFailureRemoteUnavailable:
+			status = http.StatusBadGateway
+		case core.GitContinueFailureAuthentication:
+			status = http.StatusBadGateway
+		case core.GitContinueFailureGit:
+			status = http.StatusInternalServerError
+		}
+		http.Error(w, continueErr.Error(), status)
+		return
+	}
 	var fetchErr core.GitFetchError
 	if errors.As(err, &fetchErr) {
 		status := http.StatusBadGateway

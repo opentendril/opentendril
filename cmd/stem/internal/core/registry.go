@@ -47,6 +47,7 @@ const (
 	CapGitPrune        = "git.prune"
 	CapGitApply        = "git.apply"
 	CapGitFetch        = "git.fetch"
+	CapGitContinue     = "git.continue"
 )
 
 // CapSproutWatch is the read side of the sprout family: it authorises watching
@@ -116,6 +117,7 @@ func CapabilityNames() []string {
 		CapGitPrune,
 		CapGitApply,
 		CapGitFetch,
+		CapGitContinue,
 	}
 	sort.Strings(names)
 	return names
@@ -144,6 +146,7 @@ func DelegatedCapabilityNames() []string {
 		CapGitPrune,
 		CapGitApply,
 		CapGitFetch,
+		CapGitContinue,
 	}
 	sort.Strings(names)
 	return names

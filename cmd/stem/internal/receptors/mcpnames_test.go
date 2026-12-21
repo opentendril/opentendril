@@ -43,6 +43,7 @@ var lockedPrimaryMCPNames = map[string]string{
 	"git.prune":         "gitPrune",
 	"git.apply":         "gitApply",
 	"git.fetch":         "gitFetch",
+	"git.continue":      "gitContinue",
 }
 
 var lockedCompatibilityAliases = map[string]string{

@@ -145,7 +145,11 @@ const (
 	ExistingDelegatedWorkspaceOnly
 )
 
-var ErrDelegatedWorkspaceAbsent = errors.New("delegated workspace is absent")
+var (
+	ErrDelegatedWorkspaceAbsent              = errors.New("delegated workspace is absent")
+	ErrDelegatedWorkspaceOwnershipUnverified = errors.New("delegated workspace ownership could not be verified")
+	ErrDelegatedWorkspaceTerminalMerged      = errors.New("delegated workspace contains terminal merged Fruit")
+)
 
 // ResolveDelegatedWorkspace returns the workspace an operation should run in.
 //
@@ -233,12 +237,12 @@ func ResolveDelegatedWorkspaceWithModeAndDefaultBranch(ctx context.Context, subs
 		}
 		if !report.WorkspaceVerified || !report.BranchOwned {
 			unlock()
-			return DelegatedWorkspace{}, fmt.Errorf("existing delegated workspace ownership could not be verified for this Pollen")
+			return DelegatedWorkspace{}, fmt.Errorf("%w for this Pollen", ErrDelegatedWorkspaceOwnershipUnverified)
 		}
 		workspace.Branch = report.CurrentBranch
 		if report.FruitState == FruitStateMerged {
 			unlock()
-			return DelegatedWorkspace{}, fmt.Errorf("existing delegated workspace contains terminal merged Fruit; recovery is required before git.apply: %s", report.Reason)
+			return DelegatedWorkspace{}, fmt.Errorf("%w; recovery is required before git.continue: %s", ErrDelegatedWorkspaceTerminalMerged, report.Reason)
 		}
 		unlock()
 		return workspace, nil

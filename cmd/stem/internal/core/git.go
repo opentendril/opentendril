@@ -498,6 +498,10 @@ type GitOperations struct {
 	// configured Substrate URL. Implementations own identity, transport,
 	// credential, object-import, ref-transaction, and repository-lock boundaries.
 	Fetch func(ctx context.Context, spec GitFetchSpec) (GitFetchResult, error)
+	// Continue obtains evidence for one exact feature branch and conditionally
+	// advances an existing owned workspace. Implementations own existing-only
+	// resolution, remote identity, ownership and workspace locking.
+	Continue func(ctx context.Context, spec GitContinueSpec) (GitContinueResult, error)
 	// Commit stages and commits the spec against the resolved workspace under
 	// the substrate's configured commit identity. Implementations own
 	// substrate resolution, credential resolution, and the deny-closed
@@ -772,6 +776,27 @@ func (s *Service) GitPrune(ctx context.Context, in GitPruneInput) (GitPruneResul
 // Service's typed method, identical in shape to the other families.
 func (s *Service) gitCapabilities() []Capability {
 	return []Capability{
+		{
+			Name:        CapGitContinue,
+			Description: "Continue an existing verified delegated workspace to the exact verified remote feature-branch tip. Never creates a workspace or updates unrelated remote-tracking references.",
+			InputSchema: schemaObject(map[string]any{
+				"substrate": stringProp("The configured named Substrate."),
+				"branch":    stringProp("The exact feature branch currently checked out in the caller's existing workspace."),
+				"origin":    stringProp("Interaction origin recorded on the operation (cli, mcp, rest)."),
+			}, []string{"substrate", "branch"}),
+			Invoke: func(ctx context.Context, input map[string]any) (any, error) {
+				for key := range input {
+					if key != "substrate" && key != "branch" && key != "origin" {
+						return nil, fmt.Errorf("git.continue input contains an unsupported field")
+					}
+				}
+				var in GitContinueInput
+				if err := decodeInput(input, &in); err != nil {
+					return nil, err
+				}
+				return s.GitContinue(ctx, in)
+			},
+		},
 		{
 			Name:        CapGitFetch,
 			Description: "Synchronize configured remote branch state into origin remote-tracking refs without changing local work, tags, or FETCH_HEAD.",

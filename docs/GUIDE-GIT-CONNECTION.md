@@ -4,7 +4,7 @@
 authenticate to GitHub (which token? SSH? gh? App?) and often gets it wrong.
 Tendril gives a **Pollinator** — an external requester, human or Mycorrhizal —
 **one pre-configured, correct git method**. It
-calls `git.status` / `git.branch` / `git.commit` / `git.push` / `git.pr`, and can
+calls `git.status` / `git.branch` / `git.continue` / `git.commit` / `git.push` / `git.pr`, and can
 update an existing pull request through the separately granted `git.pr.update`.
 It can tidy up afterwards with `git.branch.list` / `git.prune`; it never touches
 credentials. You
@@ -545,6 +545,21 @@ commit, so it is useful when the workspace is still on a completed feature
 branch. The workspace must be clean and the target branch must not already
 exist. Call `tendril git fetch` first when the local remote-tracking ref needs
 refreshing; branch creation itself does not use the network.
+
+When a collaborator has advanced the same feature branch remotely, continue
+the existing Pollinator workspace with the exact branch name:
+
+```bash
+tendril git continue --substrate myrepo --branch feat/new-leaf
+```
+
+`git.continue` does not create or rotate a workspace and does not refresh
+unrelated tracking references. It verifies only that remote branch, returns
+`current` when the local and remote tips already match, and fast-forwards only
+a clean, owned workspace whose HEAD is a strict ancestor. Ahead, divergent,
+dirty, default, merged, and changed-target states are reported/refused without
+silently discarding local content. Untracked and ignored content also blocks
+advancement.
 
 If a repository legitimately commits straight to its default branch (a docs
 site, a notes repository), opt out once, in the connection:
