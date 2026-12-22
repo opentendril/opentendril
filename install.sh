@@ -3157,10 +3157,13 @@ verify_recovery_protection() {
   case "$workdir" in
     "${UPGRADE_STATE_DIR}"/transaction.*)
       _transaction_name=${workdir#"${UPGRADE_STATE_DIR}"/}
-      case "$_transaction_name" in ''|*/*) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
+      ;;
+    */hostfs"${UPGRADE_STATE_DIR}"/transaction.*)
+      _transaction_name=${workdir##*/}
       ;;
     *) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;;
   esac
+  case "$_transaction_name" in ''|*/*) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
   [ "$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)" = "$workdir" ] ||
     die "active upgrade marker does not match the requested recovery transaction"
   [ ! -L "${workdir}/rollback" ] && fs_is_dir "${workdir}/rollback" &&

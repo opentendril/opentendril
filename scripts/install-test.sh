@@ -2334,7 +2334,7 @@ case "\${1:-}" in
     exit 0
     ;;
   image)
-    tag_version=$(${real_cat} "${ROOT}/state/greenhouse-target-version" 2>/dev/null || printf '0.3.13')
+    tag_version=$(${real_cat} "${ROOT}/state/greenhouse-image-version" 2>/dev/null || printf '0.3.13')
     target_tag="opentendril-greenhouse:\$tag_version"
     case "\${2:-}" in
       ls)
@@ -5348,6 +5348,7 @@ recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
 recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
 if [ "${status}" -ne 0 ] && [ -n "${recovery_transaction}" ] \
   && [[ "${recovery_transaction}" == "${HOSTFS}/var/lib/opentendril-upgrade/transaction."* ]]; then
+  chmod 0700 "${recovery_transaction}/rollback"
   printf '#!/bin/sh\nexit 1\n' >"${recovery_transaction}/recovery-install.sh"
   chmod 0600 "${recovery_transaction}/recovery-install.sh"
   printf '%s  install.sh\n' "$(file_hash "${recovery_transaction}/recovery-install.sh")" >"${recovery_transaction}/checksums.txt"
@@ -5380,6 +5381,7 @@ else
   fail "affected v0.5.6 interrupted transaction is prepared for corrected recovery" "status=${status} marker=${recovery_transaction:-missing} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
+chmod 0700 "${recovery_transaction}/rollback"
 recovery_installer_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
 recovery_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
 chmod 0644 "${recovery_marker}"
