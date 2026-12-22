@@ -6692,4 +6692,3 @@ fi
 
 echo
 echo "All ${passes} installer tests passed."
-chmod 0700 "${recovery_transaction}/rollback"
