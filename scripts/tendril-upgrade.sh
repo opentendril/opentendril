@@ -1,4 +1,22 @@
 #!/bin/sh
+# File: scripts/tendril-upgrade.sh
+# Purpose: Run the root-controlled stable-release upgrade and recover an
+#   interrupted installer transaction through its recorded recovery contract.
+#
+# Security and scope:
+#   Validates the administrative entrypoint and protected filesystem boundary,
+#   verifies the retained version-1 recovery installer against its recorded
+#   checksum, and preserves recovery state when recovery cannot be completed.
+#   If the retained installer fails, this script independently verifies the
+#   current stable-release installer before re-entering the existing recovery
+#   flow. It does not alter retained installers or checksum metadata.
+#
+# Usage:
+#   sudo tendril upgrade
+#
+# Revision history:
+#   2026-12-23 - Document the guarded upgrade and interrupted-recovery flow.
+
 set -eu
 
 STEM_HOME=/home/tendril
