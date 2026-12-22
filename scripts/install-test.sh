@@ -1434,6 +1434,7 @@ EOF
 INSTALLER_SOURCE="${installer}"
 logcmd cp "\$*"
 first_file=""
+last_file=""
 for a in "\$@"; do
   case "\$a" in
     -*) ;;
@@ -1441,6 +1442,7 @@ for a in "\$@"; do
       if [ -z "\$first_file" ]; then
         first_file=\$a
       fi
+      last_file=\$a
       ;;
   esac
 done
@@ -1466,7 +1468,16 @@ for a in "\$@"; do
   esac
 done
 # shellcheck disable=SC2086
-exec ${real_cp} \$args
+${real_cp} \$args || exit \$?
+case "\$first_file:\$last_file" in
+  */rollback/*:*|*:/rollback/*)
+    source_owner=\$(get_owner "\$first_file")
+    source_group=\$(get_group "\$first_file")
+    [ -n "\$source_owner" ] && set_owner "\$last_file" "\$source_owner"
+    [ -n "\$source_group" ] && set_group "\$last_file" "\$source_group"
+    ;;
+esac
+exit 0
 EOF
 
   write_exec "${SHIM_DIR}/install" <<EOF
@@ -5238,9 +5249,9 @@ fi
 
 for transfer_fixture in fail-health-transfer fail-readiness-transfer; do
   new_governed_case
-  prepare_upgrade_host
+  prepare_remote_upgrade_host
   touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/${transfer_fixture}"
-  run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+  run_remote_git_upgrade_installer --version v0.5.8
   case "${transfer_fixture}" in
     fail-health-transfer) expected_transfer_error='Stem application health check failed after restart' ;;
     fail-readiness-transfer) expected_transfer_error='Stem required ingress readiness check failed after restart' ;;
@@ -5257,7 +5268,7 @@ for transfer_fixture in fail-health-transfer fail-readiness-transfer; do
 done
 
 new_governed_case
-prepare_upgrade_host
+prepare_remote_upgrade_host
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/wrong-installed-executable"
 cat >"${ROOT}/wrong-tendril" <<'EOF'
 #!/bin/sh
@@ -5268,7 +5279,7 @@ fi
 exit 0
 EOF
 chmod 0755 "${ROOT}/wrong-tendril"
-run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+run_remote_git_upgrade_installer --version v0.5.8
 if [ "${status}" -ne 0 ] \
   && grep -q 'Stem executable or deployment posture verification failed after restart' "${stderr_file}" \
   && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
@@ -5280,7 +5291,7 @@ else
 fi
 
 new_governed_case
-prepare_upgrade_host
+prepare_remote_upgrade_host
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/wrong-running-executable"
 cat >"${ROOT}/wrong-tendril" <<'EOF'
 #!/bin/sh
@@ -5291,7 +5302,7 @@ fi
 exit 0
 EOF
 chmod 0755 "${ROOT}/wrong-tendril"
-run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+run_remote_git_upgrade_installer --version v0.5.8
 recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
 if [ "${status}" -ne 0 ] \
   && grep -q 'rollback failed' "${stderr_file}" \
@@ -5312,12 +5323,12 @@ fi
 for old_version in 0.5.4 0.5.5; do
   new_governed_case
   FIXTURE_OLD_VERSION=${old_version}
-  prepare_upgrade_host
+  prepare_remote_upgrade_host
   touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-candidate-fail"
   if [ "${old_version}" = 0.5.5 ]; then
     touch "${ROOT}/state/readiness-supported-failed"
   fi
-  run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+  run_remote_git_upgrade_installer --version v0.5.8
   if [ "${old_version}" = 0.5.4 ]; then
     if [ "${status}" -ne 0 ] \
       && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
