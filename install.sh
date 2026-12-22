@@ -829,8 +829,8 @@ verify_required_stem_ingress() {
       fi
       if [ "$_status" = 404 ] && [ "$1" = full ] && [ "$2" = rollback ]; then
         _expected_version=${3#tendril }
-        _readiness_first_version=$(printf '%s\n%s\n' "$_expected_version" 0.5.5 | sort -V | head -n 1)
-        if [ "$_readiness_first_version" = "$_expected_version" ] && [ "$_expected_version" != 0.5.5 ]; then
+        case "$_expected_version" in
+          0.[0-4].*|0.5.[0-4])
           _legacy_port=${upgrade_port:-}
           if [ -z "$_legacy_port" ]; then
             _legacy_port=$(resolve_upgrade_port 2>/dev/null || true)
@@ -840,7 +840,8 @@ verify_required_stem_ingress() {
             "http://127.0.0.1:${_legacy_port}/health" 2>/dev/null); then
             [ "$_legacy_status" = 200 ] && return 0
           fi
-        fi
+          ;;
+        esac
       fi
     fi
     _attempt=$((_attempt + 1))
