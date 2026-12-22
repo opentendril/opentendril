@@ -5239,6 +5239,35 @@ else
 fi
 
 
+set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+recovery_installer_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
+recovery_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
+chmod 0644 "${recovery_marker}"
+run_recovery_installer --recover-upgrade-active
+if [ "${status}" -ne 0 ] \
+  && grep -q 'interrupted upgrade marker is missing or unsafe' "${stderr_file}" \
+  && ! events_match '^CMD systemctl (stop|start) tendril.service$' \
+  && [ "$(file_hash "${recovery_transaction}/recovery-install.sh")" = "${recovery_installer_hash}" ] \
+  && [ "$(file_hash "${recovery_transaction}/checksums.txt")" = "${recovery_checksums_hash}" ] \
+  && [ "$(cat "${recovery_marker}")" = "${recovery_transaction}" ]; then
+  pass "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material"
+else
+  fail "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+chmod 0600 "${recovery_marker}"
+rm -f "${ROOT}/state/fail-rollback-cp"
+run_recovery_installer --recover-upgrade-active
+if [ "${status}" -eq 0 ] \
+  && [ ! -e "${recovery_marker}" ] \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
+  pass "corrected interrupted transaction recovers and probes its rollback artifact as tendril"
+else
+  fail "corrected interrupted transaction recovers and probes its rollback artifact as tendril" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+
+
 new_governed_case
 run_recovery_installer --recovery-contract
 if [ "${status}" -eq 0 ] && [ "$(cat "${stdout_file}")" = 'opentendril-upgrade-recovery-v2' ]; then
@@ -5308,6 +5337,7 @@ recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
 if [ "${status}" -ne 0 ] \
   && grep -q 'rollback failed' "${stderr_file}" \
   && [ -e "${recovery_marker}" ]; then
+  chmod 0700 "${recovery_transaction}/rollback"
   set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
   if [ -f "${recovery_transaction}/rollback/deployment-posture" ]; then
     set_fixture_path_owner "${recovery_transaction}/rollback/deployment-posture" tendril tendril
@@ -5328,12 +5358,12 @@ fi
 for old_version in 0.5.4 0.5.5; do
   new_governed_case
   FIXTURE_OLD_VERSION=${old_version}
-  prepare_remote_upgrade_host
+  prepare_upgrade_host
   touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-candidate-fail"
   if [ "${old_version}" = 0.5.5 ]; then
     touch "${ROOT}/state/readiness-supported-failed"
   fi
-  run_remote_git_upgrade_installer --version v0.5.8
+  run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
   if [ "${old_version}" = 0.5.4 ]; then
     if [ "${status}" -ne 0 ] \
       && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
@@ -5402,33 +5432,6 @@ else
 fi
 
 chmod 0700 "${recovery_transaction}/rollback"
-set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
-recovery_installer_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
-recovery_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
-chmod 0644 "${recovery_marker}"
-run_recovery_installer --recover-upgrade-active
-if [ "${status}" -ne 0 ] \
-  && grep -q 'interrupted upgrade marker is missing or unsafe' "${stderr_file}" \
-  && ! events_match '^CMD systemctl (stop|start) tendril.service$' \
-  && [ "$(file_hash "${recovery_transaction}/recovery-install.sh")" = "${recovery_installer_hash}" ] \
-  && [ "$(file_hash "${recovery_transaction}/checksums.txt")" = "${recovery_checksums_hash}" ] \
-  && [ "$(cat "${recovery_marker}")" = "${recovery_transaction}" ]; then
-  pass "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material"
-else
-  fail "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
-fi
-chmod 0600 "${recovery_marker}"
-rm -f "${ROOT}/state/fail-rollback-cp"
-run_recovery_installer --recover-upgrade-active
-if [ "${status}" -eq 0 ] \
-  && [ ! -e "${recovery_marker}" ] \
-  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
-  && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
-  pass "corrected interrupted transaction recovers and probes its rollback artifact as tendril"
-else
-  fail "corrected interrupted transaction recovers and probes its rollback artifact as tendril" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
-fi
-
 
 new_governed_case
 run_governed_upgrade_installer --pollinator-user alice
