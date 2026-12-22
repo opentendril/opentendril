@@ -5360,6 +5360,7 @@ for old_version in 0.5.4 0.5.5; do
   FIXTURE_OLD_VERSION=${old_version}
   prepare_upgrade_host
   touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-candidate-fail"
+  printf '0.5.8\n' >"${ROOT}/state/greenhouse-image-version"
   if [ "${old_version}" = 0.5.5 ]; then
     touch "${ROOT}/state/readiness-supported-failed"
   fi
