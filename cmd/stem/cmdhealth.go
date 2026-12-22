@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentendril/opentendril/cmd/stem/internal/core"
 	"github.com/opentendril/opentendril/cmd/stem/internal/eventbus"
 	"github.com/opentendril/opentendril/cmd/stem/internal/healthmon"
 )
@@ -33,7 +34,12 @@ func runHealthCmd(ctx context.Context, args []string) {
 	}
 
 	bus := eventbus.New()
-	monitor := newDefaultHealthMonitor(bus, 30*time.Second)
+	posture, err := core.ResolveDeploymentPosture("./.tendril")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "deployment posture is ambiguous: %v\n", err)
+		os.Exit(1)
+	}
+	monitor := newDefaultHealthMonitorForPosture(bus, 30*time.Second, posture)
 
 	for {
 		report := monitor.RunOnce(ctx)
@@ -57,7 +63,11 @@ func runHealthCmd(ctx context.Context, args []string) {
 }
 
 func newDefaultHealthMonitor(bus *eventbus.Bus, interval time.Duration) *healthmon.Monitor {
-	monitor := healthmon.New(bus, interval)
+	return newDefaultHealthMonitorForPosture(bus, interval, core.DeploymentPostureFull)
+}
+
+func newDefaultHealthMonitorForPosture(bus *eventbus.Bus, interval time.Duration, posture string) *healthmon.Monitor {
+	monitor := healthmon.NewWithPosture(bus, interval, posture)
 	for _, check := range healthmon.DefaultChecks() {
 		monitor.RegisterCheck(check)
 	}

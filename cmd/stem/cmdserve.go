@@ -221,7 +221,7 @@ func runServeCmd(ctx context.Context, args []string) {
 	// registration so the same instance serves both the interval loop and the
 	// on-demand endpoint. This assignment must precede the scheduler block
 	// below because Start is called there alongside scheduler.New(...).Start.
-	healthMonitor := newDefaultHealthMonitor(bus, 30*time.Second)
+	healthMonitor := newDefaultHealthMonitorForPosture(bus, 30*time.Second, deploymentPosture)
 
 	// Unified Interface Layer: the transport-free Core owns the session-
 	// lifecycle, genome, plasmid, substrate-grafting, mesh trait governance,

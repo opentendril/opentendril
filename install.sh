@@ -685,36 +685,237 @@ write_full_posture_file() {
     die "full deployment posture evidence is not protected by the Stem principal"
 }
 
-verify_stem_readiness() {
-  require_cmd curl
-  _attempt=0
-  while [ "$_attempt" -lt 30 ]; do
-    _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
-      -sS -o /dev/null -w '%{http_code}' http://localhost/health 2>/dev/null || true)
-    if [ "$_status" = 200 ]; then
-      return 0
-    fi
-    _attempt=$((_attempt + 1))
-    sleep 1
-  done
-  return 1
+verify_health_response() {
+	_health_path=$1
+	_http_status=$2
+	_expected_posture=$3
+	_expected_version=$4
+	_verification_mode=$5
+	python3 - "$_health_path" "$_http_status" "$_expected_posture" "$_expected_version" "$_verification_mode" <<'PY'
+import json
+import sys
+
+path, status, posture, version, mode = sys.argv[1:]
+known = {"docker-daemon", "api-key", "disk-space", "memory", "workspace"}
+optional = {"docker-daemon", "api-key"} if posture == "remote-git" else set()
+
+try:
+    with open(path, "r", encoding="utf-8") as response_file:
+        report = json.load(response_file)
+except Exception as error:
+    print("health response is not valid JSON: " + str(error), file=sys.stderr)
+    raise SystemExit(1)
+
+if not isinstance(report, dict):
+    print("health response is not an object", file=sys.stderr)
+    raise SystemExit(1)
+if report.get("overall") is not True and report.get("overall") is not False:
+    print("health response has no boolean overall result", file=sys.stderr)
+    raise SystemExit(1)
+results = report.get("results")
+if not isinstance(results, dict) or not known.issubset(results):
+    print("health response is missing structured check results", file=sys.stderr)
+    raise SystemExit(1)
+
+all_healthy = True
+required_healthy = True
+for name, result in results.items():
+    if not isinstance(result, dict) or (result.get("healthy") is not True and result.get("healthy") is not False):
+        print("health response has a malformed check result", file=sys.stderr)
+        raise SystemExit(1)
+    if not result["healthy"]:
+        all_healthy = False
+        if name not in optional:
+            required_healthy = False
+
+if report["overall"] is not all_healthy:
+    print("health aggregate contradicts its check results", file=sys.stderr)
+    raise SystemExit(1)
+if ("deploymentPosture" in report) != ("requiredHealthy" in report):
+    print("health response has incomplete required-health evidence", file=sys.stderr)
+    raise SystemExit(1)
+
+has_required_evidence = "deploymentPosture" in report and "requiredHealthy" in report
+if mode == "candidate" and not has_required_evidence:
+    print("candidate Stem omitted posture-aware required-health evidence", file=sys.stderr)
+    raise SystemExit(1)
+if mode == "rollback" and not has_required_evidence:
+    if not version.startswith("tendril "):
+        print("rollback Stem version is not available for legacy health qualification", file=sys.stderr)
+        raise SystemExit(1)
+    legacy_version = version.removeprefix("tendril ")
+    try:
+        legacy_parts = tuple(int(part) for part in legacy_version.split("."))
+    except Exception:
+        legacy_parts = ()
+    if len(legacy_parts) != 3 or legacy_parts > (0, 5, 7):
+        print("rollback Stem does not implement a recognized legacy health contract", file=sys.stderr)
+        raise SystemExit(1)
+if has_required_evidence:
+    if report.get("deploymentPosture") != posture:
+        print("health response deployment posture does not match the protected posture", file=sys.stderr)
+        raise SystemExit(1)
+    if report.get("requiredHealthy") is not required_healthy:
+        print("health response required-health evidence contradicts its checks", file=sys.stderr)
+        raise SystemExit(1)
+
+if status not in ("200", "503"):
+    print("health endpoint returned an unexpected HTTP status", file=sys.stderr)
+    raise SystemExit(1)
+expected_status = "200" if all_healthy else "503"
+if status != expected_status:
+    print("health HTTP status contradicts its aggregate result", file=sys.stderr)
+    raise SystemExit(1)
+if not required_healthy:
+    print("a mandatory health check failed", file=sys.stderr)
+    raise SystemExit(1)
+
+# Only a structured remote-git report may carry HTTP 503 through this gate,
+# and only when every failed result is one of the two posture-exempt checks.
+if status == "503" and (posture != "remote-git" or all_healthy or not optional):
+    print("HTTP 503 is not explained by remote-git optional health checks", file=sys.stderr)
+    raise SystemExit(1)
+PY
 }
 
-verify_required_stem_readiness() {
-  require_cmd curl
-  require_cmd python3
-  _attempt=0
-  _body_path=${workdir}/stem-readiness.json
-  while [ "$_attempt" -lt 30 ]; do
-    _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
-      -sS -o "$_body_path" -w '%{http_code}' http://localhost/ready 2>/dev/null || true)
-    if [ "$_status" = 200 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("transportAvailability", {}); required=["localHttp"] + (["remoteHttps"] if sys.argv[2] == "remote-git" else []); sys.exit(0 if d.get("coreLive") is True and d.get("ready") is True and all(a.get(k) == "available" for k in required) else 1)' "$_body_path" "$1"; then
-      return 0
-    fi
-    _attempt=$((_attempt + 1))
-    sleep 1
-  done
-  return 1
+verify_stem_health() {
+	require_cmd curl
+	require_cmd python3
+	_health_path=${workdir}/stem-health.json
+	_health_error=${workdir}/stem-health-error
+	_attempt=0
+	while [ "$_attempt" -lt 30 ]; do
+		_status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+			-sS -o "$_health_path" -w '%{http_code}' http://localhost/health 2>/dev/null || true)
+		if verify_health_response "$_health_path" "$_status" "$1" "$2" "$3" 2>"$_health_error"; then
+			return 0
+		fi
+		_attempt=$((_attempt + 1))
+		sleep 1
+	done
+	if [ -s "$_health_error" ]; then
+		printf 'Stem health evidence rejected: ' >&2
+		cat "$_health_error" >&2
+	fi
+	return 1
+}
+
+verify_required_stem_ingress() {
+	require_cmd curl
+	require_cmd python3
+	_readiness_path=${workdir}/stem-readiness.json
+	_attempt=0
+	while [ "$_attempt" -lt 30 ]; do
+		_status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+			-sS -o "$_readiness_path" -w '%{http_code}' http://localhost/ready 2>/dev/null || true)
+		if [ "$_status" = 200 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("transportAvailability"); required=["localHttp"] + (["remoteHttps"] if sys.argv[2] == "remote-git" else []); sys.exit(0 if isinstance(a,dict) and d.get("coreLive") is True and d.get("ready") is True and all(a.get(k) == "available" for k in required) else 1)' "$_readiness_path" "$1" 2>/dev/null; then
+			return 0
+		fi
+		if [ "$_status" = 404 ] && [ "$1" = full ] && [ "$2" = rollback ]; then
+			_expected_version=${3#tendril }
+			_oldest_ready_version=0.5.6
+			_first_version=$(printf '%s\n%s\n' "$_expected_version" "$_oldest_ready_version" | sort -V | head -n 1)
+			if [ "$_first_version" = "$_expected_version" ] && [ "$_expected_version" != "$_oldest_ready_version" ]; then
+				_legacy_port=${upgrade_port:-}
+				if [ -z "$_legacy_port" ]; then
+					_legacy_port=$(resolve_upgrade_port 2>/dev/null || true)
+				fi
+				case "$_legacy_port" in ''|*[!0-9]*) return 1 ;; esac
+				_legacy_status=$(curl --proto '=http' --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+					"http://127.0.0.1:${_legacy_port}/health" 2>/dev/null || true)
+				[ "$_legacy_status" = 200 ] && return 0
+			fi
+		fi
+		_attempt=$((_attempt + 1))
+		sleep 1
+	done
+	return 1
+}
+
+verify_stem_runtime_identity() {
+	_expected_posture=$1
+	_expected_version=$2
+	_posture_file_state=$3
+	_require_active=$4
+	require_cmd runuser
+	require_cmd readlink
+	require_cmd systemctl
+	[ ! -L "$STEM_BIN" ] && fs_is_file "$STEM_BIN" &&
+		[ "$(fs_owner "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_group "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_mode "$STEM_BIN")" = 750 ] || return 1
+	_installed_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
+		"$STEM_BIN" --version 2>/dev/null) || return 1
+	[ "$_installed_version" = "$_expected_version" ] || return 1
+
+	case "$_expected_posture" in
+		"$POSTURE_REMOTE")
+			[ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
+				[ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
+				[ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_REMOTE" ] || return 1
+			;;
+		"$POSTURE_FULL")
+			case "$_posture_file_state" in
+				present)
+					[ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
+						[ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
+						[ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_FULL" ] || return 1
+					;;
+				absent)
+					fs_exists "$POSTURE_FILE" && return 1
+					;;
+				*) return 1 ;;
+			esac
+			;;
+		*) return 1 ;;
+	esac
+
+	_effective=$(systemctl show tendril.service --property=User,Group,WorkingDirectory,ExecStart,Environment </dev/null 2>/dev/null) || return 1
+	printf '%s\n' "$_effective" | grep -Fq 'User=tendril' || return 1
+	printf '%s\n' "$_effective" | grep -Fq 'Group=tendril' || return 1
+	printf '%s\n' "$_effective" | grep -Fq 'WorkingDirectory=/home/tendril' || return 1
+	if ! printf '%s\n' "$_effective" | grep -Fq 'path=/home/tendril/.local/bin/tendril' &&
+		! printf '%s\n' "$_effective" | grep -Fq 'argv[]=/home/tendril/.local/bin/tendril serve' &&
+		! printf '%s\n' "$_effective" | grep -Fxq 'ExecStart=/home/tendril/.local/bin/tendril serve'; then
+		return 1
+	fi
+	case "$_expected_posture" in
+		"$POSTURE_REMOTE")
+			printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=${POSTURE_REMOTE}" || return 1
+			;;
+		"$POSTURE_FULL")
+			printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=" && return 1
+			;;
+	esac
+
+	if [ "$_require_active" -eq 0 ]; then
+		if systemctl is-active --quiet tendril.service; then return 1; else return 0; fi
+	fi
+	systemctl is-active --quiet tendril.service || return 1
+	_main_pid=$(systemctl show tendril.service --property=MainPID --value </dev/null 2>/dev/null) || return 1
+	case "$_main_pid" in ''|*[!0-9]*|0) return 1 ;; esac
+	_running_executable=$(readlink -e "/proc/${_main_pid}/exe" 2>/dev/null) || return 1
+	[ "$_running_executable" = "$STEM_BIN" ] || return 1
+	_running_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
+		"/proc/${_main_pid}/exe" --version 2>/dev/null) || return 1
+	[ "$_running_version" = "$_expected_version" ]
+}
+
+verify_post_restart() {
+	_posture=$1
+	_expected_version=$2
+	_mode=$3
+	_posture_file_state=$4
+	_require_active=$5
+	stem_verification_failure=identity
+	verify_stem_runtime_identity "$_posture" "$_expected_version" "$_posture_file_state" "$_require_active" || return 1
+	[ "$_require_active" -eq 0 ] && return 0
+	stem_verification_failure=health
+	verify_stem_health "$_posture" "$_expected_version" "$_mode" || return 1
+	stem_verification_failure=ingress
+	verify_required_stem_ingress "$_posture" "$_mode" "$_expected_version" || return 1
+	stem_verification_failure=connectivity
+	verify_pollinator_connectivity || return 1
+	stem_verification_failure=
+	return 0
 }
 
 verify_pollinator_connectivity() {
@@ -781,6 +982,23 @@ verify_binary_version() {
   fi
   [ -n "$_reported" ] || die "${_name} binary reported an empty version"
   printf '%s' "$_reported"
+}
+
+query_tendril_version() {
+	_reported=$("$1" --version </dev/null 2>/dev/null) || return 1
+	case "$_reported" in 'tendril '*) _version=${_reported#tendril } ;; *) return 1 ;; esac
+	printf '%s\n' "$_version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || return 1
+	printf '%s' "$_reported"
+}
+
+post_restart_failure_message() {
+	case "${stem_verification_failure:-unknown}" in
+		identity) printf '%s' 'Stem executable or deployment posture verification failed after restart' ;;
+		health) printf '%s' 'Stem application health check failed after restart' ;;
+		ingress) printf '%s' 'Stem required ingress readiness check failed after restart' ;;
+		connectivity) printf '%s' 'Pollinator MCP connectivity or authentication verification failed after restart' ;;
+		*) printf '%s' 'Stem post-restart verification failed' ;;
+	esac
 }
 
 install_tendril() {
@@ -2593,6 +2811,7 @@ install_remote_git_upgrade() {
 
   capture_upgrade_administration_state
   cp -a "$STEM_BIN" "${workdir}/rollback/tendril" || die "failed to capture the protected Stem binary for rollback"
+	rollback_tendril_version=$(query_tendril_version "${workdir}/rollback/tendril") || die "protected rollback Stem binary has no stable version identity"
   if fs_exists "$UNIT_PATH"; then
     cp -a "$UNIT_PATH" "${workdir}/rollback/baseline.service" || die "failed to capture the release-owned unit for rollback"
     rollback_had_baseline=1
@@ -2620,17 +2839,11 @@ install_remote_git_upgrade() {
   install -o "$STEM_USER" -g "$STEM_USER" -m 0750 "${workdir}/tendril" "$STEM_BIN" </dev/null || rollback_and_die "failed to replace the protected Stem binary"
   if [ "$was_active" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
-    if ! systemctl is-active --quiet tendril.service; then
-      rollback_and_die "tendril.service is not active after restart"
-    fi
-    verify_stem_readiness || rollback_and_die "Stem application health check failed after restart"
-    verify_required_stem_readiness remote-git || rollback_and_die "Stem required ingress readiness check failed after restart"
-    verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
-  else
-    if systemctl is-active --quiet tendril.service; then
-      rollback_and_die "inactive Stem was started during upgrade"
-    fi
   fi
+	_remote_posture_file_state=present
+	if ! verify_post_restart "$POSTURE_REMOTE" "$staged_tendril_version" candidate "$_remote_posture_file_state" "$was_active"; then
+		rollback_and_die "$(post_restart_failure_message)"
+	fi
   install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
   clear_upgrade_journal || rollback_and_die "failed to clear the completed upgrade transaction marker"
   governed_upgrade_finished=1
@@ -2778,6 +2991,8 @@ rollback_upgrade() {
 
   if fs_exists "${workdir}/rollback/tendril"; then
     cp -a "${workdir}/rollback/tendril" "$STEM_BIN" || rollback_failed=1
+  else
+    rollback_failed=1
   fi
   if [ -n "${mcp_dest:-}" ] && fs_exists "${workdir}/rollback/tendril-mcp"; then
     cp -a "${workdir}/rollback/tendril-mcp" "$mcp_dest" || rollback_failed=1
@@ -2810,12 +3025,17 @@ rollback_upgrade() {
   systemctl daemon-reload </dev/null || rollback_failed=1
   if [ "${was_active:-0}" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_failed=1
-    if ! systemctl is-active --quiet tendril.service; then
-      rollback_failed=1
-    elif ! verify_stem_readiness; then
-      rollback_failed=1
-    fi
-  elif systemctl is-active --quiet tendril.service; then
+  fi
+
+  rollback_tendril_version=$(query_tendril_version "${workdir}/rollback/tendril" 2>/dev/null) || rollback_failed=1
+  _rollback_posture_file_state=absent
+  if [ "${posture_class:-}" = "$POSTURE_REMOTE" ] || [ "${rollback_had_posture_file:-0}" -eq 1 ]; then
+    _rollback_posture_file_state=present
+  fi
+  if [ "${posture_class:-}" != "$POSTURE_REMOTE" ] && [ "${posture_class:-}" != "$POSTURE_FULL" ]; then
+    rollback_failed=1
+  elif ! verify_post_restart "$posture_class" "${rollback_tendril_version:-}" rollback "$_rollback_posture_file_state" "${was_active:-0}"; then
+    printf 'Rollback verification failed (%s).\n' "$(post_restart_failure_message)" >&2
     rollback_failed=1
   fi
 
@@ -3279,6 +3499,7 @@ install_governed_upgrade() {
   capture_pollinator_account_state
   capture_full_posture_state
   cp -a "$STEM_BIN" "${workdir}/rollback/tendril" || die "failed to capture the protected Stem binary for rollback"
+	rollback_tendril_version=$(query_tendril_version "${workdir}/rollback/tendril") || die "protected rollback Stem binary has no stable version identity"
   if [ "$upgrade_mcp" -eq 1 ]; then
     cp -a "$mcp_dest" "${workdir}/rollback/tendril-mcp" || die "failed to capture tendril-mcp for rollback"
   fi
@@ -3330,17 +3551,10 @@ install_governed_upgrade() {
 
   if [ "$was_active" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
-    if ! systemctl is-active --quiet tendril.service; then
-      rollback_and_die "tendril.service is not active after restart"
-    fi
-    verify_stem_readiness || rollback_and_die "Stem application health check failed after restart"
-    verify_required_stem_readiness full || rollback_and_die "Stem required ingress readiness check failed after restart"
-    verify_pollinator_connectivity || rollback_and_die "Pollinator MCP connectivity or authentication verification failed after restart"
-  else
-    if systemctl is-active --quiet tendril.service; then
-      rollback_and_die "inactive Stem was started during upgrade"
-    fi
   fi
+	if ! verify_post_restart "$POSTURE_FULL" "$staged_tendril_version" candidate present "$was_active"; then
+		rollback_and_die "$(post_restart_failure_message)"
+	fi
 
   install_greenhouse_wrapper
   record_pollinator_account

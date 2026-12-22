@@ -1486,8 +1486,15 @@ restores it with the service rollback/restart.
 The selected release's `install.sh` is downloaded and checked against that
 release's SHA-256 manifest before the existing posture-specific installer path
 runs. Release discovery failure, a current version, a downgrade, or a declined
-confirmation does not replace deployment files. Active service readiness is
-checked over the existing local Stem socket after restart. Existing
+confirmation does not replace deployment files. After restart, one verifier is
+used for an upgraded or restored executable: it checks the protected installed
+and running Stem identity, deployment posture, active local health, required
+ingress, and applicable Pollinator connectivity. Full posture keeps every
+existing health check mandatory. Remote-git makes only Docker and LLM-provider
+availability optional for required health; disk, memory, workspace, local HTTP
+ingress, and remote HTTPS ingress remain required. Aggregate `/health` remains
+diagnostic, so a remote-git report can retain HTTP 503 when only the two
+optional checks fail while still reporting successful required health. Existing
 configuration, credentials, grants, Substrates, workspaces, administrator
 drop-ins, and Greenhouse state are retained.
 On a full governed host with an existing MCP client, the installer also runs
@@ -1498,11 +1505,20 @@ recovery.
 The installer records a protected transaction under
 `/var/lib/opentendril-upgrade` before deployment mutation. Ordinary failure
 restores the previous binaries, service files, posture evidence, optional
-Greenhouse tag, and prior active/inactive service state. If the process is
-interrupted, the next `sudo tendril upgrade` verifies the retained recovery
-installer and rolls the transaction back before discovering another release.
-If recovery itself fails, the entrypoint leaves the protected transaction
-available and refuses a new upgrade.
+Greenhouse tag, and prior active/inactive service state, then applies the same
+health and ingress verifier to the restored executable. Structured health
+reports from v0.5.6 and v0.5.7 are explicitly supported without requiring the
+new posture fields; a bare 503 or failed `/ready` is not a compatibility
+fallback. If the process is interrupted, the next `sudo tendril upgrade`
+first verifies the retained recovery installer against the journal's original
+checksum record and uses the existing recovery entrypoint. If that installer
+cannot recover an affected version-1 transaction, the entrypoint stages the
+current stable release installer, verifies it against that release's checksum
+manifest, requires it to be independent of the retained installer, and retries
+the existing recovery entrypoint. It does not rewrite the retained installer,
+the journal checksum record, or the active marker. If recovery remains
+uncertain, the entrypoint leaves the protected transaction available and
+refuses a new upgrade.
 
 It then verifies the pinned release, reconciles the release-owned
 `tendril.service` baseline at `/usr/local/lib/systemd/system/tendril.service`,

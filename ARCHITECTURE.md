@@ -108,6 +108,32 @@ uses the current documented connection, timeout, body, concurrency, and global
 token-mint bounds; it has no IP-derived or forwarding-header-derived rate
 identity and no global HTTP read/write deadline.
 
+### Active health and governed deployment posture
+
+The active local health monitor and its required-health policy are Stem
+responsibilities: they compute evidence from the plant's own operational state
+and do not move into a Symbiotic Nodule. The observed Docker and LLM-provider
+checks may depend on Symbiotic Nodules, but deployment posture determines only
+whether those two observations are mandatory.
+
+The local `/health` report keeps `overall` and its HTTP behavior as the
+aggregate diagnostic contract. It additionally reports `deploymentPosture` and
+`requiredHealthy`. Full posture requires Docker, LLM provider, disk, memory, and
+workspace checks. Remote-git makes only Docker and LLM provider availability
+optional for required health; disk, memory, and workspace remain mandatory.
+Thus remote-git can have `overall: false` and HTTP 503 while still proving
+`requiredHealthy: true` when the only unhealthy checks are those two optional
+diagnostics. `/ready` remains separate and passive, and still gates required
+transport availability for the resolved posture.
+
+The governed installer uses the same post-restart verifier for an upgraded
+executable and a restored executable. It checks protected binary and posture
+identity, required health, required ingress, and applicable Pollinator MCP
+connectivity. Rollback understands the structured health reports from v0.5.6
+and v0.5.7 without requiring the newer posture-evidence fields; missing or
+uncertain mandatory evidence fails closed, and HTTP 503 is never accepted as a
+general fallback.
+
 ### Direct local coding path
 
 `tendril chat` is an L1 Pollinator-facing presentation adapter. It does not own a separate coding lifecycle.

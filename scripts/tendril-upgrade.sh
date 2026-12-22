@@ -57,10 +57,47 @@ if [ -e "$UPGRADE_ACTIVE_MARKER" ] || [ -L "$UPGRADE_ACTIVE_MARKER" ]; then
     "$transaction/checksums.txt") || fail 'interrupted upgrade checksum metadata is invalid'
   printf '%s  %s\n' "$expected" "$recovery_installer" | sha256sum --check --status ||
     fail 'interrupted upgrade recovery installer failed SHA-256 verification'
-  env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
-    /bin/sh "$recovery_installer" --recover-upgrade "$transaction" ||
-    fail "interrupted upgrade recovery did not complete; protected recovery material remains at ${transaction}"
-  exit 0
+  if env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
+    /bin/sh "$recovery_installer" --recover-upgrade "$transaction"; then
+    exit 0
+  fi
+
+  printf 'Retained installer did not complete recovery; checking the independently verified current release installer.\n' >&2
+  corrected_workdir=$(mktemp -d /var/tmp/opentendril-recovery.XXXXXX) ||
+    fail "cannot stage an independent recovery installer; protected recovery material remains at ${transaction}"
+  chmod 0700 "$corrected_workdir" || fail 'cannot protect independent recovery staging directory'
+  trap 'rm -rf "$corrected_workdir"' EXIT
+  trap 'rm -rf "$corrected_workdir"; exit 1' HUP INT TERM
+  latest_url=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 20 -fsSL -o /dev/null -w '%{url_effective}' \
+    https://github.com/opentendril/opentendril/releases/latest) ||
+    fail "stable release discovery failed during interrupted recovery; protected recovery material remains at ${transaction}"
+  case "$latest_url" in
+    https://github.com/opentendril/opentendril/releases/tag/v*) corrected_tag=${latest_url##*/} ;;
+    *) fail "latest release metadata did not resolve to the canonical stable release page; protected recovery material remains at ${transaction}" ;;
+  esac
+  printf '%s\n' "$corrected_tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+    fail "latest release tag is not a numeric stable version; protected recovery material remains at ${transaction}"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL \
+    -o "$corrected_workdir/checksums.txt" "$RELEASE_ROOT/$corrected_tag/checksums.txt" ||
+    fail "could not download current release checksums; protected recovery material remains at ${transaction}"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL \
+    -o "$corrected_workdir/install.sh" "$RELEASE_ROOT/$corrected_tag/install.sh" ||
+    fail "could not download current release installer; protected recovery material remains at ${transaction}"
+  corrected_expected=$(awk '$2 == "install.sh" {count++; hash=$1} END {if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/) exit 1; print tolower(hash)}' \
+    "$corrected_workdir/checksums.txt") ||
+    fail "current release checksum metadata is invalid; protected recovery material remains at ${transaction}"
+  [ "$corrected_expected" != "$expected" ] ||
+    fail "current release installer is not independent from the retained installer; protected recovery material remains at ${transaction}"
+  printf '%s  %s\n' "$corrected_expected" "$corrected_workdir/install.sh" | sha256sum --check --status ||
+    fail "current release installer failed SHA-256 verification; protected recovery material remains at ${transaction}"
+  printf 'Verified current release installer; retrying the existing recovery transaction.\n' >&2
+  if env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
+    /bin/sh "$corrected_workdir/install.sh" --recover-upgrade "$transaction"; then
+    rm -rf "$corrected_workdir"
+    exit 0
+  fi
+  rm -rf "$corrected_workdir"
+  fail "interrupted upgrade recovery did not complete with the retained or independently verified corrected installer; protected recovery material remains at ${transaction}"
 fi
 
 [ ! -L "$POSTURE_FILE" ] && [ -f "$POSTURE_FILE" ] || fail 'deployment posture evidence is missing or unsafe'

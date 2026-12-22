@@ -50,6 +50,76 @@ func TestRunOnceFailing(t *testing.T) {
 	}
 }
 
+func TestRequiredHealthIsDeploymentPostureAwareWithoutChangingAggregate(t *testing.T) {
+	checks := []mockCheck{
+		{name: "docker-daemon", result: CheckResult{Healthy: false, Message: "unavailable"}},
+		{name: "api-key", result: CheckResult{Healthy: false, Message: "unavailable"}},
+		{name: "disk-space", result: CheckResult{Healthy: true, Message: "healthy"}},
+		{name: "memory", result: CheckResult{Healthy: true, Message: "healthy"}},
+		{name: "workspace", result: CheckResult{Healthy: true, Message: "healthy"}},
+	}
+
+	remote := NewWithPosture(nil, time.Second, "remote-git")
+	full := NewWithPosture(nil, time.Second, "full")
+	for _, check := range checks {
+		remote.RegisterCheck(check)
+		full.RegisterCheck(check)
+	}
+
+	remoteReport := remote.RunOnce(context.Background())
+	if remoteReport.Overall {
+		t.Fatal("remote-git aggregate overall = true, want false for unavailable diagnostic capabilities")
+	}
+	if !remoteReport.RequiredHealthy || remoteReport.DeploymentPosture != "remote-git" {
+		t.Fatalf("remote-git required evidence = posture %q healthy %t, want remote-git and true", remoteReport.DeploymentPosture, remoteReport.RequiredHealthy)
+	}
+
+	fullReport := full.RunOnce(context.Background())
+	if fullReport.Overall || fullReport.RequiredHealthy {
+		t.Fatalf("full report = overall %t required %t, want both false", fullReport.Overall, fullReport.RequiredHealthy)
+	}
+	if fullReport.DeploymentPosture != "full" {
+		t.Fatalf("full deployment posture = %q, want full", fullReport.DeploymentPosture)
+	}
+}
+
+func TestRequiredHealthFailsClosedForMissingOrFailedMandatoryChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		checks []mockCheck
+	}{
+		{
+			name: "missing mandatory check",
+			checks: []mockCheck{
+				{name: "disk-space", result: CheckResult{Healthy: true}},
+				{name: "memory", result: CheckResult{Healthy: true}},
+				{name: "docker-daemon", result: CheckResult{Healthy: false}},
+				{name: "api-key", result: CheckResult{Healthy: false}},
+			},
+		},
+		{
+			name: "failed workspace under remote-git",
+			checks: []mockCheck{
+				{name: "disk-space", result: CheckResult{Healthy: true}},
+				{name: "memory", result: CheckResult{Healthy: true}},
+				{name: "workspace", result: CheckResult{Healthy: false}},
+				{name: "docker-daemon", result: CheckResult{Healthy: false}},
+				{name: "api-key", result: CheckResult{Healthy: false}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			monitor := NewWithPosture(nil, time.Second, "remote-git")
+			for _, check := range tc.checks {
+				monitor.RegisterCheck(check)
+			}
+			if report := monitor.RunOnce(context.Background()); report.RequiredHealthy {
+				t.Fatal("required health = true, want fail-closed false")
+			}
+		})
+	}
+}
+
 func TestStartPublishesEvents(t *testing.T) {
 	bus := eventbus.New()
 	monitor := New(bus, time.Hour)

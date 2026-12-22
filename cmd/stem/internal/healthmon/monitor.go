@@ -20,15 +20,18 @@ type CheckResult struct {
 }
 
 type HealthReport struct {
-	Timestamp time.Time              `json:"timestamp"`
-	Overall   bool                   `json:"overall"`
-	Results   map[string]CheckResult `json:"results"`
+	Timestamp         time.Time              `json:"timestamp"`
+	Overall           bool                   `json:"overall"`
+	DeploymentPosture string                 `json:"deploymentPosture"`
+	RequiredHealthy   bool                   `json:"requiredHealthy"`
+	Results           map[string]CheckResult `json:"results"`
 }
 
 type Monitor struct {
 	bus      *eventbus.Bus
 	interval time.Duration
 	checks   []HealthCheck
+	posture  string
 
 	mu          sync.Mutex
 	hasRun      bool
@@ -36,6 +39,13 @@ type Monitor struct {
 }
 
 func New(bus *eventbus.Bus, interval time.Duration) *Monitor {
+	return NewWithPosture(bus, interval, "full")
+}
+
+// NewWithPosture creates a monitor whose aggregate diagnostic contract remains
+// unchanged while also calculating authoritative required-health evidence for
+// the resolved Stem deployment posture.
+func NewWithPosture(bus *eventbus.Bus, interval time.Duration, posture string) *Monitor {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -43,6 +53,7 @@ func New(bus *eventbus.Bus, interval time.Duration) *Monitor {
 		bus:      bus,
 		interval: interval,
 		checks:   make([]HealthCheck, 0),
+		posture:  posture,
 	}
 }
 
@@ -83,21 +94,42 @@ func (m *Monitor) RunOnce(ctx context.Context) HealthReport {
 	}
 
 	checks := []HealthCheck(nil)
+	posture := "full"
 	if m != nil {
 		checks = m.checks
+		posture = m.posture
 	}
 	report := HealthReport{
-		Timestamp: time.Now().UTC(),
-		Overall:   true,
-		Results:   make(map[string]CheckResult, len(checks)),
+		Timestamp:         time.Now().UTC(),
+		Overall:           true,
+		DeploymentPosture: posture,
+		RequiredHealthy:   posture == "full" || posture == "remote-git",
+		Results:           make(map[string]CheckResult, len(checks)),
+	}
+	requiredChecks := map[string]bool{
+		"disk-space": true,
+		"memory":     true,
+		"workspace":  true,
+	}
+	if posture == "full" {
+		requiredChecks["docker-daemon"] = true
+		requiredChecks["api-key"] = true
 	}
 
 	for _, check := range checks {
+		name := check.Name()
 		result := check.Check(ctx)
-		report.Results[check.Name()] = result
+		report.Results[name] = result
+		delete(requiredChecks, name)
 		if !result.Healthy {
 			report.Overall = false
+			if posture != "remote-git" || (name != "docker-daemon" && name != "api-key") {
+				report.RequiredHealthy = false
+			}
 		}
+	}
+	if len(requiredChecks) != 0 {
+		report.RequiredHealthy = false
 	}
 
 	return report
