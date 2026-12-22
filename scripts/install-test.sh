@@ -108,6 +108,17 @@ file_hash() {
   printf '%s' "${out%% *}"
 }
 
+set_fixture_path_owner() {
+  local path=$1
+  local owner=$2
+  local group=$3
+  local key
+  key=${path//\//%}
+  mkdir -p "${ROOT}/meta/owners" "${ROOT}/meta/groups"
+  printf '%s\n' "${owner}" >"${ROOT}/meta/owners/${key}"
+  printf '%s\n' "${group}" >"${ROOT}/meta/groups/${key}"
+}
+
 # --- per-case fixture -------------------------------------------------------
 
 ROOT=""
@@ -1434,7 +1445,6 @@ EOF
 INSTALLER_SOURCE="${installer}"
 logcmd cp "\$*"
 first_file=""
-last_file=""
 for a in "\$@"; do
   case "\$a" in
     -*) ;;
@@ -1442,7 +1452,6 @@ for a in "\$@"; do
       if [ -z "\$first_file" ]; then
         first_file=\$a
       fi
-      last_file=\$a
       ;;
   esac
 done
@@ -1468,16 +1477,7 @@ for a in "\$@"; do
   esac
 done
 # shellcheck disable=SC2086
-${real_cp} \$args || exit \$?
-case "\$first_file:\$last_file" in
-  */rollback/*:*|*:/rollback/*)
-    source_owner=\$(get_owner "\$first_file")
-    source_group=\$(get_group "\$first_file")
-    [ -n "\$source_owner" ] && set_owner "\$last_file" "\$source_owner"
-    [ -n "\$source_group" ] && set_group "\$last_file" "\$source_group"
-    ;;
-esac
-exit 0
+exec ${real_cp} \$args
 EOF
 
   write_exec "${SHIM_DIR}/install" <<EOF
@@ -5304,9 +5304,14 @@ EOF
 chmod 0755 "${ROOT}/wrong-tendril"
 run_remote_git_upgrade_installer --version v0.5.8
 recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
+recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
 if [ "${status}" -ne 0 ] \
   && grep -q 'rollback failed' "${stderr_file}" \
   && [ -e "${recovery_marker}" ]; then
+  set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+  if [ -f "${recovery_transaction}/rollback/deployment-posture" ]; then
+    set_fixture_path_owner "${recovery_transaction}/rollback/deployment-posture" tendril tendril
+  fi
   rm -f "${ROOT}/state/wrong-running-executable"
   run_recovery_installer --recover-upgrade-active
   if [ "${status}" -eq 0 ] \
@@ -5360,6 +5365,10 @@ recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
 if [ "${status}" -ne 0 ] && [ -n "${recovery_transaction}" ] \
   && [[ "${recovery_transaction}" == "${HOSTFS}/var/lib/opentendril-upgrade/transaction."* ]]; then
   chmod 0700 "${recovery_transaction}/rollback"
+  set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+  if [ -f "${recovery_transaction}/rollback/deployment-posture" ]; then
+    set_fixture_path_owner "${recovery_transaction}/rollback/deployment-posture" tendril tendril
+  fi
   printf '#!/bin/sh\nexit 1\n' >"${recovery_transaction}/recovery-install.sh"
   chmod 0600 "${recovery_transaction}/recovery-install.sh"
   printf '%s  install.sh\n' "$(file_hash "${recovery_transaction}/recovery-install.sh")" >"${recovery_transaction}/checksums.txt"
@@ -5393,6 +5402,7 @@ else
 fi
 
 chmod 0700 "${recovery_transaction}/rollback"
+set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
 recovery_installer_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
 recovery_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
 chmod 0644 "${recovery_marker}"
