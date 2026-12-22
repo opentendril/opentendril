@@ -77,6 +77,7 @@ governed_upgrade=0
 governed_remote_git=0
 governed_remote_git_upgrade=0
 recovery_transaction_path=""
+recovery_contract=0
 pollinator_user=""
 workdir=""
 stem_work_admission_token=""
@@ -429,6 +430,14 @@ parse_args() {
         recovery_transaction_path=$2
         shift 2
         ;;
+      --recover-upgrade-active)
+        recovery_transaction_path=__ACTIVE__
+        shift
+        ;;
+      --recovery-contract)
+        recovery_contract=1
+        shift
+        ;;
       --pollinator-user)
         [ $# -ge 2 ] || die "--pollinator-user requires an account name"
         pollinator_user=$2
@@ -779,143 +788,161 @@ PY
 }
 
 verify_stem_health() {
-	require_cmd curl
-	require_cmd python3
-	_health_path=${workdir}/stem-health.json
-	_health_error=${workdir}/stem-health-error
-	_attempt=0
-	while [ "$_attempt" -lt 30 ]; do
-		_status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
-			-sS -o "$_health_path" -w '%{http_code}' http://localhost/health 2>/dev/null || true)
-		if verify_health_response "$_health_path" "$_status" "$1" "$2" "$3" 2>"$_health_error"; then
-			return 0
-		fi
-		_attempt=$((_attempt + 1))
-		sleep 1
-	done
-	if [ -s "$_health_error" ]; then
-		printf 'Stem health evidence rejected: ' >&2
-		cat "$_health_error" >&2
-	fi
-	return 1
+  require_cmd curl
+  require_cmd python3
+  require_cmd rm
+  _health_path=${workdir}/stem-health.json
+  _health_error=${workdir}/stem-health-error
+  _attempt=0
+  while [ "$_attempt" -lt 30 ]; do
+    rm -f "$_health_path" || return 1
+    if _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+      -sS -o "$_health_path" -w '%{http_code}' http://localhost/health 2>/dev/null); then
+      if verify_health_response "$_health_path" "$_status" "$1" "$2" "$3" 2>"$_health_error"; then
+        return 0
+      fi
+    else
+      _status=
+    fi
+    _attempt=$((_attempt + 1))
+    sleep 1
+  done
+  if [ -s "$_health_error" ]; then
+    printf 'Stem health evidence rejected: ' >&2
+    cat "$_health_error" >&2
+  fi
+  return 1
 }
 
 verify_required_stem_ingress() {
-	require_cmd curl
-	require_cmd python3
-	_readiness_path=${workdir}/stem-readiness.json
-	_attempt=0
-	while [ "$_attempt" -lt 30 ]; do
-		_status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
-			-sS -o "$_readiness_path" -w '%{http_code}' http://localhost/ready 2>/dev/null || true)
-		if [ "$_status" = 200 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("transportAvailability"); required=["localHttp"] + (["remoteHttps"] if sys.argv[2] == "remote-git" else []); sys.exit(0 if isinstance(a,dict) and d.get("coreLive") is True and d.get("ready") is True and all(a.get(k) == "available" for k in required) else 1)' "$_readiness_path" "$1" 2>/dev/null; then
-			return 0
-		fi
-		if [ "$_status" = 404 ] && [ "$1" = full ] && [ "$2" = rollback ]; then
-			_expected_version=${3#tendril }
-			_oldest_ready_version=0.5.6
-			_first_version=$(printf '%s\n%s\n' "$_expected_version" "$_oldest_ready_version" | sort -V | head -n 1)
-			if [ "$_first_version" = "$_expected_version" ] && [ "$_expected_version" != "$_oldest_ready_version" ]; then
-				_legacy_port=${upgrade_port:-}
-				if [ -z "$_legacy_port" ]; then
-					_legacy_port=$(resolve_upgrade_port 2>/dev/null || true)
-				fi
-				case "$_legacy_port" in ''|*[!0-9]*) return 1 ;; esac
-				_legacy_status=$(curl --proto '=http' --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
-					"http://127.0.0.1:${_legacy_port}/health" 2>/dev/null || true)
-				[ "$_legacy_status" = 200 ] && return 0
-			fi
-		fi
-		_attempt=$((_attempt + 1))
-		sleep 1
-	done
-	return 1
+  require_cmd curl
+  require_cmd python3
+  require_cmd rm
+  _readiness_path=${workdir}/stem-readiness.json
+  _attempt=0
+  while [ "$_attempt" -lt 30 ]; do
+    rm -f "$_readiness_path" || return 1
+    if _status=$(curl --proto '=http' --unix-socket "$GREENHOUSE_SOCKET" --connect-timeout 2 --max-time 5 \
+      -sS -o "$_readiness_path" -w '%{http_code}' http://localhost/ready 2>/dev/null); then
+      if [ "$_status" = 200 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d.get("transportAvailability"); required=["localHttp"] + (["remoteHttps"] if sys.argv[2] == "remote-git" else []); sys.exit(0 if isinstance(a,dict) and d.get("coreLive") is True and d.get("ready") is True and all(a.get(k) == "available" for k in required) else 1)' "$_readiness_path" "$1" 2>/dev/null; then
+        return 0
+      fi
+      if [ "$_status" = 404 ] && [ "$1" = full ] && [ "$2" = rollback ]; then
+        _expected_version=${3#tendril }
+        _readiness_first_version=$(printf '%s\n%s\n' "$_expected_version" 0.5.5 | sort -V | head -n 1)
+        if [ "$_readiness_first_version" = "$_expected_version" ] && [ "$_expected_version" != 0.5.5 ]; then
+          _legacy_port=${upgrade_port:-}
+          if [ -z "$_legacy_port" ]; then
+            _legacy_port=$(resolve_upgrade_port 2>/dev/null || true)
+          fi
+          case "$_legacy_port" in ''|*[!0-9]*) return 1 ;; esac
+          if _legacy_status=$(curl --proto '=http' --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:${_legacy_port}/health" 2>/dev/null); then
+            [ "$_legacy_status" = 200 ] && return 0
+          fi
+        fi
+      fi
+    fi
+    _attempt=$((_attempt + 1))
+    sleep 1
+  done
+  return 1
 }
 
 verify_stem_runtime_identity() {
-	_expected_posture=$1
-	_expected_version=$2
-	_posture_file_state=$3
-	_require_active=$4
-	require_cmd runuser
-	require_cmd readlink
-	require_cmd systemctl
-	[ ! -L "$STEM_BIN" ] && fs_is_file "$STEM_BIN" &&
-		[ "$(fs_owner "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_group "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_mode "$STEM_BIN")" = 750 ] || return 1
-	_installed_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
-		"$STEM_BIN" --version 2>/dev/null) || return 1
-	[ "$_installed_version" = "$_expected_version" ] || return 1
+  _expected_posture=$1
+  _expected_version=$2
+  _posture_file_state=$3
+  _require_active=$4
+  _expected_artifact=$5
+  require_cmd runuser
+  require_cmd readlink
+  require_cmd systemctl
+  require_cmd cmp
+  [ ! -L "$_expected_artifact" ] && fs_is_file "$_expected_artifact" || return 1
+  [ ! -L "$STEM_BIN" ] && fs_is_file "$STEM_BIN" &&
+    [ "$(fs_owner "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_group "$STEM_BIN")" = "$STEM_USER" ] && [ "$(fs_mode "$STEM_BIN")" = 750 ] || return 1
+  cmp -s "$_expected_artifact" "$STEM_BIN" || return 1
+  _installed_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
+    "$STEM_BIN" --version 2>/dev/null) || return 1
+  [ "$_installed_version" = "$_expected_version" ] || return 1
 
-	case "$_expected_posture" in
-		"$POSTURE_REMOTE")
-			[ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
-				[ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
-				[ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_REMOTE" ] || return 1
-			;;
-		"$POSTURE_FULL")
-			case "$_posture_file_state" in
-				present)
-					[ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
-						[ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
-						[ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_FULL" ] || return 1
-					;;
-				absent)
-					fs_exists "$POSTURE_FILE" && return 1
-					;;
-				*) return 1 ;;
-			esac
-			;;
-		*) return 1 ;;
-	esac
+  case "$_expected_posture" in
+    "$POSTURE_REMOTE")
+      [ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
+        [ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
+        [ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_REMOTE" ] || return 1
+      ;;
+    "$POSTURE_FULL")
+      case "$_posture_file_state" in
+        present)
+          [ ! -L "$POSTURE_FILE" ] && fs_is_file "$POSTURE_FILE" &&
+            [ "$(fs_owner "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_group "$POSTURE_FILE")" = "$STEM_USER" ] && [ "$(fs_mode "$POSTURE_FILE")" = 600 ] &&
+            [ "$(cat "$POSTURE_FILE" 2>/dev/null || true)" = "$POSTURE_FULL" ] || return 1
+          ;;
+        absent)
+          fs_exists "$POSTURE_FILE" && return 1
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
 
-	_effective=$(systemctl show tendril.service --property=User,Group,WorkingDirectory,ExecStart,Environment </dev/null 2>/dev/null) || return 1
-	printf '%s\n' "$_effective" | grep -Fq 'User=tendril' || return 1
-	printf '%s\n' "$_effective" | grep -Fq 'Group=tendril' || return 1
-	printf '%s\n' "$_effective" | grep -Fq 'WorkingDirectory=/home/tendril' || return 1
-	if ! printf '%s\n' "$_effective" | grep -Fq 'path=/home/tendril/.local/bin/tendril' &&
-		! printf '%s\n' "$_effective" | grep -Fq 'argv[]=/home/tendril/.local/bin/tendril serve' &&
-		! printf '%s\n' "$_effective" | grep -Fxq 'ExecStart=/home/tendril/.local/bin/tendril serve'; then
-		return 1
-	fi
-	case "$_expected_posture" in
-		"$POSTURE_REMOTE")
-			printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=${POSTURE_REMOTE}" || return 1
-			;;
-		"$POSTURE_FULL")
-			printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=" && return 1
-			;;
-	esac
+  _effective=$(systemctl show tendril.service --property=User,Group,WorkingDirectory,ExecStart,Environment </dev/null 2>/dev/null) || return 1
+  printf '%s\n' "$_effective" | grep -Fq 'User=tendril' || return 1
+  printf '%s\n' "$_effective" | grep -Fq 'Group=tendril' || return 1
+  printf '%s\n' "$_effective" | grep -Fq 'WorkingDirectory=/home/tendril' || return 1
+  if ! printf '%s\n' "$_effective" | grep -Fq 'path=/home/tendril/.local/bin/tendril' &&
+    ! printf '%s\n' "$_effective" | grep -Fq 'argv[]=/home/tendril/.local/bin/tendril serve' &&
+    ! printf '%s\n' "$_effective" | grep -Fxq 'ExecStart=/home/tendril/.local/bin/tendril serve'; then
+    return 1
+  fi
+  case "$_expected_posture" in
+    "$POSTURE_REMOTE")
+      printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=${POSTURE_REMOTE}" || return 1
+      ;;
+    "$POSTURE_FULL")
+      printf '%s\n' "$_effective" | grep -Fq "${POSTURE_ENV}=" && return 1
+      ;;
+  esac
 
-	if [ "$_require_active" -eq 0 ]; then
-		if systemctl is-active --quiet tendril.service; then return 1; else return 0; fi
-	fi
-	systemctl is-active --quiet tendril.service || return 1
-	_main_pid=$(systemctl show tendril.service --property=MainPID --value </dev/null 2>/dev/null) || return 1
-	case "$_main_pid" in ''|*[!0-9]*|0) return 1 ;; esac
-	_running_executable=$(readlink -e "/proc/${_main_pid}/exe" 2>/dev/null) || return 1
-	[ "$_running_executable" = "$STEM_BIN" ] || return 1
-	_running_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
-		"/proc/${_main_pid}/exe" --version 2>/dev/null) || return 1
-	[ "$_running_version" = "$_expected_version" ]
+  if [ "$_require_active" -eq 0 ]; then
+    if systemctl is-active --quiet tendril.service; then return 1; fi
+    return 0
+  fi
+  systemctl is-active --quiet tendril.service || return 1
+  _main_pid=$(systemctl show tendril.service --property=MainPID --value </dev/null 2>/dev/null) || return 1
+  case "$_main_pid" in ''|*[!0-9]*|0) return 1 ;; esac
+  _running_executable=$(readlink -e "/proc/${_main_pid}/exe" 2>/dev/null) || return 1
+  [ "$_running_executable" = "$STEM_BIN" ] || return 1
+  cmp -s "$_expected_artifact" "/proc/${_main_pid}/exe" || return 1
+  _running_version=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
+    "/proc/${_main_pid}/exe" --version 2>/dev/null) || return 1
+  [ "$_running_version" = "$_expected_version" ]
 }
 
 verify_post_restart() {
-	_posture=$1
-	_expected_version=$2
-	_mode=$3
-	_posture_file_state=$4
-	_require_active=$5
-	stem_verification_failure=identity
-	verify_stem_runtime_identity "$_posture" "$_expected_version" "$_posture_file_state" "$_require_active" || return 1
-	[ "$_require_active" -eq 0 ] && return 0
-	stem_verification_failure=health
-	verify_stem_health "$_posture" "$_expected_version" "$_mode" || return 1
-	stem_verification_failure=ingress
-	verify_required_stem_ingress "$_posture" "$_mode" "$_expected_version" || return 1
-	stem_verification_failure=connectivity
-	verify_pollinator_connectivity || return 1
-	stem_verification_failure=
-	return 0
+  _posture=$1
+  _expected_version=$2
+  _mode=$3
+  _posture_file_state=$4
+  _require_active=$5
+  _expected_artifact=$6
+  stem_verification_failure=identity
+  verify_stem_runtime_identity "$_posture" "$_expected_version" "$_posture_file_state" "$_require_active" "$_expected_artifact" || return 1
+  if [ "$_require_active" -eq 1 ]; then
+    stem_verification_failure=health
+    verify_stem_health "$_posture" "$_expected_version" "$_mode" || return 1
+    stem_verification_failure=ingress
+    verify_required_stem_ingress "$_posture" "$_mode" "$_expected_version" || return 1
+    stem_verification_failure=connectivity
+    verify_pollinator_connectivity || return 1
+  fi
+  stem_verification_failure=identity
+  verify_stem_runtime_identity "$_posture" "$_expected_version" "$_posture_file_state" "$_require_active" "$_expected_artifact" || return 1
+  stem_verification_failure=
+  return 0
 }
 
 verify_pollinator_connectivity() {
@@ -985,10 +1012,35 @@ verify_binary_version() {
 }
 
 query_tendril_version() {
-	_reported=$("$1" --version </dev/null 2>/dev/null) || return 1
-	case "$_reported" in 'tendril '*) _version=${_reported#tendril } ;; *) return 1 ;; esac
-	printf '%s\n' "$_version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || return 1
-	printf '%s' "$_reported"
+  _source_binary=$1
+  require_cmd runuser
+  require_cmd install
+  require_cmd mktemp
+  require_cmd cmp
+  require_cmd rm
+  _probe_dir=$(mktemp -d /run/opentendril-version-probe.XXXXXX) || return 1
+  if ! chmod 0711 "$_probe_dir"; then
+    rm -rf "$_probe_dir" 2>/dev/null || true
+    return 1
+  fi
+  _probe_binary=${_probe_dir}/tendril
+  if ! install -o "$STEM_USER" -g "$STEM_USER" -m 0700 "$_source_binary" "$_probe_binary" </dev/null; then
+    rm -rf "$_probe_dir" 2>/dev/null || true
+    return 1
+  fi
+  if ! cmp -s "$_source_binary" "$_probe_binary"; then
+    rm -rf "$_probe_dir" 2>/dev/null || true
+    return 1
+  fi
+  _reported=$(runuser -u "$STEM_USER" -- env -i HOME="$STEM_HOME" USER="$STEM_USER" LOGNAME="$STEM_USER" PATH=/usr/bin:/bin \
+    "$_probe_binary" --version </dev/null 2>/dev/null) || {
+      rm -rf "$_probe_dir" 2>/dev/null || true
+      return 1
+    }
+  rm -rf "$_probe_dir" || return 1
+  case "$_reported" in 'tendril '*) _version=${_reported#tendril } ;; *) return 1 ;; esac
+  printf '%s\n' "$_version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || return 1
+  printf '%s' "$_reported"
 }
 
 post_restart_failure_message() {
@@ -2841,7 +2893,7 @@ install_remote_git_upgrade() {
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
   fi
 	_remote_posture_file_state=present
-	if ! verify_post_restart "$POSTURE_REMOTE" "$staged_tendril_version" candidate "$_remote_posture_file_state" "$was_active"; then
+	if ! verify_post_restart "$POSTURE_REMOTE" "$staged_tendril_version" candidate "$_remote_posture_file_state" "$was_active" "${workdir}/tendril"; then
 		rollback_and_die "$(post_restart_failure_message)"
 	fi
   install_native_upgrade_entrypoint || rollback_and_die "failed to install the root-controlled native upgrade entrypoint"
@@ -3034,7 +3086,7 @@ rollback_upgrade() {
   fi
   if [ "${posture_class:-}" != "$POSTURE_REMOTE" ] && [ "${posture_class:-}" != "$POSTURE_FULL" ]; then
     rollback_failed=1
-  elif ! verify_post_restart "$posture_class" "${rollback_tendril_version:-}" rollback "$_rollback_posture_file_state" "${was_active:-0}"; then
+  elif ! verify_post_restart "$posture_class" "${rollback_tendril_version:-}" rollback "$_rollback_posture_file_state" "${was_active:-0}" "${workdir}/rollback/tendril"; then
     printf 'Rollback verification failed (%s).\n' "$(post_restart_failure_message)" >&2
     rollback_failed=1
   fi
@@ -3068,19 +3120,79 @@ rollback_and_die() {
   die "upgrade aborted; original failure: ${upgrade_failed_msg}"
 }
 
+recovery_file_is_safe() {
+  _recovery_file=$1
+  _recovery_owner=$2
+  _recovery_group=$3
+  _recovery_mode=$4
+  [ ! -L "$_recovery_file" ] && fs_is_file "$_recovery_file" &&
+    [ "$(fs_owner "$_recovery_file")" = "$_recovery_owner" ] || return 1
+  if [ -n "$_recovery_group" ]; then
+    [ "$(fs_group "$_recovery_file")" = "$_recovery_group" ] || return 1
+  fi
+  if [ -n "$_recovery_mode" ]; then
+    [ "$(fs_mode "$_recovery_file")" = "$_recovery_mode" ] || return 1
+  fi
+}
+
+recovery_backup_is_safe() {
+  _backup_path=$1
+  _backup_owner=$2
+  _backup_group=$3
+  _backup_mode=$4
+  recovery_file_is_safe "$_backup_path" "$_backup_owner" "$_backup_group" "$_backup_mode" ||
+    die "interrupted upgrade backup is missing or unsafe: ${_backup_path}"
+}
+
+verify_recovery_protection() {
+  [ ! -L "$UPGRADE_STATE_DIR" ] && fs_is_dir "$UPGRADE_STATE_DIR" &&
+    [ "$(fs_owner "$UPGRADE_STATE_DIR")" = root ] && [ "$(fs_group "$UPGRADE_STATE_DIR")" = root ] &&
+    [ "$(fs_mode "$UPGRADE_STATE_DIR")" = 700 ] || die "upgrade recovery state directory is missing or unsafe"
+  recovery_file_is_safe "$UPGRADE_ACTIVE_MARKER" root root 600 ||
+    die "interrupted upgrade marker is missing or unsafe"
+  [ ! -L "$workdir" ] && fs_is_dir "$workdir" &&
+    [ "$(fs_owner "$workdir")" = root ] && [ "$(fs_group "$workdir")" = root ] && [ "$(fs_mode "$workdir")" = 700 ] ||
+    die "recovery transaction directory is not root-owned mode 0700"
+  case "$workdir" in
+    "${UPGRADE_STATE_DIR}"/transaction.*)
+      _transaction_name=${workdir#"${UPGRADE_STATE_DIR}"/}
+      case "$_transaction_name" in ''|*/*) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
+      ;;
+    *) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;;
+  esac
+  [ "$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)" = "$workdir" ] ||
+    die "active upgrade marker does not match the requested recovery transaction"
+  [ ! -L "${workdir}/rollback" ] && fs_is_dir "${workdir}/rollback" &&
+    [ "$(fs_owner "${workdir}/rollback")" = root ] && [ "$(fs_group "${workdir}/rollback")" = root ] ||
+    die "interrupted upgrade rollback directory is missing or unsafe"
+  _rollback_mode=$(fs_mode "${workdir}/rollback") || die "cannot inspect interrupted upgrade rollback directory"
+  case "$_rollback_mode" in *[2367][0-7]) die "interrupted upgrade rollback directory is writable by group or world" ;; esac
+  recovery_state=${workdir}/recovery-state
+  checksums_path=${workdir}/checksums.txt
+  recovery_file_is_safe "$recovery_state" root root 600 ||
+    die "protected recovery state is missing or unsafe"
+  recovery_file_is_safe "$checksums_path" root root "" ||
+    die "pinned release checksums are missing or unsafe"
+  recovery_file_is_safe "${workdir}/recovery-install.sh" root root 600 ||
+    die "retained recovery installer is missing or unsafe"
+  verify_named_asset install.sh "${workdir}/recovery-install.sh"
+}
+
 recover_pending_upgrade() {
   require_governed_root "upgrade recovery"
   acquire_upgrade_transaction_lock
-  case "$1" in "${UPGRADE_STATE_DIR}"/transaction.*) workdir=$1 ;; *) die "recovery transaction path is outside ${UPGRADE_STATE_DIR}" ;; esac
-  fs_is_dir "$workdir" && [ "$(fs_owner "$workdir")" = root ] && [ "$(fs_group "$workdir")" = root ] && [ "$(fs_mode "$workdir")" = 700 ] ||
-    die "recovery transaction directory is not root-owned mode 0700"
-  [ "$(cat "$UPGRADE_ACTIVE_MARKER" 2>/dev/null || true)" = "$workdir" ] || die "active upgrade marker does not match the requested recovery transaction"
-  recovery_state="${workdir}/recovery-state"
-  checksums_path="${workdir}/checksums.txt"
-  [ -f "$recovery_state" ] && [ "$(fs_owner "$recovery_state")" = root ] && [ "$(fs_mode "$recovery_state")" = 600 ] ||
-    die "protected recovery state is missing or unsafe"
-  [ -f "$checksums_path" ] && [ "$(fs_owner "$checksums_path")" = root ] || die "pinned release checksums are missing from recovery material"
-  verify_named_asset install.sh "${workdir}/recovery-install.sh"
+  if [ "$#" -eq 0 ]; then
+    [ ! -L "$UPGRADE_STATE_DIR" ] && fs_is_dir "$UPGRADE_STATE_DIR" &&
+      [ "$(fs_owner "$UPGRADE_STATE_DIR")" = root ] && [ "$(fs_group "$UPGRADE_STATE_DIR")" = root ] &&
+      [ "$(fs_mode "$UPGRADE_STATE_DIR")" = 700 ] || die "upgrade recovery state directory is missing or unsafe"
+    recovery_file_is_safe "$UPGRADE_ACTIVE_MARKER" root root 600 ||
+      die "interrupted upgrade marker is missing or unsafe"
+    workdir=$(cat "$UPGRADE_ACTIVE_MARKER") || die "cannot read interrupted upgrade marker"
+  else
+    workdir=$1
+  fi
+  verify_recovery_protection
+
   . "$recovery_state"
   [ "${recoveryVersion:-}" = 1 ] || die "unsupported upgrade recovery state version"
   case "${posture:-}" in "$POSTURE_REMOTE"|"$POSTURE_FULL") posture_class=$posture ;; *) die "recovery posture evidence is invalid" ;; esac
@@ -3120,6 +3232,29 @@ recover_pending_upgrade() {
       case "$rollback_greenhouse_image_id" in sha256:*) is_hex64 "${rollback_greenhouse_image_id#sha256:}" || die "Greenhouse rollback identity is invalid" ;; *) die "Greenhouse rollback identity is invalid" ;; esac
     fi
   fi
+  recovery_backup_is_safe "${workdir}/rollback/tendril" "$STEM_USER" "$STEM_USER" 750
+  if [ "$upgrade_mcp" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/tendril-mcp" "$pollinator_user" "" 755
+  fi
+  if [ "$rollback_had_baseline" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/baseline.service" root root ""
+  fi
+  if [ "$rollback_had_legacy" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/legacy.service" root root ""
+  fi
+  if [ "$rollback_had_admin_upgrade" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/admin-upgrade" root root ""
+  fi
+  if [ "$rollback_had_pollinator_account" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/pollinator-account" root root 600
+  fi
+  if [ "$rollback_had_posture_file" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/deployment-posture" "$STEM_USER" "$STEM_USER" 600
+  fi
+  if [ "$rollback_greenhouse_state_captured" -eq 1 ] && [ "$rollback_had_greenhouse_wrapper" -eq 1 ]; then
+    recovery_backup_is_safe "${workdir}/rollback/greenhouse-wrapper" root root 755
+  fi
+
   rollback_upgrade
   if [ "$rollback_failed" -eq 1 ]; then
     die "interrupted upgrade recovery failed; protected recovery material remains at ${workdir}/rollback"
@@ -3552,7 +3687,7 @@ install_governed_upgrade() {
   if [ "$was_active" -eq 1 ]; then
     systemctl start tendril.service </dev/null || rollback_and_die "failed to restart tendril.service"
   fi
-	if ! verify_post_restart "$POSTURE_FULL" "$staged_tendril_version" candidate present "$was_active"; then
+	if ! verify_post_restart "$POSTURE_FULL" "$staged_tendril_version" candidate present "$was_active" "${workdir}/tendril"; then
 		rollback_and_die "$(post_restart_failure_message)"
 	fi
 
@@ -3603,16 +3738,27 @@ install_governed_upgrade() {
 
 main() {
   parse_args "$@"
-  if [ "$want_help" -eq 1 ]; then
-    usage
-    exit 0
+  if [ "$recovery_contract" -eq 1 ]; then
+    [ -z "$recovery_transaction_path" ] && [ "$governed" -eq 0 ] && [ "$governed_upgrade" -eq 0 ] &&
+      [ "$governed_remote_git" -eq 0 ] && [ "$governed_remote_git_upgrade" -eq 0 ] &&
+      [ -z "$pollinator_user" ] && [ -z "$version" ] || die "--recovery-contract cannot be combined with other options"
+    printf 'opentendril-upgrade-recovery-v2\n'
+    return
   fi
   if [ -n "$recovery_transaction_path" ]; then
     [ "$governed" -eq 0 ] && [ "$governed_upgrade" -eq 0 ] && [ "$governed_remote_git" -eq 0 ] &&
       [ "$governed_remote_git_upgrade" -eq 0 ] && [ -z "$pollinator_user" ] && [ -z "$version" ] ||
       die "--recover-upgrade cannot be combined with install or posture options"
-    recover_pending_upgrade "$recovery_transaction_path"
+    if [ "$recovery_transaction_path" = __ACTIVE__ ]; then
+      recover_pending_upgrade
+    else
+      recover_pending_upgrade "$recovery_transaction_path"
+    fi
     return
+  fi
+  if [ "$want_help" -eq 1 ]; then
+    usage
+    exit 0
   fi
   _posture_modes=0
   if [ "$governed" -eq 1 ]; then
@@ -3656,5 +3802,6 @@ main() {
   fi
   install_local
 }
+
 
 main "$@"
