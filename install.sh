@@ -828,8 +828,8 @@ verify_required_stem_ingress() {
         return 0
       fi
       if [ "$_status" = 404 ] && [ "$1" = full ] && [ "$2" = rollback ]; then
-        _expected_version=${3#tendril }
-        case "$_expected_version" in
+        _legacy_version=${3#tendril }
+        case "$_legacy_version" in
           0.[0-4].*|0.5.[0-4])
           _legacy_port=${upgrade_port:-}
           if [ -z "$_legacy_port" ]; then
