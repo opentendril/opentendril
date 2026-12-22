@@ -5368,7 +5368,7 @@ for old_version in 0.5.4 0.5.5; do
   if [ "${old_version}" = 0.5.4 ]; then
     if [ "${status}" -ne 0 ] \
       && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
-      && grep -q '^CMD curl http://127.0.0.1:18881/health$' "${events_file}" \
+      && grep -q '^CMD curl http://127.0.0.1:8080/health$' "${events_file}" \
       && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
       pass "v0.5.4 without /ready uses the narrowly bounded legacy health-only recovery"
     else
