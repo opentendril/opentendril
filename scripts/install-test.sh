@@ -5432,8 +5432,6 @@ else
   fail "affected v0.5.6 interrupted transaction is prepared for corrected recovery" "status=${status} marker=${recovery_transaction:-missing} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
-chmod 0700 "${recovery_transaction}/rollback"
-
 new_governed_case
 run_governed_upgrade_installer --pollinator-user alice
 if [ "${status}" -ne 0 ] && grep -q 'tendril account does not exist' "${stderr_file}"; then
