@@ -6176,7 +6176,7 @@ new_governed_case
 prepare_upgrade_host
 seed_greenhouse_rollback_state
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-optional-unavailable"
-run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.13
 if [ "${status}" -ne 0 ] \
   && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
   && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
@@ -6190,7 +6190,7 @@ new_governed_case
 prepare_upgrade_host
 seed_greenhouse_rollback_state
 touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-mandatory-unavailable"
-run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.13
 if [ "${status}" -ne 0 ] \
   && grep -q 'mandatory health check failed' "${stderr_file}" \
   && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
