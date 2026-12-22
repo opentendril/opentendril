@@ -127,12 +127,15 @@ diagnostics. `/ready` remains separate and passive, and still gates required
 transport availability for the resolved posture.
 
 The governed installer uses the same post-restart verifier for an upgraded
-executable and a restored executable. It checks protected binary and posture
-identity, required health, required ingress, and applicable Pollinator MCP
-connectivity. Rollback understands the structured health reports from v0.5.6
-and v0.5.7 without requiring the newer posture-evidence fields; missing or
-uncertain mandatory evidence fails closed, and HTTP 503 is never accepted as a
-general fallback.
+executable and a restored executable. Before and after health/readiness checks,
+it compares the exact bytes of the protected installed executable and (when
+active) the running process executable with the intended staged or retained
+rollback artifact, then probes version identity as the Stem principal. A
+release that implements `/ready` must pass it; only v0.5.4 and earlier can use
+the bounded health-only legacy fallback because those releases do not implement
+`/ready`. v0.5.5 already implements `/ready`, so a failed response never
+activates that fallback. Failed transfers and uncertain mandatory health
+evidence fail closed.
 
 ### Direct local coding path
 

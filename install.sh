@@ -1015,10 +1015,11 @@ query_tendril_version() {
   _source_binary=$1
   require_cmd runuser
   require_cmd install
-  require_cmd mktemp
+  require_cmd mkdir
   require_cmd cmp
   require_cmd rm
-  _probe_dir=$(mktemp -d /run/opentendril-version-probe.XXXXXX) || return 1
+  _probe_dir=/run/opentendril-version-probe.$$
+  mkdir "$_probe_dir" || return 1
   if ! chmod 0711 "$_probe_dir"; then
     rm -rf "$_probe_dir" 2>/dev/null || true
     return 1

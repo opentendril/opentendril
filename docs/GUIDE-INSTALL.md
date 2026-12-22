@@ -1506,19 +1506,55 @@ The installer records a protected transaction under
 `/var/lib/opentendril-upgrade` before deployment mutation. Ordinary failure
 restores the previous binaries, service files, posture evidence, optional
 Greenhouse tag, and prior active/inactive service state, then applies the same
-health and ingress verifier to the restored executable. Structured health
-reports from v0.5.6 and v0.5.7 are explicitly supported without requiring the
-new posture fields; a bare 503 or failed `/ready` is not a compatibility
-fallback. If the process is interrupted, the next `sudo tendril upgrade`
-first verifies the retained recovery installer against the journal's original
-checksum record and uses the existing recovery entrypoint. If that installer
-cannot recover an affected version-1 transaction, the entrypoint stages the
-current stable release installer, verifies it against that release's checksum
-manifest, requires it to be independent of the retained installer, and retries
-the existing recovery entrypoint. It does not rewrite the retained installer,
-the journal checksum record, or the active marker. If recovery remains
-uncertain, the entrypoint leaves the protected transaction available and
-refuses a new upgrade.
+health and ingress verifier to the restored executable. Before and after
+verification it compares the exact bytes of the protected installed executable
+and, when active, the running process executable against the intended staged
+or retained rollback artifact. Version and path equality alone are not
+sufficient. Version probes run as the Stem principal, never as root. Releases
+v0.5.5 and later must pass their implemented `/ready` endpoint; only v0.5.4
+and earlier, which do not implement `/ready`, can use the bounded health-only
+legacy fallback. A failed health or readiness transfer is rejected even if a
+response file contains plausible or stale JSON.
+
+If the process is interrupted, the next `sudo tendril upgrade` verifies the
+retained installer against the transaction's original checksum record and
+validates the exclusive transaction lock, marker ownership, transaction
+containment, and protected recovery paths before mutation. It preserves the
+retained installer, checksum record, and active marker. If that installer
+cannot recover an affected version-1 transaction, the wrapper downloads the
+current stable installer and its checksum manifest, verifies the exact
+installer bytes, and requires its `opentendril-upgrade-recovery-v2` contract
+before invoking the corrected recovery entrypoint. A changed checksum alone
+does not establish that the installer contains the correction. If recovery
+remains uncertain, protected transaction material remains available and a new
+upgrade is refused.
+
+For affected v0.5.6 and v0.5.7 hosts that still have the older upgrade wrapper,
+a Botanist can reach the corrected recovery entrypoint directly after a stable
+release containing this correction is available. Download that release's
+installer and checksum manifest into a private directory, verify the unique
+`install.sh` checksum entry, and confirm the recovery contract before running
+`sudo sh install.sh --recover-upgrade-active`. For example, set `RELEASE` to
+the corrected stable release tag:
+
+```bash
+umask 077
+RECOVERY_DIR=$(mktemp -d)
+cd "$RECOVERY_DIR"
+RELEASE=vX.Y.Z # replace with the corrected stable release tag
+curl -fsSL -o checksums.txt \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/checksums.txt"
+curl -fsSL -o install.sh \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/install.sh"
+expected=$(awk '$2 == "install.sh" {count++; hash=$1} END {if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/) exit 1; print tolower(hash)}' checksums.txt) || exit 1
+printf '%s  %s\n' "$expected" install.sh | sha256sum --check || exit 1
+[ "$(sh install.sh --recovery-contract)" = opentendril-upgrade-recovery-v2 ] || exit 1
+sudo sh install.sh --recover-upgrade-active
+```
+
+The corrected entrypoint retains the original transaction checksum and lock,
+and refuses to mutate if marker ownership, transaction containment, or
+protected recovery evidence is unsafe.
 
 It then verifies the pinned release, reconciles the release-owned
 `tendril.service` baseline at `/usr/local/lib/systemd/system/tendril.service`,
