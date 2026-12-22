@@ -3224,7 +3224,7 @@ recover_pending_upgrade() {
   upgrade_failed_msg="interrupted ${posture_class} upgrade"
   if [ "$posture_class" = "$POSTURE_FULL" ]; then
     _stem_passwd=$(getent passwd "$STEM_USER") || die "cannot resolve the Stem principal for interrupted-upgrade recovery"
-    _stem_uid=$(printf '%s\n' "$_stem_passwd" | cut -d: -f3)
+    _stem_uid=$(printf '%s\n' "$_stem_passwd" | awk -F: 'NR == 1 {print $3}')
     case "$_stem_uid" in ''|*[!0-9]*) die "Stem UID is invalid during interrupted-upgrade recovery" ;; esac
     tendril_uid=$_stem_uid
     pollinator_user=${pollinatorUser:-}
