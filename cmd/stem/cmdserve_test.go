@@ -1528,6 +1528,33 @@ func TestHandleHealthStatusCodes(t *testing.T) {
 	}
 }
 
+func TestHandleHealthPreservesAggregateStatusAndPublishesRequiredEvidence(t *testing.T) {
+	bus := eventbus.New()
+	monitor := healthmon.NewWithPosture(bus, time.Second, "remote-git")
+	for _, check := range []publicReadinessTestCheck{
+		{name: "docker-daemon", healthy: false},
+		{name: "api-key", healthy: false},
+		{name: "disk-space", healthy: true},
+		{name: "memory", healthy: true},
+		{name: "workspace", healthy: true},
+	} {
+		monitor.RegisterCheck(check)
+	}
+
+	recorder := httptest.NewRecorder()
+	handleHealth(monitor, false).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("aggregate /health status = %d, want 503 while optional diagnostics are unhealthy", recorder.Code)
+	}
+	var report healthmon.HealthReport
+	if err := json.Unmarshal(recorder.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode /health response: %v", err)
+	}
+	if report.Overall || !report.RequiredHealthy || report.DeploymentPosture != "remote-git" {
+		t.Fatalf("health report = overall %t required %t posture %q, want false, true, remote-git", report.Overall, report.RequiredHealthy, report.DeploymentPosture)
+	}
+}
+
 func TestHandleHealthOwnerPublication(t *testing.T) {
 	bus := eventbus.New()
 	monitor := newDefaultHealthMonitor(bus, 30*time.Second)
@@ -1563,11 +1590,13 @@ func TestHandleHealthOwnerPublication(t *testing.T) {
 				t.Error("results is missing")
 			}
 
-			// 2. Minimum disclosure: no other fields are present (e.g. no account name, no executable)
+			// 2. Minimum disclosure: only health evidence plus the optional owner is present.
 			allowedKeys := map[string]bool{
-				"timestamp": true,
-				"overall":   true,
-				"results":   true,
+				"timestamp":         true,
+				"overall":           true,
+				"deploymentPosture": true,
+				"requiredHealthy":   true,
+				"results":           true,
 			}
 			if tc.wantOwner {
 				allowedKeys["owner"] = true
@@ -1736,14 +1765,23 @@ func TestPublicReadinessIsPassiveAndLocalHealthRemainsActive(t *testing.T) {
 }
 
 type publicReadinessTestCheck struct {
-	calls *atomic.Int32
+	calls   *atomic.Int32
+	name    string
+	healthy bool
 }
 
-func (check publicReadinessTestCheck) Name() string { return "readiness-test" }
+func (check publicReadinessTestCheck) Name() string {
+	if check.name != "" {
+		return check.name
+	}
+	return "readiness-test"
+}
 
 func (check publicReadinessTestCheck) Check(context.Context) healthmon.CheckResult {
-	check.calls.Add(1)
-	return healthmon.CheckResult{Healthy: true, Message: "healthy"}
+	if check.calls != nil {
+		check.calls.Add(1)
+	}
+	return healthmon.CheckResult{Healthy: check.healthy || check.name == "", Message: "health fixture"}
 }
 
 func TestScheduledRunFirerPublishesTriggerBlockedEvent(t *testing.T) {

@@ -1486,8 +1486,15 @@ restores it with the service rollback/restart.
 The selected release's `install.sh` is downloaded and checked against that
 release's SHA-256 manifest before the existing posture-specific installer path
 runs. Release discovery failure, a current version, a downgrade, or a declined
-confirmation does not replace deployment files. Active service readiness is
-checked over the existing local Stem socket after restart. Existing
+confirmation does not replace deployment files. After restart, one verifier is
+used for an upgraded or restored executable: it checks the protected installed
+and running Stem identity, deployment posture, active local health, required
+ingress, and applicable Pollinator connectivity. Full posture keeps every
+existing health check mandatory. Remote-git makes only Docker and LLM-provider
+availability optional for required health; disk, memory, workspace, local HTTP
+ingress, and remote HTTPS ingress remain required. Aggregate `/health` remains
+diagnostic, so a remote-git report can retain HTTP 503 when only the two
+optional checks fail while still reporting successful required health. Existing
 configuration, credentials, grants, Substrates, workspaces, administrator
 drop-ins, and Greenhouse state are retained.
 On a full governed host with an existing MCP client, the installer also runs
@@ -1498,11 +1505,56 @@ recovery.
 The installer records a protected transaction under
 `/var/lib/opentendril-upgrade` before deployment mutation. Ordinary failure
 restores the previous binaries, service files, posture evidence, optional
-Greenhouse tag, and prior active/inactive service state. If the process is
-interrupted, the next `sudo tendril upgrade` verifies the retained recovery
-installer and rolls the transaction back before discovering another release.
-If recovery itself fails, the entrypoint leaves the protected transaction
-available and refuses a new upgrade.
+Greenhouse tag, and prior active/inactive service state, then applies the same
+health and ingress verifier to the restored executable. Before and after
+verification it compares the exact bytes of the protected installed executable
+and, when active, the running process executable against the intended staged
+or retained rollback artifact. Version and path equality alone are not
+sufficient. Version probes run as the Stem principal, never as root. Releases
+v0.5.5 and later must pass their implemented `/ready` endpoint; only v0.5.4
+and earlier, which do not implement `/ready`, can use the bounded health-only
+legacy fallback. A failed health or readiness transfer is rejected even if a
+response file contains plausible or stale JSON.
+
+If the process is interrupted, the next `sudo tendril upgrade` verifies the
+retained installer against the transaction's original checksum record and
+validates the exclusive transaction lock, marker ownership, transaction
+containment, and protected recovery paths before mutation. It preserves the
+retained installer, checksum record, and active marker. If that installer
+cannot recover an affected version-1 transaction, the wrapper downloads the
+current stable installer and its checksum manifest, verifies the exact
+installer bytes, and requires its `opentendril-upgrade-recovery-v2` contract
+before invoking the corrected recovery entrypoint. A changed checksum alone
+does not establish that the installer contains the correction. If recovery
+remains uncertain, protected transaction material remains available and a new
+upgrade is refused.
+
+For affected v0.5.6 and v0.5.7 hosts that still have the older upgrade wrapper,
+a Botanist can reach the corrected recovery entrypoint directly after a stable
+release containing this correction is available. Download that release's
+installer and checksum manifest into a private directory, verify the unique
+`install.sh` checksum entry, and confirm the recovery contract before running
+`sudo sh install.sh --recover-upgrade-active`. For example, set `RELEASE` to
+the corrected stable release tag:
+
+```bash
+umask 077
+RECOVERY_DIR=$(mktemp -d)
+cd "$RECOVERY_DIR"
+RELEASE=vX.Y.Z # replace with the corrected stable release tag
+curl -fsSL -o checksums.txt \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/checksums.txt"
+curl -fsSL -o install.sh \
+  "https://github.com/opentendril/opentendril/releases/download/${RELEASE}/install.sh"
+expected=$(awk '$2 == "install.sh" {count++; hash=$1} END {if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/) exit 1; print tolower(hash)}' checksums.txt) || exit 1
+printf '%s  %s\n' "$expected" install.sh | sha256sum --check || exit 1
+[ "$(sh install.sh --recovery-contract)" = opentendril-upgrade-recovery-v2 ] || exit 1
+sudo sh install.sh --recover-upgrade-active
+```
+
+The corrected entrypoint retains the original transaction checksum and lock,
+and refuses to mutate if marker ownership, transaction containment, or
+protected recovery evidence is unsafe.
 
 It then verifies the pinned release, reconciles the release-owned
 `tendril.service` baseline at `/usr/local/lib/systemd/system/tendril.service`,

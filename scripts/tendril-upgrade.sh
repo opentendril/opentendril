@@ -1,4 +1,22 @@
 #!/bin/sh
+# File: scripts/tendril-upgrade.sh
+# Purpose: Run the root-controlled stable-release upgrade and recover an
+#   interrupted installer transaction through its recorded recovery contract.
+#
+# Security and scope:
+#   Validates the administrative entrypoint and protected filesystem boundary,
+#   verifies the retained version-1 recovery installer against its recorded
+#   checksum, and preserves recovery state when recovery cannot be completed.
+#   If the retained installer fails, this script independently verifies the
+#   current stable-release installer before re-entering the existing recovery
+#   flow. It does not alter retained installers or checksum metadata.
+#
+# Usage:
+#   sudo tendril upgrade
+#
+# Revision history:
+#   2026-12-23 - Document the guarded upgrade and interrupted-recovery flow.
+
 set -eu
 
 STEM_HOME=/home/tendril
@@ -40,27 +58,90 @@ done
   fail "${ADMIN_PATH} must be a root-owned regular executable with mode 0755"
 [ -f "$ADMIN_PATH" ] || fail "${ADMIN_PATH} is not a regular file"
 
+if [ -L "$UPGRADE_STATE_DIR" ]; then
+  fail 'upgrade recovery state directory is a symlink; contact the Botanist before retrying'
+fi
+if [ -e "$UPGRADE_STATE_DIR" ]; then
+  [ -d "$UPGRADE_STATE_DIR" ] && [ "$(stat -c '%U:%G:%a' "$UPGRADE_STATE_DIR")" = root:root:700 ] ||
+    fail 'upgrade recovery state directory is not protected; contact the Botanist before retrying'
+fi
+
 if [ -e "$UPGRADE_ACTIVE_MARKER" ] || [ -L "$UPGRADE_ACTIVE_MARKER" ]; then
-  [ ! -L "$UPGRADE_ACTIVE_MARKER" ] && [ "$(stat -c '%U:%G:%a' "$UPGRADE_ACTIVE_MARKER")" = root:root:600 ] ||
+  [ ! -L "$UPGRADE_ACTIVE_MARKER" ] && [ -f "$UPGRADE_ACTIVE_MARKER" ] &&
+    [ "$(stat -c '%U:%G:%a' "$UPGRADE_ACTIVE_MARKER")" = root:root:600 ] ||
     fail 'interrupted upgrade marker is not protected; contact the Botanist before retrying'
   transaction=$(cat "$UPGRADE_ACTIVE_MARKER") || fail 'cannot read interrupted upgrade marker'
   case "$transaction" in
-    "$UPGRADE_STATE_DIR"/transaction.*) ;;
+    "$UPGRADE_STATE_DIR"/transaction.*)
+      transaction_name=${transaction#"$UPGRADE_STATE_DIR"/}
+      case "$transaction_name" in ''|*/*) fail 'interrupted upgrade marker contains an invalid transaction path' ;; esac
+      ;;
     *) fail 'interrupted upgrade marker contains an invalid transaction path' ;;
   esac
   [ -d "$transaction" ] && [ ! -L "$transaction" ] && [ "$(stat -c '%U:%G:%a' "$transaction")" = root:root:700 ] ||
     fail "interrupted upgrade recovery material is missing or unsafe: ${transaction}"
   recovery_installer="$transaction/recovery-install.sh"
-  [ -f "$recovery_installer" ] && [ ! -L "$recovery_installer" ] ||
-    fail "interrupted upgrade recovery installer is missing: ${recovery_installer}"
+  checksums_path="$transaction/checksums.txt"
+  [ -f "$checksums_path" ] && [ ! -L "$checksums_path" ] &&
+    [ "$(stat -c '%U:%G' "$checksums_path" 2>/dev/null || true)" = root:root ] ||
+    fail 'interrupted upgrade checksum metadata is missing or unsafe'
+  [ -f "$recovery_installer" ] && [ ! -L "$recovery_installer" ] &&
+    [ "$(stat -c '%U:%G:%a' "$recovery_installer")" = root:root:600 ] ||
+    fail "interrupted upgrade recovery installer is missing or unsafe: ${recovery_installer}"
   expected=$(awk '$2 == "install.sh" {count++; hash=$1} END {if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/) exit 1; print tolower(hash)}' \
-    "$transaction/checksums.txt") || fail 'interrupted upgrade checksum metadata is invalid'
+    "$checksums_path") || fail 'interrupted upgrade checksum metadata is invalid'
   printf '%s  %s\n' "$expected" "$recovery_installer" | sha256sum --check --status ||
     fail 'interrupted upgrade recovery installer failed SHA-256 verification'
-  env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
-    /bin/sh "$recovery_installer" --recover-upgrade "$transaction" ||
-    fail "interrupted upgrade recovery did not complete; protected recovery material remains at ${transaction}"
-  exit 0
+  if env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
+    /bin/sh "$recovery_installer" --recover-upgrade "$transaction"; then
+    exit 0
+  fi
+
+  printf 'Retained installer did not complete recovery; checking the independently verified current release installer.\n' >&2
+  corrected_workdir=$(mktemp -d /var/tmp/opentendril-recovery.XXXXXX) ||
+    fail "cannot stage an independent recovery installer; protected recovery material remains at ${transaction}"
+  chmod 0700 "$corrected_workdir" || fail 'cannot protect independent recovery staging directory'
+  [ "$(stat -c '%U:%G:%a' "$corrected_workdir")" = root:root:700 ] ||
+    fail 'independent recovery staging directory is not protected'
+  trap 'rm -rf "$corrected_workdir"' EXIT
+  trap 'rm -rf "$corrected_workdir"; exit 1' HUP INT TERM
+  latest_url=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 20 -fsSL -o /dev/null -w '%{url_effective}' \
+    https://github.com/opentendril/opentendril/releases/latest) ||
+    fail "stable release discovery failed during interrupted recovery; protected recovery material remains at ${transaction}"
+  case "$latest_url" in
+    https://github.com/opentendril/opentendril/releases/tag/v*) corrected_tag=${latest_url##*/} ;;
+    *) fail "latest release metadata did not resolve to the canonical stable release page; protected recovery material remains at ${transaction}" ;;
+  esac
+  printf '%s\n' "$corrected_tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+    fail "latest release tag is not a numeric stable version; protected recovery material remains at ${transaction}"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL \
+    -o "$corrected_workdir/checksums.txt" "$RELEASE_ROOT/$corrected_tag/checksums.txt" ||
+    fail "could not download current release checksums; protected recovery material remains at ${transaction}"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 5 --max-time 120 -fsSL \
+    -o "$corrected_workdir/install.sh" "$RELEASE_ROOT/$corrected_tag/install.sh" ||
+    fail "could not download current release installer; protected recovery material remains at ${transaction}"
+  chmod 0600 "$corrected_workdir/checksums.txt" "$corrected_workdir/install.sh" ||
+    fail 'could not protect the independently downloaded recovery installer'
+  corrected_expected=$(awk '$2 == "install.sh" {count++; hash=$1} END {if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-fA-F]/) exit 1; print tolower(hash)}' \
+    "$corrected_workdir/checksums.txt") ||
+    fail "current release checksum metadata is invalid; protected recovery material remains at ${transaction}"
+  [ "$corrected_expected" != "$expected" ] ||
+    fail "current release installer is not independent from the retained installer; protected recovery material remains at ${transaction}"
+  printf '%s  %s\n' "$corrected_expected" "$corrected_workdir/install.sh" | sha256sum --check --status ||
+    fail "current release installer failed SHA-256 verification; protected recovery material remains at ${transaction}"
+  corrected_contract=$(env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
+    /bin/sh "$corrected_workdir/install.sh" --recovery-contract) ||
+    fail "current release installer does not expose the corrected recovery contract; protected recovery material remains at ${transaction}"
+  [ "$corrected_contract" = opentendril-upgrade-recovery-v2 ] ||
+    fail "current release installer does not contain the corrected recovery contract; protected recovery material remains at ${transaction}"
+  printf 'Verified corrected recovery contract; retrying the existing recovery transaction.\n' >&2
+  if env -i PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/var/tmp LANG=C LC_ALL=C \
+    /bin/sh "$corrected_workdir/install.sh" --recover-upgrade "$transaction"; then
+    rm -rf "$corrected_workdir"
+    exit 0
+  fi
+  rm -rf "$corrected_workdir"
+  fail "interrupted upgrade recovery did not complete with the retained or independently verified corrected installer; protected recovery material remains at ${transaction}"
 fi
 
 [ ! -L "$POSTURE_FILE" ] && [ -f "$POSTURE_FILE" ] || fail 'deployment posture evidence is missing or unsafe'
