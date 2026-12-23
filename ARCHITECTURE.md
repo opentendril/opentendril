@@ -108,6 +108,35 @@ uses the current documented connection, timeout, body, concurrency, and global
 token-mint bounds; it has no IP-derived or forwarding-header-derived rate
 identity and no global HTTP read/write deadline.
 
+### Active health and governed deployment posture
+
+The active local health monitor and its required-health policy are Stem
+responsibilities: they compute evidence from the plant's own operational state
+and do not move into a Symbiotic Nodule. The observed Docker and LLM-provider
+checks may depend on Symbiotic Nodules, but deployment posture determines only
+whether those two observations are mandatory.
+
+The local `/health` report keeps `overall` and its HTTP behavior as the
+aggregate diagnostic contract. It additionally reports `deploymentPosture` and
+`requiredHealthy`. Full posture requires Docker, LLM provider, disk, memory, and
+workspace checks. Remote-git makes only Docker and LLM provider availability
+optional for required health; disk, memory, and workspace remain mandatory.
+Thus remote-git can have `overall: false` and HTTP 503 while still proving
+`requiredHealthy: true` when the only unhealthy checks are those two optional
+diagnostics. `/ready` remains separate and passive, and still gates required
+transport availability for the resolved posture.
+
+The governed installer uses the same post-restart verifier for an upgraded
+executable and a restored executable. Before and after health/readiness checks,
+it compares the exact bytes of the protected installed executable and (when
+active) the running process executable with the intended staged or retained
+rollback artifact, then probes version identity as the Stem principal. A
+release that implements `/ready` must pass it; only v0.5.4 and earlier can use
+the bounded health-only legacy fallback because those releases do not implement
+`/ready`. v0.5.5 already implements `/ready`, so a failed response never
+activates that fallback. Failed transfers and uncertain mandatory health
+evidence fail closed.
+
 ### Direct local coding path
 
 `tendril chat` is an L1 Pollinator-facing presentation adapter. It does not own a separate coding lifecycle.

@@ -12,6 +12,8 @@
 #   bash scripts/install-test.sh
 #
 # Revision history:
+#   2026-12-23 - Cover posture-aware required health, legacy rollback reports,
+#                and independently verified interrupted recovery.
 #   2026-12-21 - Cover recorded full posture resolution, pre-restart recording,
 #                and rollback when readiness validation fails.
 #   2026-12-20 - Cover the 18881 fresh-install default, preserved upgrade ports,
@@ -104,6 +106,17 @@ file_hash() {
   local out
   out="$(sha256sum "$1")"
   printf '%s' "${out%% *}"
+}
+
+set_fixture_path_owner() {
+  local path=$1
+  local owner=$2
+  local group=$3
+  local key
+  key=${path//\//%}
+  mkdir -p "${ROOT}/meta/owners" "${ROOT}/meta/groups"
+  printf '%s\n' "${owner}" >"${ROOT}/meta/owners/${key}"
+  printf '%s\n' "${group}" >"${ROOT}/meta/groups/${key}"
 }
 
 # --- per-case fixture -------------------------------------------------------
@@ -457,6 +470,7 @@ new_case() {
   WSL_DISTRO=""
   PIN_VERSION=""
   CHECKSUM_TOOL=sha256sum
+  FIXTURE_OLD_VERSION=0.3.12
   FIXTURE_IMAGE_VERSION=""
   FIXTURE_IMAGE_REVISION=""
   FIXTURE_IMAGE_ARCH=amd64
@@ -1123,7 +1137,7 @@ new_governed_case() {
 }
 
 setup_governed_shims() {
-  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python real_sleep
+  local real_stat real_mkdir real_chmod real_rm real_cat real_install real_cp real_touch real_cmp real_ls real_mv real_python real_sleep real_readlink
   setup_shims
   real_stat="$(type -P stat)"
   real_mkdir="$(type -P mkdir)"
@@ -1138,6 +1152,7 @@ setup_governed_shims() {
   real_mv="$(type -P mv)"
   real_python="$(type -P python3)"
   real_sleep="$(type -P sleep)"
+  real_readlink="$(type -P readlink)"
   ln -sf "$(type -P mkfifo)" "${SHIM_DIR}/mkfifo"
   ln -sf "$(type -P true)" "${SHIM_DIR}/true"
   ln -sf "$(type -P false)" "${SHIM_DIR}/false"
@@ -1279,6 +1294,13 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd cmp "\$*"
+if [ "\$1" = -s ] && [ "\$3" = /proc/1234/exe ]; then
+  left=\$(hostpath "\$2")
+  if [ -f "${ROOT}/state/wrong-running-executable" ]; then
+    exec ${real_cmp} -s "\$left" "${ROOT}/wrong-tendril"
+  fi
+  exec ${real_cmp} -s "\$left" "\$(hostpath /home/tendril/.local/bin/tendril)"
+fi
 args=""
 for a in "\$@"; do
   case "\$a" in
@@ -1290,6 +1312,7 @@ done
 # shellcheck disable=SC2086
 exec ${real_cmp} \$args
 EOF
+
   write_exec "${SHIM_DIR}/ls" <<EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
@@ -1329,6 +1352,12 @@ path=\$1
 rpath=\$(hostpath "\$path")
 if [ -n "\$fmt" ]; then
   case "\$fmt" in
+    %U:%G)
+      printf '%s:%s\n' "\$(get_owner "\$path")" "\$(get_group "\$path")"
+      ;;
+    %U:%G:%a)
+      printf '%s:%s:%s\n' "\$(get_owner "\$path")" "\$(get_group "\$path")" "\$(${real_stat} -c '%a' "\$rpath")"
+      ;;
     %F)
       if [ -d "\$rpath" ]; then
         printf 'directory\\n'
@@ -1504,6 +1533,9 @@ if [ -f "${ROOT}/state/fail-install-mcp" ]; then
       ;;
   esac
 fi
+if [ -f "${ROOT}/state/wrong-installed-executable" ] && [ "\$dest" = "/home/tendril/.local/bin/tendril" ]; then
+  src="${ROOT}/wrong-tendril"
+fi
 rdest=\$(hostpath "\$dest")
 parent=\${rdest%/*}
 ${real_mkdir} -p "\$parent"
@@ -1596,18 +1628,97 @@ if [ "\$socket_mode" -eq 1 ]; then
       ;;
     *)
       printf 'CMD curl Stem-readiness %s\n' "\$url" >> "${events_file}"
+      runtime_version=\$(${HOSTFS}/home/tendril/.local/bin/tendril --version 2>/dev/null || true)
+      if [ "\$url" = http://localhost/ready ]; then
+        case "\$runtime_version" in
+          'tendril 0.5.4')
+            [ -n "\$out" ] && printf '%s' 'not found' > "\$out"
+            printf '404'
+            exit 0
+            ;;
+          'tendril 0.5.5')
+            if [ -f "${ROOT}/state/readiness-supported-failed" ]; then
+              [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
+              printf '503'
+              exit 0
+            fi
+            ;;
+        esac
+        if [ -f "${ROOT}/state/fail-readiness-transfer" ] && [ "\$runtime_version" != "tendril ${FIXTURE_OLD_VERSION}" ]; then
+          [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"available","localUnix":"available","remoteHttps":"available"},"ready":true}' > "\$out"
+          printf '200'
+          printf 'CURL transfer failed with exit 28\n' >> "${events_file}"
+          exit 28
+        fi
+      fi
       if [ -f "${ROOT}/fail-readiness" ]; then
         [ -n "\$out" ] && printf '%s' '{"coreLive":false,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
         printf '503'
         exit 1
       fi
       if [ "\$url" = http://localhost/health ]; then
-        [ -n "\$out" ] && printf '%s' '{"overall":true}' > "\$out"
-        printf '200'
+        health_posture=full
+        if [ -f "${HOSTFS}/home/tendril/.tendril/deployment-posture" ]; then
+          health_posture=\$(cat "${HOSTFS}/home/tendril/.tendril/deployment-posture")
+        fi
+        runtime_version=\$(${HOSTFS}/home/tendril/.local/bin/tendril --version 2>/dev/null || true)
+        if [ -f "${ROOT}/state/fail-health-transfer" ] && [ "\$runtime_version" != "tendril ${FIXTURE_OLD_VERSION}" ]; then
+          [ -n "\$out" ] && printf '%s' "{\"overall\":true,\"deploymentPosture\":\"\$health_posture\",\"requiredHealthy\":true,\"results\":{\"docker-daemon\":{\"healthy\":true},\"api-key\":{\"healthy\":true},\"disk-space\":{\"healthy\":true},\"memory\":{\"healthy\":true},\"workspace\":{\"healthy\":true}}}" > "\$out"
+          printf '200'
+          printf 'CURL transfer failed with exit 28\n' >> "${events_file}"
+          exit 28
+        fi
+        
+        if [ "\$runtime_version" = "tendril ${FIXTURE_OLD_VERSION}" ]; then
+          if [ -f "${ROOT}/state/health-legacy-optional-unavailable" ] && [ "\$health_posture" = remote-git ]; then
+            [ -n "\$out" ] && printf '%s' '{"overall":false,"results":{"docker-daemon":{"healthy":false},"api-key":{"healthy":false},"disk-space":{"healthy":true},"memory":{"healthy":true},"workspace":{"healthy":true}}}' > "\$out"
+            printf '503'
+          else
+            [ -n "\$out" ] && printf '%s' '{"overall":true,"results":{"docker-daemon":{"healthy":true},"api-key":{"healthy":true},"disk-space":{"healthy":true},"memory":{"healthy":true},"workspace":{"healthy":true}}}' > "\$out"
+            printf '200'
+          fi
+          exit 0
+        fi
+        if [ -f "${ROOT}/state/health-malformed" ]; then
+          [ -n "\$out" ] && printf '%s' 'not-json' > "\$out"
+          printf '200'
+        elif [ -f "${ROOT}/state/health-incomplete" ]; then
+          [ -n "\$out" ] && printf '%s' '{"overall":true,"deploymentPosture":"remote-git","requiredHealthy":true,"results":{"docker-daemon":{"healthy":true},"api-key":{"healthy":true},"disk-space":{"healthy":true},"memory":{"healthy":true}}}' > "\$out"
+          printf '200'
+        elif [ -f "${ROOT}/state/health-contradictory" ]; then
+          [ -n "\$out" ] && printf '%s' '{"overall":true,"deploymentPosture":"remote-git","requiredHealthy":false,"results":{"docker-daemon":{"healthy":true},"api-key":{"healthy":true},"disk-space":{"healthy":false},"memory":{"healthy":true},"workspace":{"healthy":true}}}' > "\$out"
+          printf '503'
+        elif [ -f "${ROOT}/state/health-wrong-posture" ]; then
+          [ -n "\$out" ] && printf '%s' '{"overall":true,"deploymentPosture":"full","requiredHealthy":true,"results":{"docker-daemon":{"healthy":true},"api-key":{"healthy":true},"disk-space":{"healthy":true},"memory":{"healthy":true},"workspace":{"healthy":true}}}' > "\$out"
+          printf '200'
+        elif [ -f "${ROOT}/state/health-candidate-fail" ]; then
+          [ -n "\$out" ] && printf '%s' "{\"overall\":false,\"deploymentPosture\":\"\$health_posture\",\"requiredHealthy\":false,\"results\":{\"docker-daemon\":{\"healthy\":true},\"api-key\":{\"healthy\":true},\"disk-space\":{\"healthy\":false},\"memory\":{\"healthy\":true},\"workspace\":{\"healthy\":true}}}" > "\$out"
+          printf '503'
+        elif [ -f "${ROOT}/state/health-optional-unavailable" ]; then
+          _required=true
+          [ "\$health_posture" = remote-git ] || _required=false
+          [ -n "\$out" ] && printf '%s' "{\"overall\":false,\"deploymentPosture\":\"\$health_posture\",\"requiredHealthy\":\$_required,\"results\":{\"docker-daemon\":{\"healthy\":false},\"api-key\":{\"healthy\":false},\"disk-space\":{\"healthy\":true},\"memory\":{\"healthy\":true},\"workspace\":{\"healthy\":true}}}" > "\$out"
+          printf '503'
+        elif [ -f "${ROOT}/state/health-mandatory-unavailable" ]; then
+          [ -n "\$out" ] && printf '%s' "{\"overall\":false,\"deploymentPosture\":\"\$health_posture\",\"requiredHealthy\":false,\"results\":{\"docker-daemon\":{\"healthy\":true},\"api-key\":{\"healthy\":true},\"disk-space\":{\"healthy\":false},\"memory\":{\"healthy\":true},\"workspace\":{\"healthy\":true}}}" > "\$out"
+          printf '503'
+        else
+          [ -n "\$out" ] && printf '%s' "{\"overall\":true,\"deploymentPosture\":\"\$health_posture\",\"requiredHealthy\":true,\"results\":{\"docker-daemon\":{\"healthy\":true},\"api-key\":{\"healthy\":true},\"disk-space\":{\"healthy\":true},\"memory\":{\"healthy\":true},\"workspace\":{\"healthy\":true}}}" > "\$out"
+          printf '200'
+        fi
         exit 0
       fi
       if [ -f "${ROOT}/state/required-ingress-unavailable" ] && [ "\$url" = http://localhost/ready ]; then
         [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"unavailable","localUnix":"available","remoteHttps":"disabled"},"ready":false}' > "\$out"
+        printf '200'
+        exit 0
+      fi
+      if [ -f "${ROOT}/state/remote-https-unavailable" ] && [ "\$url" = http://localhost/ready ]; then
+        if [ "\$(cat "${HOSTFS}/home/tendril/.tendril/deployment-posture" 2>/dev/null || true)" = remote-git ]; then
+          [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"available","localUnix":"available","remoteHttps":"unavailable"},"ready":false}' > "\$out"
+        else
+          [ -n "\$out" ] && printf '%s' '{"coreLive":true,"transportAvailability":{"localHttp":"available","localUnix":"available","remoteHttps":"unavailable"},"ready":true}' > "\$out"
+        fi
         printf '200'
         exit 0
       fi
@@ -1646,6 +1757,10 @@ while [ \$# -gt 0 ]; do
 done
 printf 'CMD curl %s\\n' "\$url" >> "${events_file}"
 case "\$url" in
+  http://127.0.0.1:*/health)
+    printf '200'
+    exit 0
+    ;;
   https://github.com/opentendril/opentendril/releases/*) ;;
   https://raw.githubusercontent.com/opentendril/opentendril/*/VERSION) ;;
   https://download.docker.com/linux/ubuntu/gpg) ;;
@@ -1879,6 +1994,8 @@ user_mode=0
 now=0
 action=""
 units=""
+property=""
+value_mode=0
 while [ \$# -gt 0 ]; do
   case "\$1" in
     --user) user_mode=1; shift ;;
@@ -1889,6 +2006,11 @@ while [ \$# -gt 0 ]; do
       shift
       ;;
     --property=*)
+      property=\${1#--property=}
+      shift
+      ;;
+    --value)
+      value_mode=1
       shift
       ;;
     *)
@@ -2015,6 +2137,10 @@ case "\$action" in
     ;;
   show)
     u=\$(norm "\$1")
+    if [ "\$u" = tendril.service ] && [ "\$property" = MainPID ] && [ "\$value_mode" -eq 1 ]; then
+      printf '1234\\n'
+      exit 0
+    fi
     if [ -f "${ROOT}/state/systemctl-show-\$u" ]; then
       ${real_cat} "${ROOT}/state/systemctl-show-\$u"
       exit 0
@@ -2219,7 +2345,7 @@ case "\${1:-}" in
     exit 0
     ;;
   image)
-    tag_version=$(${real_cat} "${ROOT}/state/greenhouse-target-version" 2>/dev/null || printf '0.3.13')
+    tag_version=$(${real_cat} "${ROOT}/state/greenhouse-image-version" 2>/dev/null || printf '0.3.13')
     target_tag="opentendril-greenhouse:\$tag_version"
     case "\${2:-}" in
       ls)
@@ -2492,6 +2618,13 @@ EOF
 #!/bin/sh
 . "${SHIM_DIR}/hostpath.lib"
 logcmd runuser "\$*"
+probe_path=""
+for arg in "\$@"; do
+  case "\$arg" in /run/opentendril-version-probe.*/tendril) probe_path=\$arg ;; esac
+done
+if [ -n "\$probe_path" ]; then
+  exec "\$(hostpath "\$probe_path")" --version
+fi
 case " \$* " in
   *"tendril-mcp diagnose "*)
     if [ -f "${ROOT}/state/fail-pollinator-diagnose" ]; then
@@ -2500,9 +2633,23 @@ case " \$* " in
     fi
     exit 0
     ;;
+  *"/home/tendril/.local/bin/tendril --version"*|*"/proc/1234/exe --version"*)
+    exec "${HOSTFS}/home/tendril/.local/bin/tendril" --version
+    ;;
 esac
 printf 'runuser shim: unexpected invocation\\n' >&2
 exit 1
+EOF
+
+  write_exec "${SHIM_DIR}/readlink" <<EOF
+#!/bin/sh
+. "${SHIM_DIR}/hostpath.lib"
+logcmd readlink "\$*"
+if [ "\$1" = -e ] && [ "\$2" = /proc/1234/exe ]; then
+  printf '/home/tendril/.local/bin/tendril\\n'
+  exit 0
+fi
+exec "${real_readlink}" "\$@"
 EOF
 }
 
@@ -2745,6 +2892,28 @@ run_posture_installer() {
   set -e
 }
 
+run_recovery_installer() {
+  : >"${events_file}"
+  capture_sudo_policy_snapshot "${ROOT}/sudo-policy-before"
+  setup_governed_shims
+  local env_args=(
+    env -i
+    HOME="${HOSTFS}/root"
+    PATH="${SHIM_DIR}"
+    TMPDIR="${TMP_DIR}"
+    LC_ALL=C
+    UNAME_S="${UNAME_S}"
+    UNAME_M="${UNAME_M}"
+  )
+  set +e
+  (
+    cd "${ROOT}" || exit 1
+    "${env_args[@]}" /bin/sh "${installer}" "$@"
+  ) >"${stdout_file}" 2>"${stderr_file}"
+  status=$?
+  set -e
+}
+
 run_remote_git_installer() {
   run_posture_installer --governed-remote-git "$@"
 }
@@ -2810,7 +2979,14 @@ EOF
 
 place_old_stem_binary() {
   mkdir -p "${HOSTFS}/home/tendril/.local/bin" "${ROOT}/meta/owners"
-  printf '#!/bin/sh\nprintf "tendril old\\n"\n' >"${HOSTFS}/home/tendril/.local/bin/tendril"
+  cat >"${HOSTFS}/home/tendril/.local/bin/tendril" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = --version ]; then
+  printf 'tendril %s\\n' '${FIXTURE_OLD_VERSION}'
+  exit 0
+fi
+printf 'tendril old\\n'
+EOF
   chmod 0750 "${HOSTFS}/home/tendril/.local/bin/tendril"
   printf 'tendril\n' >"${ROOT}/meta/owners/%home%tendril%.local%bin%tendril"
 }
@@ -5062,6 +5238,200 @@ else
   fail "rollback failure retains protected recovery material" "status=${status} marker=${recovery_transaction:-missing} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
+
+set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+recovery_installer_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
+recovery_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
+chmod 0644 "${recovery_marker}"
+run_recovery_installer --recover-upgrade-active
+if [ "${status}" -ne 0 ] \
+  && grep -q 'interrupted upgrade marker is missing or unsafe' "${stderr_file}" \
+  && ! events_match '^CMD systemctl (stop|start) tendril.service$' \
+  && [ "$(file_hash "${recovery_transaction}/recovery-install.sh")" = "${recovery_installer_hash}" ] \
+  && [ "$(file_hash "${recovery_transaction}/checksums.txt")" = "${recovery_checksums_hash}" ] \
+  && [ "$(cat "${recovery_marker}")" = "${recovery_transaction}" ]; then
+  pass "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material"
+else
+  fail "unsafe corrected-transaction recovery evidence fails before mutation and preserves retained recovery material" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+chmod 0600 "${recovery_marker}"
+rm -f "${ROOT}/state/fail-rollback-cp"
+run_recovery_installer --recover-upgrade-active
+if [ "${status}" -eq 0 ] \
+  && [ ! -e "${recovery_marker}" ] \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
+  pass "corrected interrupted transaction recovers and probes its rollback artifact as tendril"
+else
+  fail "corrected interrupted transaction recovers and probes its rollback artifact as tendril" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+
+
+new_governed_case
+run_recovery_installer --recovery-contract
+if [ "${status}" -eq 0 ] && [ "$(cat "${stdout_file}")" = 'opentendril-upgrade-recovery-v2' ]; then
+  pass "recovery entrypoint exposes the independently verified correction contract"
+else
+  fail "recovery entrypoint exposes the independently verified correction contract" "status=${status} stdout=$(tr '\n' ' ' <"${stdout_file}") stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+for transfer_fixture in fail-health-transfer fail-readiness-transfer; do
+  new_governed_case
+  prepare_remote_upgrade_host
+  touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/${transfer_fixture}"
+  run_remote_git_upgrade_installer --version v0.5.8
+  case "${transfer_fixture}" in
+    fail-health-transfer) expected_transfer_error='Stem application health check failed after restart' ;;
+    fail-readiness-transfer) expected_transfer_error='Stem required ingress readiness check failed after restart' ;;
+  esac
+  if [ "${status}" -ne 0 ] \
+    && grep -q "${expected_transfer_error}" "${stderr_file}" \
+    && grep -q 'exit 28' "${events_file}" \
+    && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+    && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+    pass "${transfer_fixture} rejects a successful-looking response from an unsuccessful transfer and verifies rollback"
+  else
+    fail "${transfer_fixture} rejects a successful-looking response from an unsuccessful transfer and verifies rollback" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+done
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/wrong-installed-executable"
+cat >"${ROOT}/wrong-tendril" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  printf 'tendril 0.5.8\n'
+  exit 0
+fi
+exit 0
+EOF
+chmod 0755 "${ROOT}/wrong-tendril"
+run_remote_git_upgrade_installer --version v0.5.8
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem executable or deployment posture verification failed after restart' "${stderr_file}" \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ] \
+  && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
+  pass "same-version wrong installed executable bytes reject the candidate and verify the rollback as tendril"
+else
+  fail "same-version wrong installed executable bytes reject the candidate and verify the rollback as tendril" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}") events=$(tr '\n' ' ' <"${events_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/wrong-running-executable"
+cat >"${ROOT}/wrong-tendril" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  printf 'tendril 0.5.8\n'
+  exit 0
+fi
+exit 0
+EOF
+chmod 0755 "${ROOT}/wrong-tendril"
+run_remote_git_upgrade_installer --version v0.5.8
+recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
+recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
+if [ "${status}" -ne 0 ] \
+  && grep -q 'rollback failed' "${stderr_file}" \
+  && [ -e "${recovery_marker}" ]; then
+  chmod 0700 "${recovery_transaction}/rollback"
+  set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+  if [ -f "${recovery_transaction}/rollback/deployment-posture" ]; then
+    set_fixture_path_owner "${recovery_transaction}/rollback/deployment-posture" tendril tendril
+  fi
+  rm -f "${ROOT}/state/wrong-running-executable"
+  run_recovery_installer --recover-upgrade-active
+  if [ "${status}" -eq 0 ] \
+    && [ ! -e "${recovery_marker}" ] \
+    && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ]; then
+    pass "running same-version wrong executable is detected and exact rollback recovery completes after identity is restored"
+  else
+    fail "running same-version wrong executable is detected and exact rollback recovery completes after identity is restored" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+else
+  fail "running same-version wrong executable is detected and exact rollback recovery completes after identity is restored" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+for old_version in 0.5.4 0.5.5; do
+  new_governed_case
+  FIXTURE_OLD_VERSION=${old_version}
+  prepare_upgrade_host
+  touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-candidate-fail"
+  printf '0.5.8\n' >"${ROOT}/state/greenhouse-image-version"
+  if [ "${old_version}" = 0.5.5 ]; then
+    touch "${ROOT}/state/readiness-supported-failed"
+  fi
+  run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+  if [ "${old_version}" = 0.5.4 ]; then
+    if [ "${status}" -ne 0 ] \
+      && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
+      && grep -q '^CMD curl http://127.0.0.1:8080/health$' "${events_file}" \
+      && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+      pass "v0.5.4 without /ready uses the narrowly bounded legacy health-only recovery"
+    else
+      fail "v0.5.4 without /ready uses the narrowly bounded legacy health-only recovery" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}") events=$(tr '\n' ' ' <"${events_file}")"
+    fi
+  else
+    if [ "${status}" -ne 0 ] \
+      && grep -q 'Stem required ingress readiness check failed after restart' "${stderr_file}" \
+      && ! grep -q '^CMD curl http://127.0.0.1:18881/health$' "${events_file}" \
+      && [ -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+      pass "v0.5.5 readiness failure does not activate the v0.5.4 legacy fallback"
+    else
+      fail "v0.5.5 readiness failure does not activate the v0.5.4 legacy fallback" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}") events=$(tr '\n' ' ' <"${events_file}")"
+    fi
+  fi
+done
+
+new_governed_case
+FIXTURE_OLD_VERSION=0.5.6
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/fail-install-tendril" "${ROOT}/state/fail-rollback-cp"
+run_remote_git_upgrade_installer --version v0.5.8
+recovery_marker="${HOSTFS}/var/lib/opentendril-upgrade/active"
+recovery_transaction="$(cat "${recovery_marker}" 2>/dev/null || true)"
+if [ "${status}" -ne 0 ] && [ -n "${recovery_transaction}" ] \
+  && [[ "${recovery_transaction}" == "${HOSTFS}/var/lib/opentendril-upgrade/transaction."* ]]; then
+  chmod 0700 "${recovery_transaction}/rollback"
+  set_fixture_path_owner "${recovery_transaction}/rollback/tendril" tendril tendril
+  if [ -f "${recovery_transaction}/rollback/deployment-posture" ]; then
+    set_fixture_path_owner "${recovery_transaction}/rollback/deployment-posture" tendril tendril
+  fi
+  printf '#!/bin/sh\nexit 1\n' >"${recovery_transaction}/recovery-install.sh"
+  chmod 0600 "${recovery_transaction}/recovery-install.sh"
+  printf '%s  install.sh\n' "$(file_hash "${recovery_transaction}/recovery-install.sh")" >"${recovery_transaction}/checksums.txt"
+  retained_recovery_hash="$(file_hash "${recovery_transaction}/recovery-install.sh")"
+  original_checksums_hash="$(file_hash "${recovery_transaction}/checksums.txt")"
+  chmod 0644 "${recovery_marker}"
+  run_recovery_installer --recover-upgrade-active
+  if [ "${status}" -ne 0 ] \
+    && grep -q 'interrupted upgrade marker is missing or unsafe' "${stderr_file}" \
+    && ! events_match '^CMD systemctl (stop|start) tendril.service$' \
+    && [ "$(file_hash "${recovery_transaction}/recovery-install.sh")" = "${retained_recovery_hash}" ] \
+    && [ "$(file_hash "${recovery_transaction}/checksums.txt")" = "${original_checksums_hash}" ] \
+    && [ "$(cat "${recovery_marker}")" = "${recovery_transaction}" ]; then
+    pass "unsafe affected-transaction recovery evidence is rejected before mutation and preserves original retained material"
+  else
+    fail "unsafe affected-transaction recovery evidence is rejected before mutation and preserves original retained material" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+  chmod 0600 "${recovery_marker}"
+  rm -f "${ROOT}/state/fail-rollback-cp"
+  run_recovery_installer --recover-upgrade-active
+  if [ "${status}" -eq 0 ] \
+    && [ ! -e "${recovery_marker}" ] \
+    && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.5.6' ] \
+    && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
+    pass "affected v0.5.6 interrupted transaction recovers through the corrected entrypoint with verified original checksum evidence"
+  else
+    fail "affected v0.5.6 interrupted transaction recovers through the corrected entrypoint with verified original checksum evidence" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+else
+  fail "affected v0.5.6 interrupted transaction is prepared for corrected recovery" "status=${status} marker=${recovery_transaction:-missing} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
 new_governed_case
 run_governed_upgrade_installer --pollinator-user alice
 if [ "${status}" -ne 0 ] && grep -q 'tendril account does not exist' "${stderr_file}"; then
@@ -6053,6 +6423,124 @@ if [ "${status}" -eq 0 ] \
   pass "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client"
 else
   fail "remote-git upgrade preserves credentials, Git config, posture, and a planted MCP client" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-optional-unavailable"
+run_remote_git_upgrade_installer --version v0.5.8
+if [ "${status}" -eq 0 ] \
+  && grep -q 'remote-git upgrade completed' "${stdout_file}" \
+  && grep -q '^CMD curl Stem-readiness http://localhost/health$' "${events_file}" \
+  && grep -q '^CMD curl Stem-readiness http://localhost/ready$' "${events_file}" \
+  && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+  pass "remote-git required-health evidence accepts only Docker and LLM unavailability while aggregate health remains 503"
+else
+  fail "remote-git required-health evidence accepts only Docker and LLM unavailability while aggregate health remains 503" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-mandatory-unavailable"
+run_remote_git_upgrade_installer --version v0.5.8
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
+  && grep -q 'mandatory health check failed' "${stderr_file}" \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+  pass "remote-git mandatory disk failure rejects the candidate and verifies a successful rollback"
+else
+  fail "remote-git mandatory disk failure rejects the candidate and verifies a successful rollback" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_upgrade_host
+seed_greenhouse_rollback_state
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-optional-unavailable"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.13
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+  pass "full governed health keeps Docker and LLM availability mandatory and verifies rollback"
+else
+	fail "full governed health keeps Docker and LLM availability mandatory and verifies rollback" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}") events=$(tail -n 100 "${events_file}" | tr '\n' ' ')"
+fi
+
+new_governed_case
+prepare_upgrade_host
+seed_greenhouse_rollback_state
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/health-mandatory-unavailable"
+run_governed_upgrade_installer --pollinator-user alice --version v0.3.13
+if [ "${status}" -ne 0 ] \
+  && grep -q 'mandatory health check failed' "${stderr_file}" \
+  && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+  && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+  pass "full governed mandatory disk failure rejects the candidate and verifies rollback"
+else
+  fail "full governed mandatory disk failure rejects the candidate and verifies rollback" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+for health_fixture in health-malformed health-incomplete health-contradictory health-wrong-posture; do
+  new_governed_case
+  prepare_remote_upgrade_host
+  touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/${health_fixture}"
+  run_remote_git_upgrade_installer --version v0.5.8
+  case "${health_fixture}" in
+    health-malformed) expected_health_error='health response is not valid JSON' ;;
+    health-incomplete) expected_health_error='health response is missing structured check results' ;;
+    health-contradictory) expected_health_error='health aggregate contradicts its check results' ;;
+    health-wrong-posture) expected_health_error='health response deployment posture does not match the protected posture' ;;
+  esac
+  if [ "${status}" -ne 0 ] \
+    && grep -q "${expected_health_error}" "${stderr_file}" \
+    && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
+    && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+    pass "${health_fixture} candidate evidence fails closed and a verified rollback succeeds"
+  else
+    fail "${health_fixture} candidate evidence fails closed and a verified rollback succeeds" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+done
+
+for old_version in 0.5.6 0.5.7; do
+  new_governed_case
+  FIXTURE_OLD_VERSION=${old_version}
+  prepare_remote_upgrade_host
+  touch "${ROOT}/state/active/tendril.service" \
+    "${ROOT}/state/health-candidate-fail" \
+    "${ROOT}/state/health-legacy-optional-unavailable"
+  run_remote_git_upgrade_installer --version v0.5.8
+  if [ "${status}" -ne 0 ] \
+    && grep -q 'Stem application health check failed after restart' "${stderr_file}" \
+    && grep -q "tendril ${old_version}" <("${HOSTFS}/home/tendril/.local/bin/tendril" --version) \
+    && [ ! -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ] \
+    && [ "$(grep -c '^CMD curl Stem-readiness http://localhost/ready$' "${events_file}")" -ge 1 ]; then
+    pass "rollback to v${old_version} evaluates its existing structured health report and ingress"
+  else
+    fail "rollback to v${old_version} evaluates its existing structured health report and ingress" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+  fi
+done
+
+new_governed_case
+prepare_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/remote-https-unavailable"
+run_governed_upgrade_installer --pollinator-user alice --version v0.5.8
+if [ "${status}" -eq 0 ] && grep -q 'governed upgrade completed' "${stdout_file}"; then
+  pass "full governed posture keeps remote HTTPS optional while local ingress remains required"
+else
+  fail "full governed posture keeps remote HTTPS optional while local ingress remains required" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
+fi
+
+new_governed_case
+prepare_remote_upgrade_host
+touch "${ROOT}/state/active/tendril.service" "${ROOT}/state/remote-https-unavailable"
+run_remote_git_upgrade_installer --version v0.5.8
+if [ "${status}" -ne 0 ] \
+  && grep -q 'Stem required ingress readiness check failed after restart' "${stderr_file}" \
+  && [ -e "${HOSTFS}/var/lib/opentendril-upgrade/active" ]; then
+  pass "remote-git required HTTPS ingress failure rejects and retains uncertain rollback evidence"
+else
+  fail "remote-git required HTTPS ingress failure rejects and retains uncertain rollback evidence" "status=${status} stderr=$(tr '\n' ' ' <"${stderr_file}")"
 fi
 
 new_governed_case
