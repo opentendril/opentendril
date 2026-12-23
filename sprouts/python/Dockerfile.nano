@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 RUN CMAKE_ARGS="-DLLAMA_BLAS=ON -DLLAMA_BLAS_VENDOR=OpenBLAS" \
     pip install --no-cache-dir \
       llama-cpp-python==0.3.34 \
-      huggingface_hub==1.23.0 \
+      huggingface_hub==2.4.0 \
       tqdm==4.68.4
 
 COPY src/ ./src/
