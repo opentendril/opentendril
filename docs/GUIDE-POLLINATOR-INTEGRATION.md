@@ -134,6 +134,19 @@ allowed delegated Core capability. The public MCP projection is not the full
 ordinary local MCP/parity surface and does not create a second capability
 authority model.
 
+When `stoma.pass` is granted on a supported Pollinator MCP surface, it operates
+only on the authenticated Pollen's existing delegated workspace. Apply source
+changes with the separately granted `git.apply`, then call `stomaPass` with the
+same configured named Substrate, `workspaceTarget: "delegated"`, and the full
+HEAD returned by the Git operation. The full HEAD remains stable across
+uncommitted patch application. Core rejects an omitted or direct target for a
+Pollinator, and no caller-supplied Pollen or filesystem path is accepted. The
+command executes inside the isolated Terrarium with the same execution bounds
+and grant-bounded Stem-mediated egress; command-created changes remain visible
+through `git.status`. Stoma does not commit or publish Fruit; use separately
+authorized Git capabilities for those lifecycle steps. The local REST route
+`POST /v1/stoma/pass` is not part of the public HTTPS route projection.
+
 Public `GET /health` is passive in-memory readiness. It does not run active
 `healthmon` checks, publish health events, inspect repositories, contact
 providers, invoke Docker, create Sprouts or Terrariums, or expose the local

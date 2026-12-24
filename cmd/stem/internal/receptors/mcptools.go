@@ -146,7 +146,7 @@ func (h *MCPHandler) callCoreCapabilityAs(ctx context.Context, id interface{}, n
 // on the input type, so no argument decode — generic or typed — can ever carry
 // it. Only this adapter places the authorized grant's allow-list onto the run,
 // exactly like the REST stoma adapter.
-func (h *MCPHandler) callStomaPass(id interface{}, args map[string]interface{}, decision core.DelegationDecision) []byte {
+func (h *MCPHandler) callStomaPass(ctx context.Context, id interface{}, args map[string]interface{}, decision core.DelegationDecision) []byte {
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		return h.formatError(id, -32602, "Invalid params", err.Error())
@@ -170,7 +170,10 @@ func (h *MCPHandler) callStomaPass(id interface{}, args map[string]interface{}, 
 		in.Origin = session.OriginMCP
 	}
 
-	result, runErr := h.core.StomaPass(context.Background(), in)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result, runErr := h.core.StomaPass(ctx, in)
 	return h.formatCapabilityResult(id, result, runErr)
 }
 
@@ -584,7 +587,7 @@ func (h *MCPHandler) handleToolsCall(id interface{}, rawParams json.RawMessage) 
 			// allow-list is grant material with no JSON surface, so the
 			// generic registry decode can never carry it — the adapter
 			// places the authorized grant's allow-list itself.
-			return h.callStomaPass(id, params.Arguments, decision)
+			return h.callStomaPass(callCtx, id, params.Arguments, decision)
 		}
 		if canonical == core.CapSeedGrow {
 			// seed.grow carries the same grant-material egress allow-list as

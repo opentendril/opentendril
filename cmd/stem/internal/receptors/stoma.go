@@ -97,17 +97,19 @@ func (h *StomaHandler) pass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pollen != "" {
-		decision := h.delegation.Authorize(core.DelegationRequest{
+		request := core.DelegationRequest{
 			Pollen:         pollen,
 			OperationClass: core.CapStomaPass,
 			Substrate:      strings.TrimSpace(req.Substrate),
 			Impact:         core.DelegationImpactMedium,
-		})
+		}
+		decision := h.delegation.Authorize(request)
 		if !decision.Authorized {
 			http.Error(w, "delegation denied: "+decision.Reason, http.StatusForbidden)
 			return
 		}
 		req.Egress = decision.Grant.Egress
+		r = r.WithContext(core.WithAuthorizedDelegationRequest(core.WithPollen(r.Context(), pollen), request))
 	}
 	if strings.TrimSpace(req.Origin) == "" {
 		req.Origin = session.OriginREST

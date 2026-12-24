@@ -620,7 +620,11 @@ func TestSeedGoVerificationDoesNotConsultHostModuleCache(t *testing.T) {
 	if !execution.SkipHostModuleCache || !execution.ReadOnlyWorkspace {
 		t.Fatal("Seed Go verification did not skip the host module cache")
 	}
-	for _, mount := range stomaBindMounts(execution) {
+	mounts, err := stomaBindMounts(execution)
+	if err != nil {
+		t.Fatalf("stoma mounts: %v", err)
+	}
+	for _, mount := range mounts {
 		if mount.Target == "/go/pkg/mod" {
 			t.Fatal("Seed Go verification mounted host GOMODCACHE")
 		}
@@ -669,7 +673,10 @@ func TestNonGoSeedVerificationBehaviorUnchanged(t *testing.T) {
 		consulted.Store(true)
 		return "/host/modcache", true
 	}
-	mounts := stomaBindMounts(StomaExecution{Workspace: root})
+	mounts, err := stomaBindMounts(StomaExecution{Workspace: root})
+	if err != nil {
+		t.Fatalf("stoma mounts: %v", err)
+	}
 	if !consulted.Load() {
 		t.Fatal("non-Go Stoma stopped consulting the host module cache")
 	}
@@ -745,7 +752,11 @@ func TestSeedGoVerificationMountsCandidateReadOnly(t *testing.T) {
 	if !execution.ReadOnlyWorkspace || !execution.PopulateGoModuleCache {
 		t.Fatalf("Go Seed path = %+v, want a read-only candidate plus cache population", execution)
 	}
-	app, ok := mountByTarget(stomaBindMounts(execution), "/app")
+	mounts, err := stomaBindMounts(execution)
+	if err != nil {
+		t.Fatalf("stoma mounts: %v", err)
+	}
+	app, ok := mountByTarget(mounts, "/app")
 	if !ok || !app.ReadOnly {
 		t.Fatalf("/app mount = %+v, want read-only", app)
 	}

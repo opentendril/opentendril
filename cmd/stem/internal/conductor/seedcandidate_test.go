@@ -659,7 +659,10 @@ func TestSeedVerificationMountIsReadOnlyForAllLanguages(t *testing.T) {
 		t.Fatalf("Stoma executions = %d, want 2", len(executions))
 	}
 	for _, execution := range executions {
-		mounts := stomaBindMounts(execution)
+		mounts, err := stomaBindMounts(execution)
+		if err != nil {
+			t.Fatalf("stoma mounts: %v", err)
+		}
 		if !execution.ReadOnlyWorkspace || len(mounts) == 0 || !mounts[0].ReadOnly {
 			t.Fatalf("command %v verification mounts = %+v, want immutable candidate", execution.Command, mounts)
 		}

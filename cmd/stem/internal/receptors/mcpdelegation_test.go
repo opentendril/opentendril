@@ -115,7 +115,7 @@ func mcpCallTool(t *testing.T, handler *MCPHandler, name string, args map[string
 func delegatedToolCalls() map[string]map[string]any {
 	return map[string]map[string]any{
 		core.CapSproutGrow: {"transcript": "grow", "substrate": "core"},
-		core.CapStomaPass:  {"substrate": "core", "command": []string{"gofmt", "-l", "."}},
+		core.CapStomaPass:  {"substrate": "core", "workspaceTarget": "delegated", "expectedHead": "0123456789abcdef0123456789abcdef01234567", "command": []string{"gofmt", "-l", "."}},
 		core.CapGitCommit:  {"substrate": "core", "message": "delegated commit"},
 		"sproutGrow":       {"transcript": "grow", "substrate": "core"},
 		"gitCommit":        {"substrate": "core", "message": "delegated commit"},
@@ -343,8 +343,10 @@ func TestMCPStomaPassReceivesGrantEgress(t *testing.T) {
 	handler = handler.WithDelegation(gate, "mcp-Pollinator")
 
 	text, isError := mcpCallTool(t, handler, core.CapStomaPass, map[string]any{
-		"substrate": "core",
-		"command":   []string{"go", "mod", "download"},
+		"substrate":       "core",
+		"workspaceTarget": core.StomaWorkspaceTargetDelegated,
+		"expectedHead":    "0123456789abcdef0123456789abcdef01234567",
+		"command":         []string{"go", "mod", "download"},
 		// A caller must never widen its own egress: the allow-list has no
 		// JSON surface on the input type, so this argument must be ignored.
 		"egress": []string{"attacker.example"},
@@ -361,6 +363,9 @@ func TestMCPStomaPassReceivesGrantEgress(t *testing.T) {
 	if stomaSpec.Origin != session.OriginMCP {
 		t.Fatalf("run origin = %q, want %q", stomaSpec.Origin, session.OriginMCP)
 	}
+	if stomaSpec.Pollen != "mcp-Pollinator" || stomaSpec.WorkspaceTarget != core.StomaWorkspaceTargetDelegated {
+		t.Fatalf("run workspace identity = %+v, want the bound Pollen's delegated target", stomaSpec)
+	}
 }
 
 // TestMCPStomaPassIgnoresArgumentEgress is the sharp negative: with a
@@ -373,9 +378,11 @@ func TestMCPStomaPassIgnoresArgumentEgress(t *testing.T) {
 	handler = handler.WithDelegation(gate, "mcp-Pollinator")
 
 	text, isError := mcpCallTool(t, handler, core.CapStomaPass, map[string]any{
-		"substrate": "core",
-		"command":   []string{"gofmt", "-l", "."},
-		"egress":    []string{"attacker.example"},
+		"substrate":       "core",
+		"workspaceTarget": core.StomaWorkspaceTargetDelegated,
+		"expectedHead":    "0123456789abcdef0123456789abcdef01234567",
+		"command":         []string{"gofmt", "-l", "."},
+		"egress":          []string{"attacker.example"},
 	})
 	if isError {
 		t.Fatalf("authorized stoma.pass was denied: %q", text)

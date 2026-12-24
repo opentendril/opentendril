@@ -175,6 +175,19 @@ Normal **Sprout** execution is bounded by a **Terrarium**. Implemented isolated 
 
 The Stem communicates with execution through the Terrarium provider/Stoma boundary; the concrete transport is provider-specific (e.g., stdin/stdout for some containers, vsock JSON for Firecracker). By default, isolated Terraria fail closed: they cannot reach the host network or the host workspace. Egress is mediated strictly by the Stem via an allow-listed fetch mechanism.
 
+For delegated `stoma.pass`, Core requires the authenticated Pollen's exact
+operation/Substrate authorization witness and an explicit delegated target
+with a full expected HEAD. The Conductor resolves only that Pollen's existing
+owned workspace and holds its portable lifecycle lock until Terrarium teardown
+finishes. It verifies HEAD under the lock, permits existing uncommitted source
+changes, and never creates, rotates, or falls back to another workspace. The
+workspace is mounted writable for deterministic verification output, but its
+Git metadata is separately mounted read-only; the Host Terrarium provider is
+not available on this path. The canonical checkout and other Pollinator
+workspaces are not mounted. The result identifies the verified workspace
+without exposing its host path. Direct Botanist Stoma behavior remains
+supported, and remote-git posture continues to deny execution.
+
 Docker Terraria retain the current containment flags `--network none`,
 `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, and a bounded
 `--pids-limit` (default `512`, spec-overridable).

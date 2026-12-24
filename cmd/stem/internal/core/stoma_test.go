@@ -57,6 +57,9 @@ func TestStomaPassTimeoutBounds(t *testing.T) {
 	if captured.Timeout != stomaDefaultTimeout {
 		t.Fatalf("default timeout = %v, want %v", captured.Timeout, stomaDefaultTimeout)
 	}
+	if captured.WorkspaceTarget != StomaWorkspaceTargetSubstrate {
+		t.Fatalf("default workspace target = %q, want %q", captured.WorkspaceTarget, StomaWorkspaceTargetSubstrate)
+	}
 
 	if _, err := svc.StomaPass(ctx, StomaPassInput{Substrate: "core", Command: []string{"true"}, TimeoutSeconds: 10}); err != nil {
 		t.Fatalf("run: %v", err)
@@ -70,6 +73,82 @@ func TestStomaPassTimeoutBounds(t *testing.T) {
 	}
 	if captured.Timeout != stomaMaximumTimeout {
 		t.Fatalf("excess timeout = %v, want the %v cap", captured.Timeout, stomaMaximumTimeout)
+	}
+}
+
+func authorizedStomaContext(pollen, operation, substrate string) context.Context {
+	ctx := WithPollen(context.Background(), pollen)
+	return WithAuthorizedDelegationRequest(ctx, DelegationRequest{
+		Pollen: pollen, OperationClass: operation, Substrate: substrate,
+		Impact: CapabilityImpact(operation),
+	})
+}
+
+func TestStomaPassDelegatedWorkspaceRequiresExactAuthorizationAndIdentity(t *testing.T) {
+	var calls int
+	service := NewService(nil).WithStoma(StomaOperations{
+		Run: func(_ context.Context, spec StomaSpec) (StomaPassResult, error) {
+			calls++
+			if spec.WorkspaceTarget != StomaWorkspaceTargetDelegated || spec.Pollen != "pollen-one" || spec.ExpectedHead != validApplyHead {
+				t.Fatalf("delegated execution spec = %+v", spec)
+			}
+			return StomaPassResult{Status: "completed", ExitCode: 0}, nil
+		},
+	})
+	valid := StomaPassInput{
+		Substrate: "demo", WorkspaceTarget: StomaWorkspaceTargetDelegated,
+		ExpectedHead: validApplyHead, Command: []string{"go", "test", "./..."},
+	}
+
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		edit func(*StomaPassInput)
+	}{
+		{name: "missing Pollen", edit: func(in *StomaPassInput) {}},
+		{name: "missing authorization witness", ctx: WithPollen(context.Background(), "pollen-one"), edit: func(in *StomaPassInput) {}},
+		{name: "wrong operation", ctx: authorizedStomaContext("pollen-one", CapGitApply, "demo"), edit: func(in *StomaPassInput) {}},
+		{name: "wrong substrate", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "other"), edit: func(in *StomaPassInput) {}},
+		{name: "wrong Pollen", ctx: WithAuthorizedDelegationRequest(WithPollen(context.Background(), "pollen-one"), DelegationRequest{Pollen: "other", OperationClass: CapStomaPass, Substrate: "demo", Impact: CapabilityImpact(CapStomaPass)}), edit: func(in *StomaPassInput) {}},
+		{name: "implicit target", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "demo"), edit: func(in *StomaPassInput) { in.WorkspaceTarget = "" }},
+		{name: "direct target", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "demo"), edit: func(in *StomaPassInput) { in.WorkspaceTarget = StomaWorkspaceTargetSubstrate }},
+		{name: "absolute substrate", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "/tmp/repo"), edit: func(in *StomaPassInput) { in.Substrate = "/tmp/repo" }},
+		{name: "missing expected HEAD", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "demo"), edit: func(in *StomaPassInput) { in.ExpectedHead = "" }},
+		{name: "abbreviated expected HEAD", ctx: authorizedStomaContext("pollen-one", CapStomaPass, "demo"), edit: func(in *StomaPassInput) { in.ExpectedHead = validApplyHead[:12] }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := valid
+			test.edit(&in)
+			if _, err := service.StomaPass(test.ctx, in); err == nil {
+				t.Fatal("invalid delegated execution was accepted")
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("Stoma port called %d times for invalid delegated requests", calls)
+	}
+
+	result, err := service.StomaPass(authorizedStomaContext("pollen-one", CapStomaPass, "demo"), valid)
+	if err != nil {
+		t.Fatalf("authorized delegated execution: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("Stoma port called %d times for valid delegated request, want 1", calls)
+	}
+	wantWorkspace := &StomaWorkspaceIdentity{Target: StomaWorkspaceTargetDelegated, Substrate: "demo", Pollen: "pollen-one", Head: validApplyHead}
+	if result.Workspace == nil || *result.Workspace != *wantWorkspace {
+		t.Fatalf("result workspace = %+v, want %+v", result.Workspace, wantWorkspace)
+	}
+}
+
+func TestStomaPassDelegatedTargetCannotBeUsedByBotanist(t *testing.T) {
+	service, _ := newStomaService(t)
+	_, err := service.StomaPass(context.Background(), StomaPassInput{
+		Substrate: "demo", WorkspaceTarget: StomaWorkspaceTargetDelegated,
+		ExpectedHead: validApplyHead, Command: []string{"true"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "authenticated Pollen") {
+		t.Fatalf("delegated target without Pollen error = %v", err)
 	}
 }
 

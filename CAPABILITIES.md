@@ -483,7 +483,23 @@ Grow a Sprout - emerge an ephemeral worker to execute a Transcript.
 ### Stoma
 
 `stoma.pass` - pass a command through the Terrarium's Stoma (the single
-controlled aperture in the isolation wall).
+controlled aperture in the isolation wall). Botanist calls retain direct
+Substrate execution. An authenticated Pollinator must explicitly select
+`workspaceTarget: "delegated"`, name a configured Substrate, and provide the
+full expected Git HEAD. Core requires the exact Pollen/operation/Substrate
+delegation witness; the Stem then resolves only that Pollen's existing owned
+workspace and holds its lifecycle lock through command completion and
+Terrarium teardown. It never creates or rotates a workspace or falls back to
+the canonical checkout. Uncommitted changes are available to the command and
+remain visible through governed Git status. Results include safe workspace
+identity but no host path. The delegated workspace mount remains writable for
+verification output, while its Git metadata is overlaid read-only; the Host
+provider is refused for delegated execution. Existing command bounds,
+network-sealed Terrarium behavior, and Stem-mediated grant-bounded egress are
+unchanged. Remote-git posture continues to deny execution. CLI:
+`tendril stoma pass --substrate <name> --workspace-target delegated
+--expected-head <full-git-id> -- <command...>`; MCP: `stomaPass`; REST (local
+surface): `POST /v1/stoma/pass`.
 
 ### Seed
 
