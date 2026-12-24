@@ -3,6 +3,7 @@ package conductor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -292,6 +293,105 @@ func TestRunStomaDelegatedWorkspaceExistingOnlyExpectedHeadAndLock(t *testing.T)
 	if calls.Load() != called {
 		t.Fatalf("invalid delegated requests reached the Terrarium: calls %d -> %d", called, calls.Load())
 	}
+}
+
+func TestRunStomaHasNoOwnershipResolutionLockGap(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repository := newSeedRepo(t)
+	head := gitIn(t, repository, "rev-parse", "HEAD")
+	workspace := addStomaDelegatedWorkspace(t, repository, "demo", "pollen-one", head)
+	branch := ownedWorkspaceBranchName("pollen-one")
+
+	originalLock := lockWorkspaceAcrossProcessesFn
+	originalRun := runStomaCommandFn
+	t.Cleanup(func() {
+		lockWorkspaceAcrossProcessesFn = originalLock
+		runStomaCommandFn = originalRun
+	})
+	var lockCalls atomic.Int64
+	var ownershipChangedAtOldGap atomic.Bool
+	lockWorkspaceAcrossProcessesFn = func(_ context.Context, path string) (func(), error) {
+		if filepath.Clean(path) != filepath.Clean(workspace) {
+			return nil, errors.New("unexpected workspace lock path")
+		}
+		if lockCalls.Add(1) == 2 {
+			// A second acquisition would be the old gap: existing-workspace
+			// ownership was already inspected and its lock released. Revoke the
+			// proof at that point to model an ownership change before execution.
+			ownershipChangedAtOldGap.Store(true)
+			if err := ForgetOwnedRef(repository, branch); err != nil {
+				return nil, err
+			}
+		}
+		return func() {}, nil
+	}
+	var executions atomic.Int64
+	runStomaCommandFn = func(_ context.Context, execution StomaExecution, _ []terrarium.FilePayload, _ time.Duration) (StomaResult, error) {
+		executions.Add(1)
+		if execution.Workspace != workspace {
+			t.Errorf("execution workspace = %q, want %q", execution.Workspace, workspace)
+		}
+		return StomaResult{ExitCode: 0}, nil
+	}
+
+	if _, err := RunStoma(context.Background(), StomaExecution{
+		Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+		ExpectedHead: head, Command: []string{"true"},
+	}); err != nil {
+		t.Fatalf("run delegated stoma: %v", err)
+	}
+	if got := lockCalls.Load(); got != 1 {
+		t.Fatalf("cross-process lock acquisitions = %d, want one lock covering ownership resolution and Terrarium execution", got)
+	}
+	if ownershipChangedAtOldGap.Load() {
+		t.Fatal("workspace ownership changed in a resolution-to-execution lock gap")
+	}
+	if got := executions.Load(); got != 1 {
+		t.Fatalf("Terrarium executions = %d, want 1", got)
+	}
+}
+
+func TestRunStomaDelegatedFailsClosedWithoutCrossProcessLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repository := newSeedRepo(t)
+	head := gitIn(t, repository, "rev-parse", "HEAD")
+	addStomaDelegatedWorkspace(t, repository, "demo", "pollen-one", head)
+
+	originalLock := lockWorkspaceAcrossProcessesFn
+	originalRun := runStomaCommandFn
+	t.Cleanup(func() {
+		lockWorkspaceAcrossProcessesFn = originalLock
+		runStomaCommandFn = originalRun
+	})
+	var lockCalls atomic.Int64
+	lockWorkspaceAcrossProcessesFn = func(context.Context, string) (func(), error) {
+		lockCalls.Add(1)
+		return nil, ErrWorkspaceProcessLockUnavailable
+	}
+	var executions atomic.Int64
+	runStomaCommandFn = func(context.Context, StomaExecution, []terrarium.FilePayload, time.Duration) (StomaResult, error) {
+		executions.Add(1)
+		return StomaResult{ExitCode: 0}, nil
+	}
+
+	_, err := RunStoma(context.Background(), StomaExecution{
+		Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+		ExpectedHead: head, Command: []string{"true"},
+	})
+	if !errors.Is(err, ErrWorkspaceProcessLockUnavailable) {
+		t.Fatalf("delegated run error = %v, want cross-process lock refusal", err)
+	}
+	if got := lockCalls.Load(); got != 1 {
+		t.Fatalf("cross-process lock attempts = %d, want 1", got)
+	}
+	if got := executions.Load(); got != 0 {
+		t.Fatalf("Terrarium executions = %d, want 0 when process exclusion is unavailable", got)
+	}
+	unlock, err := LockWorkspacePortable(context.Background(), filepath.Join(delegatedWorkspaceRoot(), "demo", "pollen-one"))
+	if err != nil {
+		t.Fatalf("in-process lock after process-lock refusal: %v", err)
+	}
+	unlock()
 }
 
 func TestRunStomaDelegatedCancellationReleasesWorkspaceLock(t *testing.T) {

@@ -120,9 +120,9 @@ For Pollinator execution, Core requires the explicit `delegated` workspace
 target, the exact authenticated Pollen/operation/Substrate authorization
 witness, a configured named Substrate, and a full expected Git HEAD. The
 Conductor resolves only that Pollen's already-existing owned workspace, checks
-HEAD under its portable lifecycle lock, and retains the lock through command
-completion and Terrarium teardown. Existing uncommitted changes are allowed so
-`git.apply` output can be verified in place; no workspace is created, rotated,
+ownership and HEAD under one cross-process workspace lock, and retains the lock
+through command completion and Terrarium teardown. Existing uncommitted changes
+are allowed so `git.apply` output can be verified in place; no workspace is created, rotated,
 or replaced by a canonical-checkout fallback. The delegated workspace is the
 only source checkout mounted into the Terrarium. Its writable source mount is
 paired with a nested read-only `.git` mount, so verification may change source
@@ -130,6 +130,9 @@ files without changing Git administrative metadata. Delegated execution also
 refuses the Host provider, which bypasses Terrarium isolation. The result
 returns the delegated target, named Substrate, trusted Pollen, and verified
 HEAD without disclosing a host path. Remote-git execution remains refused.
+Direct Botanist CLI calls do not carry an authenticated Pollen and therefore
+cannot select delegated execution; `--workspace-target delegated` is for an
+authenticated Pollinator invocation only.
 
 ## Data-at-rest encryption
 

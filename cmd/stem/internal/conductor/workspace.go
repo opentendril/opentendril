@@ -205,6 +205,15 @@ func ResolveDelegatedWorkspaceWithModeAndDefaultBranch(ctx context.Context, subs
 		}
 		return DelegatedWorkspace{Path: base, Repository: base}, nil
 	}
+	if mode == ExistingDelegatedWorkspaceOnly {
+		path, err := stomaDelegatedWorkspacePath(substrateName, base, trimmedPollen)
+		if err != nil {
+			return DelegatedWorkspace{}, err
+		}
+		unlock := LockWorkspace(path)
+		defer unlock()
+		return resolveExistingDelegatedWorkspaceUnlocked(ctx, substrateName, base, trimmedPollen, credential, configuredBranch)
+	}
 
 	name := sanitizeWorkspaceComponent(substrateName)
 	if strings.TrimSpace(substrateName) == "" {
@@ -214,39 +223,6 @@ func ResolveDelegatedWorkspaceWithModeAndDefaultBranch(ctx context.Context, subs
 
 	workspace := DelegatedWorkspace{Path: path, Repository: base, Pollen: trimmedPollen, Isolated: true}
 	resolvedStartPoint := ""
-	if mode == ExistingDelegatedWorkspaceOnly {
-		workspaceRoot := delegatedWorkspaceRoot()
-		rootResolved, rootErr := filepath.EvalSymlinks(workspaceRoot)
-		substrateWorkspace := filepath.Join(workspaceRoot, name)
-		substrateInfo, substrateErr := os.Lstat(substrateWorkspace)
-		info, statErr := os.Lstat(path)
-		resolvedPath, resolvedErr := filepath.EvalSymlinks(path)
-		relativePath, relativeErr := filepath.Rel(rootResolved, resolvedPath)
-		insideWorkspaceRoot := relativeErr == nil && relativePath != ".." && !strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) && !filepath.IsAbs(relativePath)
-		if rootErr != nil || substrateErr != nil || substrateInfo.Mode()&os.ModeSymlink != 0 || statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || resolvedErr != nil || !insideWorkspaceRoot || !checkoutHasGitMetadata(path) || !isGitRepo(path) {
-			return DelegatedWorkspace{}, fmt.Errorf("%w for Pollen %q on Substrate %q", ErrDelegatedWorkspaceAbsent, trimmedPollen, substrateName)
-		}
-		unlock := LockWorkspace(path)
-		report, inspectErr := inspectDelegatedWorkspaceUnlocked(ctx, DelegatedWorkspaceTarget{
-			Pollen: trimmedPollen, Substrate: substrateName, Repository: base,
-			ConfiguredBranch: configuredBranch, Credential: credential,
-		}, path)
-		if inspectErr != nil {
-			unlock()
-			return DelegatedWorkspace{}, fmt.Errorf("retained delegated workspace could not be safely verified: %w", inspectErr)
-		}
-		if !report.WorkspaceVerified || !report.BranchOwned {
-			unlock()
-			return DelegatedWorkspace{}, fmt.Errorf("%w for this Pollen", ErrDelegatedWorkspaceOwnershipUnverified)
-		}
-		workspace.Branch = report.CurrentBranch
-		if report.FruitState == FruitStateMerged {
-			unlock()
-			return DelegatedWorkspace{}, fmt.Errorf("%w; recovery is required before git.continue: %s", ErrDelegatedWorkspaceTerminalMerged, report.Reason)
-		}
-		unlock()
-		return workspace, nil
-	}
 
 	if isGitRepo(path) {
 		// Hold only the in-process mutex while inspecting. If this workspace
@@ -395,6 +371,72 @@ func ResolveDelegatedWorkspaceWithModeAndDefaultBranch(ctx context.Context, subs
 		fmt.Fprintf(os.Stderr, "⚠️ Could not record ownership of %s: %v\n", branch, registerErr)
 	}
 
+	return workspace, nil
+}
+
+// delegatedWorkspacePath returns the one per-Pollen workspace path used by
+// both the resolver and callers that must acquire its lock before inspecting
+// authoritative ownership. It performs no filesystem access.
+func stomaDelegatedWorkspacePath(substrateName, substratePath, pollen string) (string, error) {
+	base := strings.TrimSpace(substratePath)
+	if base == "" {
+		return "", fmt.Errorf("substrate path is required to resolve a workspace")
+	}
+	trimmedPollen := strings.TrimSpace(pollen)
+	if trimmedPollen == "" {
+		return "", fmt.Errorf("existing delegated workspace requires a Pollen")
+	}
+	name := sanitizeWorkspaceComponent(substrateName)
+	if strings.TrimSpace(substrateName) == "" {
+		name = sanitizeWorkspaceComponent(filepath.Base(base))
+	}
+	return filepath.Join(delegatedWorkspaceRoot(), name, sanitizeWorkspaceComponent(trimmedPollen)), nil
+}
+
+// resolveExistingDelegatedWorkspaceUnlocked performs the resolver's
+// authoritative filesystem, branch, and ownership checks without acquiring a
+// workspace lock. Callers must hold the workspace lifecycle lock for the
+// inspection; writable delegated execution must use cross-process exclusion.
+func resolveExistingDelegatedWorkspaceUnlocked(ctx context.Context, substrateName, substratePath, pollen string, credential ResolvedCredential, configuredBranch string) (DelegatedWorkspace, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base := strings.TrimSpace(substratePath)
+	trimmedPollen := strings.TrimSpace(pollen)
+	path, err := stomaDelegatedWorkspacePath(substrateName, base, trimmedPollen)
+	if err != nil {
+		return DelegatedWorkspace{}, err
+	}
+	workspace := DelegatedWorkspace{Path: path, Repository: base, Pollen: trimmedPollen, Isolated: true}
+	workspaceRoot := delegatedWorkspaceRoot()
+	rootResolved, rootErr := filepath.EvalSymlinks(workspaceRoot)
+	name := sanitizeWorkspaceComponent(substrateName)
+	if strings.TrimSpace(substrateName) == "" {
+		name = sanitizeWorkspaceComponent(filepath.Base(base))
+	}
+	substrateWorkspace := filepath.Join(workspaceRoot, name)
+	substrateInfo, substrateErr := os.Lstat(substrateWorkspace)
+	info, statErr := os.Lstat(path)
+	resolvedPath, resolvedErr := filepath.EvalSymlinks(path)
+	relativePath, relativeErr := filepath.Rel(rootResolved, resolvedPath)
+	insideWorkspaceRoot := relativeErr == nil && relativePath != ".." && !strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) && !filepath.IsAbs(relativePath)
+	if rootErr != nil || substrateErr != nil || substrateInfo.Mode()&os.ModeSymlink != 0 || statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || resolvedErr != nil || !insideWorkspaceRoot || !checkoutHasGitMetadata(path) || !isGitRepo(path) {
+		return DelegatedWorkspace{}, fmt.Errorf("%w for Pollen %q on Substrate %q", ErrDelegatedWorkspaceAbsent, trimmedPollen, substrateName)
+	}
+	report, inspectErr := inspectDelegatedWorkspaceUnlocked(ctx, DelegatedWorkspaceTarget{
+		Pollen: trimmedPollen, Substrate: substrateName, Repository: base,
+		ConfiguredBranch: configuredBranch, Credential: credential,
+	}, path)
+	if inspectErr != nil {
+		return DelegatedWorkspace{}, fmt.Errorf("retained delegated workspace could not be safely verified: %w", inspectErr)
+	}
+	if !report.WorkspaceVerified || !report.BranchOwned {
+		return DelegatedWorkspace{}, fmt.Errorf("%w for this Pollen", ErrDelegatedWorkspaceOwnershipUnverified)
+	}
+	workspace.Branch = report.CurrentBranch
+	if report.FruitState == FruitStateMerged {
+		return DelegatedWorkspace{}, fmt.Errorf("%w; recovery is required before git.continue: %s", ErrDelegatedWorkspaceTerminalMerged, report.Reason)
+	}
 	return workspace, nil
 }
 

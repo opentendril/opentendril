@@ -266,6 +266,7 @@ func printStomaUsage() {
 	fmt.Println("  --substrate         The absolute path or named substrate key of the target workspace (required)")
 	fmt.Println("  --workspace-target  Use the direct Substrate checkout or the authorized Pollen's existing delegated workspace")
 	fmt.Println("  --expected-head     Required full Git commit ID for delegated workspace execution")
+	fmt.Println("  Delegated mode is Pollinator-only; direct Botanist CLI calls have no authenticated Pollen.")
 	fmt.Println("  --timeout N         Execution bound in seconds (default 300, maximum 1800)")
 	fmt.Println("  --json '{...}'      Full JSON input (the generic escape hatch; supports fetch entries)")
 	fmt.Println()

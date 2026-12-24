@@ -293,18 +293,22 @@ func RunStoma(ctx context.Context, execution StomaExecution) (StomaResult, error
 		if strings.TrimSpace(execution.Substrate) == "" || strings.TrimSpace(execution.Pollen) == "" || strings.TrimSpace(execution.ExpectedHead) == "" {
 			return StomaResult{}, fmt.Errorf("delegated stoma execution requires a Substrate, Pollen, and expected HEAD")
 		}
-		workspace, err := ResolveDelegatedWorkspaceWithModeAndDefaultBranch(
-			ctx, execution.Substrate, execution.Workspace, execution.Pollen,
-			ResolvedCredential{}, ExistingDelegatedWorkspaceOnly, execution.ConfiguredBranch,
-		)
+		workspacePath, err := stomaDelegatedWorkspacePath(execution.Substrate, execution.Workspace, execution.Pollen)
 		if err != nil {
-			return StomaResult{}, fmt.Errorf("resolve existing delegated stoma workspace: %w", err)
+			return StomaResult{}, fmt.Errorf("resolve delegated stoma workspace path: %w", err)
 		}
-		unlock, err = LockWorkspacePortable(ctx, workspace.Path)
+		unlock, err = LockWorkspaceContext(ctx, workspacePath)
 		if err != nil {
-			return StomaResult{}, fmt.Errorf("lock delegated stoma workspace: %w", err)
+			return StomaResult{}, fmt.Errorf("lock delegated stoma workspace with cross-process exclusion: %w", err)
 		}
 		defer unlock()
+		workspace, err := resolveExistingDelegatedWorkspaceUnlocked(
+			ctx, execution.Substrate, execution.Workspace, execution.Pollen,
+			ResolvedCredential{}, execution.ConfiguredBranch,
+		)
+		if err != nil {
+			return StomaResult{}, fmt.Errorf("resolve existing delegated stoma workspace under lock: %w", err)
+		}
 
 		head, err := runGitCommand(ctx, workspace.Path, "rev-parse", "--verify", "HEAD^{commit}")
 		if err != nil {
