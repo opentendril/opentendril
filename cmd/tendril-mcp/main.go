@@ -23,7 +23,7 @@ type bridgeOptions struct {
 }
 
 func main() {
-	if err := recoverClientUpgradeOnLaunch(); err != nil {
+	if err := recoverClientUpgradeOnLaunch(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

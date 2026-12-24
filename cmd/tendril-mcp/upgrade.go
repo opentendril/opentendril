@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/opentendril/opentendril/internal/buildinfo"
+	"github.com/opentendril/opentendril/internal/mcpclient"
+	"github.com/opentendril/opentendril/internal/pollinatorconfig"
 	"github.com/opentendril/opentendril/internal/release"
 )
 
@@ -106,24 +108,36 @@ func validateClientExecutable() (string, os.FileInfo, error) {
 }
 
 func acquireClientUpgradeLock(executable string) (*os.File, error) {
-	lockPath := filepath.Join(filepath.Dir(executable), ".tendril-mcp.upgrade-lock")
-	fd, err := syscall.Open(lockPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	lockFile, err := openClientUpgradeLock(executable, true)
 	if err != nil {
-		return nil, fmt.Errorf("open private tendril-mcp upgrade record: %w", err)
-	}
-	lockFile := os.NewFile(uintptr(fd), lockPath)
-	info, err := lockFile.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByCurrentUser(info) {
-		lockFile.Close()
-		if err != nil {
-			return nil, fmt.Errorf("inspect private tendril-mcp upgrade record: %w", err)
-		}
-		return nil, errors.New("tendril-mcp upgrade record is not a private regular file owned by this user")
+		return nil, err
 	}
 	request := &syscall.Flock_t{Type: syscall.F_WRLCK}
 	if err := syscall.FcntlFlock(lockFile.Fd(), syscall.F_SETLK, request); err != nil {
 		lockFile.Close()
 		return nil, errors.New("another tendril-mcp upgrade is already active")
+	}
+	return lockFile, nil
+}
+
+func openClientUpgradeLock(executable string, create bool) (*os.File, error) {
+	lockPath := filepath.Join(filepath.Dir(executable), ".tendril-mcp.upgrade-lock")
+	flags := syscall.O_RDWR | syscall.O_NOFOLLOW
+	if create {
+		flags |= syscall.O_CREAT
+	}
+	fd, err := syscall.Open(lockPath, flags, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open private tendril-mcp upgrade lock: %w", err)
+	}
+	lockFile := os.NewFile(uintptr(fd), lockPath)
+	info, err := lockFile.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || info.Mode().Perm()&0o077 != 0 || !ownedByCurrentUser(info) {
+		lockFile.Close()
+		if err != nil {
+			return nil, fmt.Errorf("inspect private tendril-mcp upgrade lock: %w", err)
+		}
+		return nil, errors.New("tendril-mcp upgrade lock is not a private regular file owned by this user")
 	}
 	return lockFile, nil
 }
@@ -140,21 +154,10 @@ func releaseClientUpgradeLock(lockFile *os.File) {
 func recoverInterruptedClientUpgrade(executable string) error {
 	directory := filepath.Dir(executable)
 	journal := filepath.Join(directory, clientJournalName)
-	journalInfo, err := os.Lstat(journal)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("inspect interrupted tendril-mcp upgrade record: %w", err)
-	}
-	if !journalInfo.Mode().IsRegular() || journalInfo.Mode().Perm()&0o077 != 0 || !ownedByCurrentUser(journalInfo) {
-		return errors.New("interrupted tendril-mcp upgrade record is not private and user-owned")
+	if err := validateClientUpgradeTransaction(executable); err != nil {
+		return err
 	}
 	backup := filepath.Join(directory, clientRecoveryName)
-	backupInfo, err := os.Lstat(backup)
-	if err != nil || !backupInfo.Mode().IsRegular() || !ownedByCurrentUser(backupInfo) {
-		return fmt.Errorf("interrupted tendril-mcp upgrade has no safe recovery executable at %s", backup)
-	}
 	if err := os.Rename(backup, executable); err != nil {
 		return fmt.Errorf("restore interrupted tendril-mcp upgrade: %w", err)
 	}
@@ -168,7 +171,39 @@ func recoverInterruptedClientUpgrade(executable string) error {
 	return nil
 }
 
-func recoverClientUpgradeOnLaunch() error {
+func validateClientUpgradeTransaction(executable string) error {
+	directory := filepath.Dir(executable)
+	directoryInfo, err := os.Lstat(directory)
+	if err != nil || !directoryInfo.IsDir() || directoryInfo.Mode()&os.ModeSymlink != 0 || directoryInfo.Mode().Perm()&0o022 != 0 || !ownedByCurrentUser(directoryInfo) {
+		return errors.New("tendril-mcp upgrade directory is missing, linked, or not privately owned by this user")
+	}
+	journal := filepath.Join(directory, clientJournalName)
+	journalInfo, err := os.Lstat(journal)
+	if err != nil {
+		return fmt.Errorf("inspect interrupted tendril-mcp upgrade record: %w", err)
+	}
+	if !journalInfo.Mode().IsRegular() || journalInfo.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || journalInfo.Mode().Perm()&0o077 != 0 || !ownedByCurrentUser(journalInfo) {
+		return errors.New("interrupted tendril-mcp upgrade record is not private and user-owned")
+	}
+	if journalInfo.Size() != int64(len("upgrade-in-progress\n")) {
+		return errors.New("interrupted tendril-mcp upgrade record has an invalid size")
+	}
+	journalBytes, err := os.ReadFile(journal)
+	if err != nil {
+		return fmt.Errorf("read interrupted tendril-mcp upgrade record: %w", err)
+	}
+	if string(journalBytes) != "upgrade-in-progress\n" {
+		return errors.New("interrupted tendril-mcp upgrade record has an unknown transaction marker")
+	}
+	backup := filepath.Join(directory, clientRecoveryName)
+	backupInfo, err := os.Lstat(backup)
+	if err != nil || !backupInfo.Mode().IsRegular() || backupInfo.Mode()&os.ModeSymlink != 0 || backupInfo.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || backupInfo.Mode().Perm()&0o022 != 0 || backupInfo.Mode().Perm()&0o111 == 0 || !ownedByCurrentUser(backupInfo) {
+		return fmt.Errorf("interrupted tendril-mcp upgrade has no safe recovery executable at %s", backup)
+	}
+	return nil
+}
+
+func recoverClientUpgradeOnLaunch(args []string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -179,14 +214,55 @@ func recoverClientUpgradeOnLaunch() error {
 	} else if err != nil {
 		return err
 	}
-	lock, err := acquireClientUpgradeLock(executable)
+	if err := validateClientUpgradeTransaction(executable); err != nil {
+		return err
+	}
+	lock, err := openClientUpgradeLock(executable, false)
+	if err != nil {
+		return fmt.Errorf("interrupted tendril-mcp upgrade has no valid advisory lock: %w", err)
+	}
+	defer lock.Close()
+	owner, active, err := clientUpgradeLockOwner(lock)
 	if err != nil {
 		return err
 	}
+	if active {
+		if owner == os.Getppid() && expectedClientUpgradeValidation(args, executable) {
+			return nil
+		}
+		return errors.New("another tendril-mcp upgrade is already active")
+	}
+	request := &syscall.Flock_t{Type: syscall.F_WRLCK}
+	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, request); err != nil {
+		return errors.New("another tendril-mcp upgrade is already active")
+	}
 	defer func() {
-		releaseClientUpgradeLock(lock)
+		unlock := &syscall.Flock_t{Type: syscall.F_UNLCK}
+		_ = syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, unlock)
 	}()
 	return recoverInterruptedClientUpgrade(executable)
+}
+
+func clientUpgradeLockOwner(lock *os.File) (int, bool, error) {
+	request := &syscall.Flock_t{Type: syscall.F_WRLCK, Whence: int16(io.SeekStart)}
+	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_GETLK, request); err != nil {
+		return 0, false, fmt.Errorf("inspect tendril-mcp advisory lock ownership: %w", err)
+	}
+	if request.Type == syscall.F_UNLCK {
+		return 0, false, nil
+	}
+	if request.Type != syscall.F_WRLCK || request.Pid <= 0 {
+		return 0, false, errors.New("tendril-mcp advisory lock has an unknown owner or lock type")
+	}
+	return int(request.Pid), true, nil
+}
+
+func expectedClientUpgradeValidation(args []string, executable string) bool {
+	if len(args) > 1 || (len(args) == 1 && args[0] != "diagnose") {
+		return false
+	}
+	name := filepath.Base(executable)
+	return name == "tendril-mcp" || strings.HasPrefix(name, ".tendril-mcp-stage-")
 }
 
 func ownedByCurrentUser(info os.FileInfo) bool {
@@ -209,11 +285,19 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 	if err := recoverInterruptedClientUpgrade(executable); err != nil {
 		return err
 	}
+	return runMCPUpgradeWithClient(ctx, in, out, errOut, executable, installedInfo, release.NewClient(), confirmUpgrade)
+}
+
+type mcpUpgradeReleaseSource interface {
+	Latest(context.Context) (release.Release, error)
+	DownloadAsset(context.Context, string, string) ([]byte, error)
+}
+
+func runMCPUpgradeWithClient(ctx context.Context, in io.Reader, out, errOut io.Writer, executable string, installedInfo os.FileInfo, client mcpUpgradeReleaseSource, confirm func(io.Reader, io.Writer) error) error {
 	installedVersion, err := release.NormalizeVersion(strings.TrimPrefix(buildinfo.Version, "v"))
 	if err != nil {
 		return fmt.Errorf("installed tendril-mcp version %q is not a stable release; upgrade is refused", buildinfo.Version)
 	}
-	client := release.NewClient()
 	latest, err := client.Latest(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "Installed tendril-mcp: %s\nLatest stable: unavailable\n", installedVersion)
@@ -228,7 +312,12 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 		fmt.Fprintln(out, "tendril-mcp is already current; no installation files were changed.")
 		return nil
 	}
-	if err := confirmUpgrade(in, out); err != nil {
+	selection, err := validateUpgradeConnectionPrerequisites()
+	if err != nil {
+		return fmt.Errorf("connection prerequisites failed before artifact download; the installed executable is unchanged: %w", err)
+	}
+	fmt.Fprintf(out, "Selected connection: %s (%s)\n", selection.Name, selection.Source)
+	if err := confirm(in, out); err != nil {
 		return err
 	}
 	archiveName := fmt.Sprintf("opentendril-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
@@ -281,9 +370,9 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 	}
 	if err := validateStagedMCP(ctx, executable, out, errOut); err != nil {
 		if rollbackErr := restoreClientExecutable(executable); rollbackErr != nil {
-			return fmt.Errorf("post-upgrade diagnostics failed: %v; recovery also failed: %w; previous executable retained at %s", err, rollbackErr, filepath.Join(directory, clientRecoveryName))
+			return fmt.Errorf("post-upgrade diagnostics failed for %s: %v; recovery also failed: %w; final installed version: unknown; operational status: not verified; previous executable retained at %s; resolve recovery before retrying", latest.Version, err, rollbackErr, filepath.Join(directory, clientRecoveryName))
 		}
-		return fmt.Errorf("post-upgrade diagnostics failed and the prior executable was restored: %w", err)
+		return fmt.Errorf("post-upgrade diagnostics failed for %s and the prior executable was restored: %w; final installed version: %s; operational status: rollback completed, but rerun 'tendril-mcp diagnose' before use", latest.Version, err, installedVersion)
 	}
 	if err := os.Remove(filepath.Join(directory, clientJournalName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("upgrade verified but could not clear the recovery record; prior executable remains at %s: %w", filepath.Join(directory, clientRecoveryName), err)
@@ -291,9 +380,27 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 	if err := syncDirectory(directory); err != nil {
 		return fmt.Errorf("upgrade verified but could not sync the installation directory: %w", err)
 	}
-	fmt.Fprintf(out, "tendril-mcp upgrade completed: %s. Existing sessions were not terminated; restart them to use the new executable.\n", latest.Version)
+	fmt.Fprintf(out, "tendril-mcp upgrade completed: %s.\nFinal installed version: %s\nOperational status: verified against connection %s and MCP initialize/tools/list.\nExisting sessions were not terminated; restart them to use the new executable.\n", latest.Version, latest.Version, selection.Name)
 	fmt.Fprintf(out, "Previous executable retained at %s.\n", filepath.Join(directory, clientRecoveryName))
 	return nil
+}
+
+func validateUpgradeConnectionPrerequisites() (pollinatorconfig.Selection, error) {
+	selection, err := loadSelectedConnection(bridgeOptions{})
+	if err != nil {
+		return pollinatorconfig.Selection{}, err
+	}
+	if _, stage, err := configureConnectionTransport(selection); err != nil {
+		return pollinatorconfig.Selection{}, fmt.Errorf("connection %q %s: %w", selection.Name, stage, err)
+	}
+	credentialPath, err := resolveSelectedCredential(selection)
+	if err != nil {
+		return pollinatorconfig.Selection{}, fmt.Errorf("connection %q credential reference: %w", selection.Name, err)
+	}
+	if _, err := mcpclient.LoadCredentialFile(credentialPath); err != nil {
+		return pollinatorconfig.Selection{}, fmt.Errorf("connection %q credential: %w", selection.Name, err)
+	}
+	return selection, nil
 }
 
 func confirmUpgrade(in io.Reader, out io.Writer) error {
