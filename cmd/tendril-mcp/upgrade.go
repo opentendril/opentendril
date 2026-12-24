@@ -204,43 +204,48 @@ func validateClientUpgradeTransaction(executable string) error {
 }
 
 func recoverClientUpgradeOnLaunch(args []string) error {
+	_, err := recoverClientUpgradeOnLaunchWithValidation(args)
+	return err
+}
+
+func recoverClientUpgradeOnLaunchWithValidation(args []string) (bool, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return false, err
 	}
 	journal := filepath.Join(filepath.Dir(executable), clientJournalName)
 	if _, err := os.Lstat(journal); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	if err := validateClientUpgradeTransaction(executable); err != nil {
-		return err
+		return false, err
 	}
 	lock, err := openClientUpgradeLock(executable, false)
 	if err != nil {
-		return fmt.Errorf("interrupted tendril-mcp upgrade has no valid advisory lock: %w", err)
+		return false, fmt.Errorf("interrupted tendril-mcp upgrade has no valid advisory lock: %w", err)
 	}
 	defer lock.Close()
 	owner, active, err := clientUpgradeLockOwner(lock)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if active {
 		if owner == os.Getppid() && expectedClientUpgradeValidation(args, executable) {
-			return nil
+			return len(args) == 0, nil
 		}
-		return errors.New("another tendril-mcp upgrade is already active")
+		return false, errors.New("another tendril-mcp upgrade is already active")
 	}
 	request := &syscall.Flock_t{Type: syscall.F_WRLCK}
 	if err := syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, request); err != nil {
-		return errors.New("another tendril-mcp upgrade is already active")
+		return false, errors.New("another tendril-mcp upgrade is already active")
 	}
 	defer func() {
 		unlock := &syscall.Flock_t{Type: syscall.F_UNLCK}
 		_ = syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, unlock)
 	}()
-	return recoverInterruptedClientUpgrade(executable)
+	return false, recoverInterruptedClientUpgrade(executable)
 }
 
 func clientUpgradeLockOwner(lock *os.File) (int, bool, error) {
@@ -265,6 +270,51 @@ func expectedClientUpgradeValidation(args []string, executable string) bool {
 	return name == "tendril-mcp" || strings.HasPrefix(name, ".tendril-mcp-stage-")
 }
 
+func runMCPUpgradeCompatibilityValidation(ctx context.Context, in io.Reader, out, errOut io.Writer) error {
+	validatedInput, err := validateMCPUpgradeCompatibilityInput(in)
+	if err != nil {
+		return err
+	}
+	return runBridge(ctx, bridgeOptions{}, bytes.NewReader(validatedInput), out, errOut)
+}
+
+func validateMCPUpgradeCompatibilityInput(in io.Reader) ([]byte, error) {
+	scanner := bufio.NewScanner(in)
+	const maxCapacity = 1024 * 1024 * 5 // 5MB matches the Stem MCP stdio scanner
+	scanner.Buffer(make([]byte, 64*1024), maxCapacity)
+	frames := make([][]byte, 0, 2)
+	wantMethods := [...]string{"initialize", "tools/list"}
+	for scanner.Scan() {
+		frame := bytes.TrimSpace(scanner.Bytes())
+		if len(frame) == 0 {
+			continue
+		}
+		if len(frames) == len(wantMethods) {
+			return nil, errors.New("upgrade compatibility validation accepts exactly initialize and tools/list; additional MCP frames are refused")
+		}
+		var request struct {
+			JSONRPC string
+			ID      int
+			Method  string
+		}
+		if err := json.Unmarshal(frame, &request); err != nil {
+			return nil, fmt.Errorf("upgrade compatibility validation received invalid JSON: %w", err)
+		}
+		index := len(frames)
+		if request.JSONRPC != "2.0" || request.ID != index+1 || request.Method != wantMethods[index] {
+			return nil, errors.New("upgrade compatibility validation accepts exactly initialize and tools/list in order; unexpected MCP request refused")
+		}
+		frames = append(frames, append([]byte(nil), frame...))
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read upgrade compatibility validation input: %w", err)
+	}
+	if len(frames) != len(wantMethods) {
+		return nil, errors.New("upgrade compatibility validation requires exactly initialize and tools/list")
+	}
+	return append(bytes.Join(frames, []byte("\n")), '\n'), nil
+}
+
 func ownedByCurrentUser(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == os.Geteuid()
@@ -275,6 +325,10 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 	if err != nil {
 		return err
 	}
+	return runMCPUpgradeEntry(ctx, in, out, errOut, executable, installedInfo, release.NewClient(), confirmUpgrade)
+}
+
+func runMCPUpgradeEntry(ctx context.Context, in io.Reader, out, errOut io.Writer, executable string, installedInfo os.FileInfo, client mcpUpgradeReleaseSource, confirm func(io.Reader, io.Writer) error) error {
 	lock, err := acquireClientUpgradeLock(executable)
 	if err != nil {
 		return err
@@ -282,10 +336,15 @@ func runMCPUpgrade(ctx context.Context, in io.Reader, out, errOut io.Writer) err
 	defer func() {
 		releaseClientUpgradeLock(lock)
 	}()
-	if err := recoverInterruptedClientUpgrade(executable); err != nil {
-		return err
+	journal := filepath.Join(filepath.Dir(executable), clientJournalName)
+	if _, err := os.Lstat(journal); err == nil {
+		if err := recoverInterruptedClientUpgrade(executable); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect tendril-mcp upgrade journal: %w", err)
 	}
-	return runMCPUpgradeWithClient(ctx, in, out, errOut, executable, installedInfo, release.NewClient(), confirmUpgrade)
+	return runMCPUpgradeWithClient(ctx, in, out, errOut, executable, installedInfo, client, confirm)
 }
 
 type mcpUpgradeReleaseSource interface {

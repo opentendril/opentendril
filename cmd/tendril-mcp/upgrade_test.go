@@ -66,7 +66,7 @@ func TestMCPUpgradeLegacyParentTransactionValidationSubprocesses(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	rootCredential := "upgrade-test-root-credential"
-	endpoint := startUpgradeValidationStem(t, rootCredential)
+	endpoint, forwardedFrames := startUpgradeValidationStem(t, rootCredential)
 	configureUpgradeConnection(t, endpoint, rootCredential)
 	configBefore, err := os.ReadFile(pollinatorconfig.ConfigFile())
 	if err != nil {
@@ -126,6 +126,31 @@ func TestMCPUpgradeLegacyParentTransactionValidationSubprocesses(t *testing.T) {
 		t.Fatalf("replacement did not forward both compatibility frames:\n%s\nstderr:\n%s", bridgeOut, bridgeErr)
 	}
 	t.Log("corrected replacement no-argument MCP compatibility subprocess succeeded under the same parent lock")
+	if got := len(forwardedFrames); got != 2 {
+		t.Fatalf("positive compatibility subprocess forwarded %d frames, want 2", got)
+	}
+	for _, test := range []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "unexpected method",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{}}" + "\n" + listFrame + "\n",
+		},
+		{
+			name:  "additional frame",
+			input: initFrame + "\n" + listFrame + "\n" + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{}}" + "\n",
+		},
+	} {
+		before := len(forwardedFrames)
+		_, stderr, err := runUpgradeExecutable(executable, nil, strings.NewReader(test.input))
+		if err == nil || !strings.Contains(stderr, "upgrade compatibility validation") {
+			t.Fatalf("%s compatibility subprocess was not rejected: err=%v stderr=%s", test.name, err, stderr)
+		}
+		if got := len(forwardedFrames); got != before {
+			t.Fatalf("%s compatibility subprocess forwarded frames: before=%d after=%d", test.name, before, got)
+		}
+	}
 	if strings.Contains(diagnoseOut+diagnoseErr+bridgeOut+bridgeErr, rootCredential) {
 		t.Fatal("upgrade validation output leaked the connection credential")
 	}
@@ -278,7 +303,7 @@ func TestMCPUpgradePrerequisitesAreActionableAndReadOnly(t *testing.T) {
 	}
 
 	rootCredential := "upgrade-prerequisite-root"
-	endpoint := startUpgradeValidationStem(t, rootCredential)
+	endpoint, _ := startUpgradeValidationStem(t, rootCredential)
 	configureUpgradeConnection(t, endpoint, rootCredential)
 	credentialPath, err := pollinatorconfig.ResolveCredentialReference("upgrade-test")
 	if err != nil {
@@ -298,6 +323,33 @@ func TestMCPUpgradePrerequisitesAreActionableAndReadOnly(t *testing.T) {
 	}
 	if !bytes.Equal(credentialBefore, credentialAfter) {
 		t.Fatal("checking upgrade prerequisites modified the connection credential")
+	}
+}
+
+func TestMCPUpgradeEntryHealthyInstallationWithoutJournal(t *testing.T) {
+	previousVersion := buildinfo.Version
+	buildinfo.Version = "0.5.9"
+	t.Cleanup(func() { buildinfo.Version = previousVersion })
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(directory, "tendril-mcp")
+	copyUpgradeExecutable(t, os.Args[0], executable)
+	info, err := os.Stat(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeMCPUpgradeRelease{latest: release.Release{Tag: "v0.5.9", Version: "0.5.9"}}
+	var out bytes.Buffer
+	if err := runMCPUpgradeEntry(t.Context(), nil, &out, &out, executable, info, client, nil); err != nil {
+		t.Fatalf("healthy upgrade entry without a journal: %v", err)
+	}
+	if client.downloads != 0 || !strings.Contains(out.String(), "already current") {
+		t.Fatalf("healthy no-journal upgrade entry output=%q downloads=%d", out.String(), client.downloads)
+	}
+	if _, err := os.Lstat(filepath.Join(directory, clientJournalName)); !os.IsNotExist(err) {
+		t.Fatalf("no-journal upgrade entry created or retained a journal: %v", err)
 	}
 }
 
@@ -543,9 +595,10 @@ func configureUpgradeConnection(t *testing.T, endpoint, rootCredential string) {
 	}
 }
 
-func startUpgradeValidationStem(t *testing.T, rootCredential string) string {
+func startUpgradeValidationStem(t *testing.T, rootCredential string) (string, chan struct{}) {
 	t.Helper()
 	owner := os.Getuid() + 1
+	forwardedFrames := make(chan struct{}, 32)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"owner": owner})
@@ -569,6 +622,7 @@ func startUpgradeValidationStem(t *testing.T, rootCredential string) string {
 			http.Error(w, "invalid MCP request", http.StatusBadRequest)
 			return
 		}
+		forwardedFrames <- struct{}{}
 		result := any(map[string]any{"initialized": true})
 		if request.Method == "tools/list" {
 			result = map[string]any{"tools": []any{}}
@@ -581,7 +635,7 @@ func startUpgradeValidationStem(t *testing.T, rootCredential string) string {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return server.URL
+	return server.URL, forwardedFrames
 }
 
 func readTestFile(t *testing.T, path string) string {
