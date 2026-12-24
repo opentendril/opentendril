@@ -99,7 +99,10 @@ func stomaOperations() core.StomaOperations {
 
 	return core.StomaOperations{
 		Run: func(ctx context.Context, spec core.StomaSpec) (core.StomaPassResult, error) {
-			substrateSpec, _ := conductor.ResolveSubstrate(spec.Substrate, substratesConfig)
+			substrateSpec, configured := conductor.ResolveSubstrate(spec.Substrate, substratesConfig)
+			if spec.WorkspaceTarget == core.StomaWorkspaceTargetDelegated && (!configured || substrateSpec == nil) {
+				return core.StomaPassResult{}, fmt.Errorf("delegated stoma execution requires a configured named Substrate")
+			}
 			workspace, err := conductor.ResolveSubstrateWorkspace(spec.Substrate, substrateSpec)
 			if err != nil {
 				return core.StomaPassResult{}, err
@@ -111,11 +114,16 @@ func stomaOperations() core.StomaOperations {
 			}
 
 			result, err := conductor.RunStoma(ctx, conductor.StomaExecution{
-				Workspace: workspace,
-				Command:   spec.Command,
-				Fetches:   fetches,
-				Egress:    spec.Egress,
-				Timeout:   spec.Timeout,
+				Workspace:          workspace,
+				DelegatedWorkspace: spec.WorkspaceTarget == core.StomaWorkspaceTargetDelegated,
+				Substrate:          spec.Substrate,
+				Pollen:             spec.Pollen,
+				ConfiguredBranch:   substrateSpec.Branch,
+				ExpectedHead:       spec.ExpectedHead,
+				Command:            spec.Command,
+				Fetches:            fetches,
+				Egress:             spec.Egress,
+				Timeout:            spec.Timeout,
 			})
 			if err != nil {
 				return core.StomaPassResult{}, err
@@ -210,6 +218,10 @@ func parseStomaArgs(capName string, args []string) (map[string]any, error) {
 			}
 		case "--substrate":
 			err = stringFlag(&i, "substrate")
+		case "--workspace-target":
+			err = stringFlag(&i, "workspaceTarget")
+		case "--expected-head":
+			err = stringFlag(&i, "expectedHead")
 		case "--timeout":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("flag --timeout requires a value (seconds)")
@@ -250,8 +262,10 @@ func parseStomaArgs(capName string, args []string) (map[string]any, error) {
 }
 
 func printStomaUsage() {
-	fmt.Println("Usage: tendril stoma pass --substrate <path|name> [flags] -- <command...>")
+	fmt.Println("Usage: tendril stoma pass --substrate <path|name> [--workspace-target substrate|delegated] [--expected-head <full-git-id>] [flags] -- <command...>")
 	fmt.Println("  --substrate         The absolute path or named substrate key of the target workspace (required)")
+	fmt.Println("  --workspace-target  Use the direct Substrate checkout or the authorized Pollen's existing delegated workspace")
+	fmt.Println("  --expected-head     Required full Git commit ID for delegated workspace execution")
 	fmt.Println("  --timeout N         Execution bound in seconds (default 300, maximum 1800)")
 	fmt.Println("  --json '{...}'      Full JSON input (the generic escape hatch; supports fetch entries)")
 	fmt.Println()

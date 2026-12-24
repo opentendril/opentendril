@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,6 +189,304 @@ func TestRunStomaThreadsPayloadsAndTimeout(t *testing.T) {
 	if gotTimeout != 42*time.Second {
 		t.Fatalf("timeout = %v, want 42s", gotTimeout)
 	}
+}
+
+func addStomaDelegatedWorkspace(t *testing.T, repository, substrate, pollen, head string) string {
+	t.Helper()
+	workspace := filepath.Join(delegatedWorkspaceRoot(), sanitizeWorkspaceComponent(substrate), sanitizeWorkspaceComponent(pollen))
+	if err := os.MkdirAll(filepath.Dir(workspace), 0o755); err != nil {
+		t.Fatalf("create delegated workspace parent: %v", err)
+	}
+	branch := ownedWorkspaceBranchName(pollen)
+	gitIn(t, repository, "worktree", "add", "-q", "-b", branch, workspace, head)
+	if err := RegisterOwnedRef(OwnedRef{
+		Repository: repository, Branch: branch, Purpose: PurposeDelegatedWorkspace,
+		Pollen: pollen, Base: head,
+	}); err != nil {
+		t.Fatalf("register delegated workspace: %v", err)
+	}
+	return workspace
+}
+
+func TestRunStomaDelegatedWorkspaceExistingOnlyExpectedHeadAndLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repository := newSeedRepo(t)
+	head := gitIn(t, repository, "rev-parse", "HEAD")
+	workspace := addStomaDelegatedWorkspace(t, repository, "demo", "pollen-one", head)
+
+	originalRun := runStomaCommandFn
+	t.Cleanup(func() { runStomaCommandFn = originalRun })
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int64
+	runStomaCommandFn = func(_ context.Context, execution StomaExecution, _ []terrarium.FilePayload, _ time.Duration) (StomaResult, error) {
+		calls.Add(1)
+		if execution.Workspace != workspace || !execution.ProtectGitMetadata {
+			t.Errorf("delegated execution = %+v, want the locked owned workspace with Git metadata protected", execution)
+		}
+		close(started)
+		<-release
+		return StomaResult{ExitCode: 0}, nil
+	}
+
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := RunStoma(context.Background(), StomaExecution{
+			Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+			ExpectedHead: head, Command: []string{"true"},
+		})
+		runDone <- err
+	}()
+	<-started
+
+	lockDone := make(chan struct{})
+	go func() {
+		unlock, err := LockWorkspacePortable(context.Background(), workspace)
+		if err != nil {
+			t.Errorf("acquire conflicting workspace lock: %v", err)
+			close(lockDone)
+			return
+		}
+		unlock()
+		close(lockDone)
+	}()
+	select {
+	case <-lockDone:
+		t.Fatal("conflicting workspace operation entered while stoma execution was active")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-runDone; err != nil {
+		t.Fatalf("delegated stoma run: %v", err)
+	}
+	select {
+	case <-lockDone:
+	case <-time.After(time.Second):
+		t.Fatal("conflicting workspace operation stayed blocked after Stoma teardown")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("Terrarium execution calls = %d, want 1", calls.Load())
+	}
+
+	called := calls.Load()
+	for _, test := range []struct {
+		name      string
+		pollen    string
+		expected  string
+		wantError string
+	}{
+		{name: "incorrect expected HEAD", pollen: "pollen-one", expected: strings.Repeat("0", len(head)), wantError: "HEAD changed"},
+		{name: "missing workspace", pollen: "pollen-missing", expected: head, wantError: "absent"},
+		{name: "foreign Pollen cannot select existing workspace", pollen: "pollen-two", expected: head, wantError: "absent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := RunStoma(context.Background(), StomaExecution{
+				Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: test.pollen,
+				ExpectedHead: test.expected, Command: []string{"true"},
+			})
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+	if calls.Load() != called {
+		t.Fatalf("invalid delegated requests reached the Terrarium: calls %d -> %d", called, calls.Load())
+	}
+}
+
+func TestRunStomaDelegatedCancellationReleasesWorkspaceLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repository := newSeedRepo(t)
+	head := gitIn(t, repository, "rev-parse", "HEAD")
+	workspace := addStomaDelegatedWorkspace(t, repository, "demo", "pollen-one", head)
+	originalRun := runStomaCommandFn
+	t.Cleanup(func() { runStomaCommandFn = originalRun })
+	started := make(chan struct{})
+	runStomaCommandFn = func(ctx context.Context, _ StomaExecution, _ []terrarium.FilePayload, _ time.Duration) (StomaResult, error) {
+		close(started)
+		<-ctx.Done()
+		return StomaResult{}, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := RunStoma(ctx, StomaExecution{
+			Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+			ExpectedHead: head, Command: []string{"true"},
+		})
+		runDone <- err
+	}()
+	<-started
+	cancel()
+	if err := <-runDone; err != context.Canceled {
+		t.Fatalf("canceled Stoma error = %v, want context cancellation", err)
+	}
+	unlock, err := LockWorkspacePortable(context.Background(), workspace)
+	if err != nil {
+		t.Fatalf("workspace lock after cancellation: %v", err)
+	}
+	unlock()
+}
+
+func TestStomaBindMountProtectsDelegatedGitMetadata(t *testing.T) {
+	workspace := t.TempDir()
+	gitMetadata := filepath.Join(workspace, ".git")
+	if err := os.WriteFile(gitMetadata, []byte("gitdir: /host/git/worktree\n"), 0o600); err != nil {
+		t.Fatalf("write delegated worktree metadata: %v", err)
+	}
+	mounts, err := stomaBindMounts(StomaExecution{Workspace: workspace, ProtectGitMetadata: true})
+	if err != nil {
+		t.Fatalf("stomaBindMounts: %v", err)
+	}
+	app, foundApp := mountByTarget(mounts, "/app")
+	metadata, foundMetadata := mountByTarget(mounts, "/app/.git")
+	if !foundApp || app.ReadOnly {
+		t.Fatalf("workspace mount = %+v, want writable source workspace", app)
+	}
+	if !foundMetadata || metadata.Source != gitMetadata || !metadata.ReadOnly {
+		t.Fatalf("Git metadata mount = %+v, want read-only %s", metadata, gitMetadata)
+	}
+	if err := os.Remove(gitMetadata); err != nil {
+		t.Fatalf("remove Git metadata fixture: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(workspace, "outside"), gitMetadata); err != nil {
+		t.Fatalf("make symlink fixture: %v", err)
+	}
+	if _, err := stomaBindMounts(StomaExecution{Workspace: workspace, ProtectGitMetadata: true}); err == nil {
+		t.Fatal("symlinked Git metadata was accepted for delegated execution")
+	}
+}
+
+func TestRunStomaRejectsHostTerrariumForDelegatedWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, ".git"), []byte("gitdir: /host/git/worktree\n"), 0o600); err != nil {
+		t.Fatalf("write delegated worktree metadata: %v", err)
+	}
+	t.Setenv(terrariumProviderEnvKey, terrarium.ProviderHost)
+	originalEnsure := ensureSproutImageFn
+	originalProvider := terrariumNewProviderFn
+	t.Cleanup(func() {
+		ensureSproutImageFn = originalEnsure
+		terrariumNewProviderFn = originalProvider
+	})
+	imageBuilt := false
+	providerCreated := false
+	ensureSproutImageFn = func(context.Context, string) error {
+		imageBuilt = true
+		return nil
+	}
+	terrariumNewProviderFn = func(context.Context, string, ...terrarium.ActivationObserver) (terrarium.TerrariumProvider, error) {
+		providerCreated = true
+		return &stubProvider{}, nil
+	}
+	_, err := runStomaCommand(context.Background(), StomaExecution{
+		Workspace: workspace, DelegatedWorkspace: true, ProtectGitMetadata: true,
+		Pollen: "pollen-one", Substrate: "demo", Command: []string{"true"},
+	}, nil, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "isolated Terrarium") {
+		t.Fatalf("delegated host-provider error = %v, want isolated-provider refusal", err)
+	}
+	if imageBuilt || providerCreated {
+		t.Fatalf("delegated host refusal reached image/provider setup: image=%v provider=%v", imageBuilt, providerCreated)
+	}
+}
+
+func TestRunStomaDelegatedWorkspaceThroughIsolatedTerrarium(t *testing.T) {
+	previousHome := os.Getenv("HOME")
+	dockerConfig := os.Getenv("DOCKER_CONFIG")
+	if dockerConfig == "" {
+		dockerConfig = filepath.Join(previousHome, ".docker")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOCKER_CONFIG", dockerConfig)
+	t.Setenv(terrariumProviderEnvKey, terrarium.ProviderDocker)
+	if output, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		t.Skipf("Docker Terrarium integration unavailable: %v (%s)", err, strings.TrimSpace(string(output)))
+	}
+	repository := newSeedRepo(t)
+	head := gitIn(t, repository, "rev-parse", "HEAD")
+	pollenOne := addStomaDelegatedWorkspace(t, repository, "demo", "pollen-one", head)
+	pollenTwo := addStomaDelegatedWorkspace(t, repository, "demo", "pollen-two", head)
+	applyUnlock, err := LockWorkspacePortable(context.Background(), pollenOne)
+	if err != nil {
+		t.Fatalf("lock delegated workspace for patch application: %v", err)
+	}
+	patch := []byte("diff --git a/keep.txt b/keep.txt\n--- a/keep.txt\n+++ b/keep.txt\n@@ -1 +1 @@\n-x\n+verified patch\n")
+	applyResult, err := RunGitApply(context.Background(), GitApplyExecution{
+		Workspace: pollenOne, Substrate: "demo", ExpectedHead: head, Patch: patch,
+	})
+	applyUnlock()
+	if err != nil {
+		t.Fatalf("apply patch to delegated workspace: %v", err)
+	}
+	if len(applyResult.ChangedPaths) != 1 || applyResult.ChangedPaths[0] != "keep.txt" {
+		t.Fatalf("git.apply result = %+v, want keep.txt changed", applyResult)
+	}
+	gitMetadataPath := filepath.Join(pollenOne, ".git")
+	gitMetadataBefore, err := os.ReadFile(gitMetadataPath)
+	if err != nil {
+		t.Fatalf("read Git metadata before execution: %v", err)
+	}
+
+	result, err := RunStoma(context.Background(), StomaExecution{
+		Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+		ExpectedHead: head, Command: []string{"/bin/sh", "-c", `test "$(cat keep.txt)" = "verified patch"; printf 'verified\n' > stoma-result.txt; if printf 'corrupt\n' > .git 2>/dev/null; then exit 41; fi; test -z "${GITHUB_TOKEN:-}" && test -z "${AWS_ACCESS_KEY_ID:-}"`},
+		Timeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("run delegated stoma pass in actual Terrarium: %v", err)
+	}
+	if result.TimedOut || result.ExitCode != 0 {
+		t.Fatalf("actual Terrarium result = %+v, want successful bounded execution", result)
+	}
+	if got, err := os.ReadFile(filepath.Join(pollenOne, "stoma-result.txt")); err != nil || string(got) != "verified\n" {
+		t.Fatalf("delegated workspace result = %q, err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(repository, "stoma-result.txt")); !os.IsNotExist(err) {
+		t.Fatalf("canonical Substrate changed during delegated execution: stat error %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pollenTwo, "stoma-result.txt")); !os.IsNotExist(err) {
+		t.Fatalf("another Pollen workspace changed during delegated execution: stat error %v", err)
+	}
+	gitMetadataAfter, err := os.ReadFile(gitMetadataPath)
+	if err != nil || !bytes.Equal(gitMetadataBefore, gitMetadataAfter) {
+		t.Fatalf("delegated Git metadata changed: before=%q after=%q err=%v", gitMetadataBefore, gitMetadataAfter, err)
+	}
+	status, err := RunGitStatus(context.Background(), GitStatusExecution{Workspace: pollenOne, ConfiguredBranch: "main"})
+	if err != nil {
+		t.Fatalf("governed Git status projection: %v", err)
+	}
+	if status.Clean || status.ChangeCount != 2 || status.Untracked != 1 || len(status.Changes) != 2 {
+		t.Fatalf("governed Git status = %+v, want the applied patch and Stoma-generated file", status)
+	}
+	changePaths := map[string]bool{}
+	for _, change := range status.Changes {
+		changePaths[change.Path] = true
+	}
+	if !changePaths["keep.txt"] || !changePaths["stoma-result.txt"] {
+		t.Fatalf("governed Git status paths = %v, want keep.txt and stoma-result.txt", changePaths)
+	}
+
+	failed, err := RunStoma(context.Background(), StomaExecution{
+		Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+		ExpectedHead: head, Command: []string{"/bin/sh", "-c", "printf 'expected failure\\n' >&2; exit 23"},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil || failed.ExitCode != 23 || !strings.Contains(failed.Stderr, "expected failure") {
+		t.Fatalf("failed command result = %+v, err=%v, want actionable exit-23 evidence", failed, err)
+	}
+	timedOut, err := RunStoma(context.Background(), StomaExecution{
+		Workspace: repository, DelegatedWorkspace: true, Substrate: "demo", Pollen: "pollen-one",
+		ExpectedHead: head, Command: []string{"sleep", "2"}, Timeout: 200 * time.Millisecond,
+	})
+	if err != nil || !timedOut.TimedOut || timedOut.ExitCode != -1 {
+		t.Fatalf("timed-out command result = %+v, err=%v, want bounded timeout evidence", timedOut, err)
+	}
+	unlock, err := LockWorkspacePortable(context.Background(), pollenOne)
+	if err != nil {
+		t.Fatalf("workspace lock after Terrarium timeout: %v", err)
+	}
+	unlock()
 }
 
 func TestFetchEgressPayloadsDeniesUngrantedRedirect(t *testing.T) {

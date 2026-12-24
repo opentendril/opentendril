@@ -2530,7 +2530,11 @@ func TestBehavioralParity_SproutRun(t *testing.T) {
 // TestBehavioralParity_StomaPass extends the zero-business-logic proof to
 // the stoma family.
 func TestBehavioralParity_StomaPass(t *testing.T) {
-	want := core.StomaPassInput{Substrate: "core", Command: []string{"echo", "hello"}, Origin: "parity-origin"}
+	want := core.StomaPassInput{
+		Substrate: "core", WorkspaceTarget: core.StomaWorkspaceTargetDelegated,
+		ExpectedHead: "0123456789abcdef0123456789abcdef01234567",
+		Command:      []string{"echo", "hello"}, Origin: "parity-origin",
+	}
 
 	mock, mux, mcp := newMockParityFixture(t)
 	server := httptest.NewServer(mux)
@@ -2551,7 +2555,7 @@ func TestBehavioralParity_StomaPass(t *testing.T) {
 	// --- REST -----------------------------------------------------------------
 	mock.reset()
 	resp, err := http.Post(server.URL+"/v1/stoma/pass", "application/json",
-		bytes.NewBufferString(`{"substrate":"core","command":["echo","hello"],"origin":"parity-origin"}`))
+		bytes.NewBufferString(`{"substrate":"core","workspaceTarget":"delegated","expectedHead":"0123456789abcdef0123456789abcdef01234567","command":["echo","hello"],"origin":"parity-origin"}`))
 	if err != nil {
 		t.Fatalf("REST stoma.pass: %v", err)
 	}
@@ -2572,7 +2576,7 @@ func TestBehavioralParity_StomaPass(t *testing.T) {
 		} `json:"error"`
 	}
 	mock.reset()
-	mcpResp := mcp.ProcessMCPMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stomaPass","arguments":{"substrate":"core","command":["echo","hello"],"origin":"parity-origin"}}}`))
+	mcpResp := mcp.ProcessMCPMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stomaPass","arguments":{"substrate":"core","workspaceTarget":"delegated","expectedHead":"0123456789abcdef0123456789abcdef01234567","command":["echo","hello"],"origin":"parity-origin"}}}`))
 	if err := json.Unmarshal(mcpResp, &parsed); err != nil {
 		t.Fatalf("parse MCP stoma.pass response: %v", err)
 	}
@@ -2590,7 +2594,7 @@ func TestBehavioralParity_StomaPass(t *testing.T) {
 	if command.capability != core.CapStomaPass {
 		t.Fatalf("CLI subcommand \"pass\" maps to %q, want %q", command.capability, core.CapStomaPass)
 	}
-	input, err := parseStomaArgs(command.capability, []string{"--substrate", "core", "--origin", "parity-origin", "--", "echo", "hello"})
+	input, err := parseStomaArgs(command.capability, []string{"--substrate", "core", "--workspace-target", "delegated", "--expected-head", "0123456789abcdef0123456789abcdef01234567", "--origin", "parity-origin", "--", "echo", "hello"})
 	if err != nil {
 		t.Fatalf("CLI parseStomaArgs: %v", err)
 	}

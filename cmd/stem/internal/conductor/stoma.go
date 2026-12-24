@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	pathpkg "path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -69,6 +71,14 @@ type StomaFetch struct {
 type StomaExecution struct {
 	// Workspace is the resolved local workspace directory mounted at /app.
 	Workspace string
+	// DelegatedWorkspace selects the trusted Pollen's existing owned worktree.
+	// Repository remains the configured canonical checkout used to verify
+	// ownership; it is never mounted for delegated execution.
+	DelegatedWorkspace bool
+	Substrate          string
+	Pollen             string
+	ConfiguredBranch   string
+	ExpectedHead       string
 	// Command is the argv vector executed inside the Terrarium.
 	Command []string
 	// Fetches are the Stem-mediated retrievals delivered before the command
@@ -87,6 +97,10 @@ type StomaExecution struct {
 	// immutable candidate; container-local scratch (/go/pkg/mod, GOCACHE)
 	// stays writable. Ordinary non-Go Stoma workspaces remain read-write.
 	ReadOnlyWorkspace bool
+	// ProtectGitMetadata overlays the workspace's .git entry as a read-only
+	// mount. It is used for delegated workspaces so the writable source mount
+	// cannot alter Git administrative state.
+	ProtectGitMetadata bool
 	// GoVendorMode runs the command against the candidate vendor tree with
 	// GOPROXY=off and no Stem-mediated module fetches.
 	GoVendorMode bool
@@ -274,6 +288,34 @@ func RunStoma(ctx context.Context, execution StomaExecution) (StomaResult, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var unlock func()
+	if execution.DelegatedWorkspace {
+		if strings.TrimSpace(execution.Substrate) == "" || strings.TrimSpace(execution.Pollen) == "" || strings.TrimSpace(execution.ExpectedHead) == "" {
+			return StomaResult{}, fmt.Errorf("delegated stoma execution requires a Substrate, Pollen, and expected HEAD")
+		}
+		workspace, err := ResolveDelegatedWorkspaceWithModeAndDefaultBranch(
+			ctx, execution.Substrate, execution.Workspace, execution.Pollen,
+			ResolvedCredential{}, ExistingDelegatedWorkspaceOnly, execution.ConfiguredBranch,
+		)
+		if err != nil {
+			return StomaResult{}, fmt.Errorf("resolve existing delegated stoma workspace: %w", err)
+		}
+		unlock, err = LockWorkspacePortable(ctx, workspace.Path)
+		if err != nil {
+			return StomaResult{}, fmt.Errorf("lock delegated stoma workspace: %w", err)
+		}
+		defer unlock()
+
+		head, err := runGitCommand(ctx, workspace.Path, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return StomaResult{}, fmt.Errorf("verify delegated stoma workspace HEAD: %w", err)
+		}
+		if !strings.EqualFold(strings.TrimSpace(head), strings.TrimSpace(execution.ExpectedHead)) {
+			return StomaResult{}, fmt.Errorf("delegated stoma workspace HEAD changed: expected %s, found %s", strings.TrimSpace(execution.ExpectedHead), strings.TrimSpace(head))
+		}
+		execution.Workspace = workspace.Path
+		execution.ProtectGitMetadata = true
+	}
 	if strings.TrimSpace(execution.Workspace) == "" {
 		return StomaResult{}, fmt.Errorf("stoma workspace is required")
 	}
@@ -308,11 +350,19 @@ func stomaFetchBounds(populateGoModuleCache bool) (perObjectLimit, aggregateLimi
 // host-side formatters/test runs, so its workspace edits are the point) and
 // in delivering the mediated egress payloads before the command runs.
 func runStomaCommand(ctx context.Context, execution StomaExecution, payloads []terrarium.FilePayload, timeout time.Duration) (StomaResult, error) {
+	mounts, err := stomaBindMounts(execution)
+	if err != nil {
+		return StomaResult{}, err
+	}
+	providerName := resolveTerrariumProviderName(ctx, nil)
+	if execution.DelegatedWorkspace && strings.EqualFold(strings.TrimSpace(providerName), terrarium.ProviderHost) {
+		return StomaResult{}, fmt.Errorf("delegated stoma execution requires an isolated Terrarium provider")
+	}
 	if err := ensureSproutImageFn(ctx, verifierImage); err != nil {
 		return StomaResult{}, fmt.Errorf("build stoma image: %w", err)
 	}
 
-	provider, err := terrariumNewProviderFn(ctx, resolveTerrariumProviderName(ctx, nil))
+	provider, err := terrariumNewProviderFn(ctx, providerName)
 	if err != nil {
 		return StomaResult{}, fmt.Errorf("resolve terrarium provider for stoma: %w", err)
 	}
@@ -329,7 +379,7 @@ func runStomaCommand(ctx context.Context, execution StomaExecution, payloads []t
 		// uses 0:0 so the mount is readable; otherwise the Stem host UID:GID
 		// so workspace writes remain owned by the operator.
 		RunAsUser: terrariumBindMountRunAsUser(),
-		Mounts:    stomaBindMounts(execution),
+		Mounts:    mounts,
 		Files:     payloads,
 	}
 
@@ -364,19 +414,32 @@ func runStomaCommand(ctx context.Context, execution StomaExecution, payloads []t
 	}, nil
 }
 
-func stomaBindMounts(execution StomaExecution) []terrarium.MountSpec {
+func stomaBindMounts(execution StomaExecution) ([]terrarium.MountSpec, error) {
 	mounts := []terrarium.MountSpec{
 		{Source: execution.Workspace, Target: "/app", ReadOnly: execution.ReadOnlyWorkspace},
 	}
+	if execution.ProtectGitMetadata {
+		gitMetadataPath := filepath.Join(execution.Workspace, ".git")
+		info, err := os.Lstat(gitMetadataPath)
+		if err != nil {
+			return nil, fmt.Errorf("inspect delegated workspace Git metadata: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+			return nil, fmt.Errorf("delegated workspace Git metadata must be a regular file or directory")
+		}
+		mounts = append(mounts, terrarium.MountSpec{
+			Source: gitMetadataPath, Target: "/app/.git", ReadOnly: true,
+		})
+	}
 	if execution.SkipHostModuleCache {
-		return mounts
+		return mounts, nil
 	}
 	if modCache, ok := consultHostGoModCache(); ok {
 		mounts = append(mounts, terrarium.MountSpec{
 			Source: modCache, Target: "/go/pkg/mod", ReadOnly: true,
 		})
 	}
-	return mounts
+	return mounts, nil
 }
 
 func stomaCommandEnvironment(execution StomaExecution, populateCache bool) map[string]string {

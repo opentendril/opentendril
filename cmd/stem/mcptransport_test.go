@@ -146,7 +146,10 @@ func invokeMCPTool(t *testing.T, srv *httptest.Server, token string, name string
 
 func TestMCPTransport_CredentialAuthorized(t *testing.T) {
 	srv, secretAlpha, _, _ := setupTestMCPTransport(t)
-	text, isError, err := invokeMCPTool(t, srv, secretAlpha, core.CapStomaPass, map[string]any{"substrate": "core", "command": []string{"ls"}})
+	text, isError, err := invokeMCPTool(t, srv, secretAlpha, core.CapStomaPass, map[string]any{
+		"substrate": "core", "workspaceTarget": core.StomaWorkspaceTargetDelegated,
+		"expectedHead": "0123456789abcdef0123456789abcdef01234567", "command": []string{"ls"},
+	})
 	if err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
@@ -194,7 +197,10 @@ func TestMCPTransport_ConcurrentCallersIsolated(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			text, isError, err := invokeMCPTool(t, srv, secretAlpha, core.CapStomaPass, map[string]any{"substrate": "core", "command": []string{"ls"}})
+			text, isError, err := invokeMCPTool(t, srv, secretAlpha, core.CapStomaPass, map[string]any{
+				"substrate": "core", "workspaceTarget": core.StomaWorkspaceTargetDelegated,
+				"expectedHead": "0123456789abcdef0123456789abcdef01234567", "command": []string{"ls"},
+			})
 			if err != nil || isError {
 				errs <- "alpha failed stoma.pass: " + text
 			}

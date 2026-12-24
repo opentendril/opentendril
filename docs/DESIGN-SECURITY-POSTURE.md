@@ -116,6 +116,21 @@ delegation grant's `egress` allow-list onto the existing isolation seams:
 This keeps the sealed-Sprout invariant intact for the `stoma.pass` operation: a
 Sprout "cannot reach out on its own; external calls are Stem-mediated."
 
+For Pollinator execution, Core requires the explicit `delegated` workspace
+target, the exact authenticated Pollen/operation/Substrate authorization
+witness, a configured named Substrate, and a full expected Git HEAD. The
+Conductor resolves only that Pollen's already-existing owned workspace, checks
+HEAD under its portable lifecycle lock, and retains the lock through command
+completion and Terrarium teardown. Existing uncommitted changes are allowed so
+`git.apply` output can be verified in place; no workspace is created, rotated,
+or replaced by a canonical-checkout fallback. The delegated workspace is the
+only source checkout mounted into the Terrarium. Its writable source mount is
+paired with a nested read-only `.git` mount, so verification may change source
+files without changing Git administrative metadata. Delegated execution also
+refuses the Host provider, which bypasses Terrarium isolation. The result
+returns the delegated target, named Substrate, trusted Pollen, and verified
+HEAD without disclosing a host path. Remote-git execution remains refused.
+
 ## Data-at-rest encryption
 
 OpenTendril applies application-level AES-GCM encryption to sensitive fields before they reach local SQLite storage, ensuring the binary remains CGO-free (no SQLCipher required). 

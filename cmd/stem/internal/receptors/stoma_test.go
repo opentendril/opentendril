@@ -38,6 +38,7 @@ func newStomaTestHandler(t *testing.T, grants []core.DelegationGrant) (*http.Ser
 }
 
 const stomaPassBody = `{"substrate":"core","command":["gofmt","-l","."]}`
+const delegatedStomaPassBody = `{"substrate":"core","workspaceTarget":"delegated","expectedHead":"0123456789abcdef0123456789abcdef01234567","command":["gofmt","-l","."]}`
 
 // TestStomaUnchangedWithoutDelegationMarker is the security-first
 // regression: a request without the delegation marker follows the plain path
@@ -70,7 +71,7 @@ func TestStomaUnchangedWithoutDelegationMarker(t *testing.T) {
 func TestDelegatedStomaDeniedAndAuditedWithoutGrant(t *testing.T) {
 	mux, bus, executed, _ := newStomaTestHandler(t, nil)
 
-	request := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(stomaPassBody))
+	request := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(delegatedStomaPassBody))
 	request.Header.Set(PollenHeader, "local-pollinator")
 	recorder := httptest.NewRecorder()
 	mux.ServeHTTP(recorder, request)
@@ -107,7 +108,7 @@ func TestDelegatedStomaPermittedByMatchingGrant(t *testing.T) {
 	}}
 	mux, bus, executed, lastSpec := newStomaTestHandler(t, grants)
 
-	request := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(stomaPassBody))
+	request := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(delegatedStomaPassBody))
 	request.Header.Set(PollenHeader, "local-pollinator")
 	recorder := httptest.NewRecorder()
 	mux.ServeHTTP(recorder, request)
@@ -120,6 +121,12 @@ func TestDelegatedStomaPermittedByMatchingGrant(t *testing.T) {
 	}
 	if len(lastSpec.Egress) != 1 || lastSpec.Egress[0] != "proxy.golang.org" {
 		t.Fatalf("spec egress = %v, want the matching grant's allow-list", lastSpec.Egress)
+	}
+	if lastSpec.Pollen != "local-pollinator" || lastSpec.WorkspaceTarget != core.StomaWorkspaceTargetDelegated || lastSpec.ExpectedHead != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("spec workspace identity = %+v, want the authorized delegated Pollen and expected HEAD", lastSpec)
+	}
+	if !strings.Contains(recorder.Body.String(), `"workspace":{"target":"delegated","substrate":"core","pollen":"local-pollinator","head":"0123456789abcdef0123456789abcdef01234567"}`) {
+		t.Fatalf("response omitted safe delegated workspace identity: %s", recorder.Body.String())
 	}
 
 	event, found := lastDelegationEvent(bus)
@@ -178,7 +185,8 @@ func TestStomaCallerCannotSupplyEgress(t *testing.T) {
 		t.Fatalf("caller-supplied egress reached the port: %v", lastSpec.Egress)
 	}
 
-	delegated := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(smuggled))
+	delegatedBody := `{"substrate":"core","workspaceTarget":"delegated","expectedHead":"0123456789abcdef0123456789abcdef01234567","command":["true"],"egress":["evil.example.com"],"Egress":["evil.example.com"]}`
+	delegated := httptest.NewRequest(http.MethodPost, "/v1/stoma/pass", strings.NewReader(delegatedBody))
 	delegated.Header.Set(PollenHeader, "local-pollinator")
 	delegatedRecorder := httptest.NewRecorder()
 	mux.ServeHTTP(delegatedRecorder, delegated)

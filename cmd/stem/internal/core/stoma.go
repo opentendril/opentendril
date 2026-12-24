@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -39,6 +40,13 @@ type StomaPassInput struct {
 	// Substrate is the absolute path or named substrate key of the target
 	// workspace.
 	Substrate string `json:"substrate"`
+	// WorkspaceTarget selects the direct Substrate checkout for Botanist calls
+	// or the authenticated Pollen's existing delegated workspace. Pollinator
+	// calls must explicitly select the delegated target.
+	WorkspaceTarget string `json:"workspaceTarget,omitempty"`
+	// ExpectedHead is required when WorkspaceTarget is delegated and binds the
+	// execution to the exact full commit currently checked out there.
+	ExpectedHead string `json:"expectedHead,omitempty"`
 	// Command is the argv vector to execute — one bounded command, executed
 	// directly (never through a shell).
 	Command []string `json:"command"`
@@ -62,11 +70,14 @@ type StomaPassInput struct {
 // StomaSpec is the fully resolved, transport-free execution request
 // handed to the StomaOperations port.
 type StomaSpec struct {
-	Substrate string
-	Command   []string
-	Fetch     []StomaFetchInput
-	Timeout   time.Duration
-	Origin    string
+	Substrate       string
+	WorkspaceTarget string
+	Pollen          string
+	ExpectedHead    string
+	Command         []string
+	Fetch           []StomaFetchInput
+	Timeout         time.Duration
+	Origin          string
 	// Egress is the grant-supplied allow-list bounding Stem-mediated fetches;
 	// empty means deny-all.
 	Egress []string
@@ -74,6 +85,9 @@ type StomaSpec struct {
 
 // StomaPassResult is the outcome of a finished stoma pass.
 type StomaPassResult struct {
+	// Workspace is a safe identity for delegated execution. It deliberately
+	// contains no host filesystem path.
+	Workspace *StomaWorkspaceIdentity `json:"workspace,omitempty"`
 	// Status is "completed" when the command ran to an exit code, or
 	// "timed-out" when the execution bound elapsed first.
 	Status string `json:"status"`
@@ -84,6 +98,15 @@ type StomaPassResult struct {
 	TimedOut bool   `json:"timedOut,omitempty"`
 	// DurationMS is the execution's wall-clock duration in milliseconds.
 	DurationMS int64 `json:"durationMs"`
+}
+
+// StomaWorkspaceIdentity names the verified delegated workspace without
+// disclosing its Stem-local filesystem path.
+type StomaWorkspaceIdentity struct {
+	Target    string `json:"target"`
+	Substrate string `json:"substrate"`
+	Pollen    string `json:"pollen"`
+	Head      string `json:"head"`
 }
 
 // stomaDefaultTimeout bounds a stoma command when the caller does
@@ -128,6 +151,41 @@ func (s *Service) StomaPass(ctx context.Context, in StomaPassInput) (StomaPassRe
 	if strings.TrimSpace(in.Substrate) == "" {
 		return StomaPassResult{}, fmt.Errorf("substrate is required")
 	}
+	substrate := strings.TrimSpace(in.Substrate)
+	pollen := PollenFromContext(ctx)
+	workspaceTarget := strings.TrimSpace(in.WorkspaceTarget)
+	expectedHead := strings.TrimSpace(in.ExpectedHead)
+	if workspaceTarget == "" && pollen == "" {
+		workspaceTarget = StomaWorkspaceTargetSubstrate
+	}
+	if pollen != "" {
+		authorized, ok := AuthorizedDelegationRequestFromContext(ctx)
+		if !ok || authorized.Pollen != pollen || authorized.OperationClass != CapStomaPass || authorized.Substrate != substrate || authorized.Impact != CapabilityImpact(CapStomaPass) {
+			return StomaPassResult{}, fmt.Errorf("stoma.pass requires authorization for the exact Pollen, operation, and Substrate")
+		}
+	}
+	switch workspaceTarget {
+	case StomaWorkspaceTargetSubstrate:
+		if pollen != "" {
+			return StomaPassResult{}, fmt.Errorf("Pollinator stoma.pass requires workspaceTarget %q", StomaWorkspaceTargetDelegated)
+		}
+		if strings.TrimSpace(in.ExpectedHead) != "" {
+			return StomaPassResult{}, fmt.Errorf("expectedHead is only valid for a delegated workspace")
+		}
+	case StomaWorkspaceTargetDelegated:
+		if pollen == "" {
+			return StomaPassResult{}, fmt.Errorf("delegated workspace execution requires an authenticated Pollen")
+		}
+		if filepath.IsAbs(substrate) || strings.ContainsAny(substrate, `/\\`) {
+			return StomaPassResult{}, fmt.Errorf("delegated workspace execution requires a configured named Substrate")
+		}
+		if !isFullGitObjectID(expectedHead) {
+			return StomaPassResult{}, fmt.Errorf("expectedHead must be a full Git object ID for delegated workspace execution")
+		}
+		expectedHead = strings.ToLower(expectedHead)
+	default:
+		return StomaPassResult{}, fmt.Errorf("workspaceTarget must be %q or %q", StomaWorkspaceTargetSubstrate, StomaWorkspaceTargetDelegated)
+	}
 	// Argument tokens pass through verbatim (a token may legitimately carry
 	// whitespace); only the executable token must be non-blank.
 	command := append([]string(nil), in.Command...)
@@ -147,15 +205,33 @@ func (s *Service) StomaPass(ctx context.Context, in StomaPassInput) (StomaPassRe
 	}
 
 	spec := StomaSpec{
-		Substrate: strings.TrimSpace(in.Substrate),
-		Command:   command,
-		Fetch:     append([]StomaFetchInput(nil), in.Fetch...),
-		Timeout:   timeout,
-		Origin:    in.Origin,
-		Egress:    append([]string(nil), in.Egress...),
+		Substrate:       substrate,
+		WorkspaceTarget: workspaceTarget,
+		Pollen:          pollen,
+		ExpectedHead:    expectedHead,
+		Command:         command,
+		Fetch:           append([]StomaFetchInput(nil), in.Fetch...),
+		Timeout:         timeout,
+		Origin:          in.Origin,
+		Egress:          append([]string(nil), in.Egress...),
 	}
-	return s.stoma.Run(ctx, spec)
+	result, err := s.stoma.Run(ctx, spec)
+	if err != nil {
+		return result, err
+	}
+	if workspaceTarget == StomaWorkspaceTargetDelegated {
+		result.Workspace = &StomaWorkspaceIdentity{
+			Target: StomaWorkspaceTargetDelegated, Substrate: substrate,
+			Pollen: pollen, Head: spec.ExpectedHead,
+		}
+	}
+	return result, nil
 }
+
+const (
+	StomaWorkspaceTargetSubstrate = "substrate"
+	StomaWorkspaceTargetDelegated = "delegated"
+)
 
 // stomaCapabilities declares the stoma family's registry entry,
 // bound to this Service's typed method — identical in shape to the other
@@ -168,6 +244,11 @@ func (s *Service) stomaCapabilities() []Capability {
 			Description: "Run one bounded command inside a network-sealed terrarium; external reach only via Stem-mediated fetches bounded by the delegation grant's egress allow-list (deny-all by default).",
 			InputSchema: schemaObject(map[string]any{
 				"substrate": stringProp("The absolute path or named substrate key for the target repository workspace."),
+				"workspaceTarget": map[string]any{
+					"type": "string", "enum": []string{StomaWorkspaceTargetSubstrate, StomaWorkspaceTargetDelegated},
+					"description": "Execution target. Botanist calls default to substrate; Pollinator calls must explicitly select delegated.",
+				},
+				"expectedHead": stringProp("The full current Git commit ID required for delegated workspace execution."),
 				"command": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},

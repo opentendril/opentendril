@@ -265,7 +265,7 @@ func TestAuthorityReadsRemoteGitPostureLive(t *testing.T) {
 
 func TestRemoteGitExecutionDoesNotCallPorts(t *testing.T) {
 	t.Setenv(core.DeploymentPostureEnv, "")
-	var seedRuns, sproutRuns, continuationCalls int
+	var seedRuns, sproutRuns, continuationCalls, stomaRuns int
 	manager, err := session.NewManager(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("session manager: %v", err)
@@ -282,6 +282,12 @@ func TestRemoteGitExecutionDoesNotCallPorts(t *testing.T) {
 			Run: func(context.Context, core.SproutSpec) (core.SproutRunReport, error) {
 				sproutRuns++
 				return core.SproutRunReport{}, nil
+			},
+		}).
+		WithStoma(core.StomaOperations{
+			Run: func(context.Context, core.StomaSpec) (core.StomaPassResult, error) {
+				stomaRuns++
+				return core.StomaPassResult{Status: "completed"}, nil
 			},
 		}).
 		WithContinuationPersistence(core.ContinuationPersistence{
@@ -301,11 +307,14 @@ func TestRemoteGitExecutionDoesNotCallPorts(t *testing.T) {
 	if _, err := svc.SproutRun(context.Background(), core.SproutRunInput{}); err == nil || !strings.Contains(err.Error(), "sprout.grow is unavailable") {
 		t.Fatalf("SproutRun error = %v", err)
 	}
+	if _, err := svc.StomaPass(context.Background(), core.StomaPassInput{Substrate: "repo-a", Command: []string{"true"}}); err == nil || !strings.Contains(err.Error(), "stoma.pass is unavailable") {
+		t.Fatalf("StomaPass error = %v", err)
+	}
 	if _, err := svc.AcceptContinuation(context.Background(), core.ContinuationInput{}); err == nil || !strings.Contains(err.Error(), "phytomer.continue is unavailable") {
 		t.Fatalf("AcceptContinuation error = %v", err)
 	}
-	if seedRuns != 0 || sproutRuns != 0 || continuationCalls != 0 {
-		t.Fatalf("ports called: seed=%d sprout=%d continuation=%d", seedRuns, sproutRuns, continuationCalls)
+	if seedRuns != 0 || sproutRuns != 0 || stomaRuns != 0 || continuationCalls != 0 {
+		t.Fatalf("ports called: seed=%d sprout=%d stoma=%d continuation=%d", seedRuns, sproutRuns, stomaRuns, continuationCalls)
 	}
 
 	plain := core.NewService(manager).WithSeed(core.SeedOperations{
