@@ -1678,6 +1678,23 @@ tendril-mcp upgrade
 The client reports installed/latest stable versions and requires typing
 `upgrade`. Before replacement it verifies the pinned archive and runs the
 existing diagnostics plus read-only MCP initialization and `tools/list` checks.
+When an upgrade is available, it resolves the configured default connection,
+transport, trust material, and credential file before downloading or staging
+the release. If no default is selected, configure one with
+`tendril-mcp connection use <name>` and retry; the installed executable and
+connection state remain unchanged.
+
+During replacement, the transaction retains its advisory lock and recovery
+record while it starts the expected `diagnose` and no-argument compatibility
+checks. A replacement process verifies the kernel-reported lock owner is its
+direct parent before allowing only those validation commands to continue.
+Other invocations and competing upgrades remain refused. If no process owns
+the lock, startup takes the lock exclusively and restores the retained
+executable from an interrupted transaction. A successful upgrade reports the
+final installed version and verified connection/protocol status. A failed
+post-replacement check reports rollback status and the final installed
+version, or identifies retained recovery material if restoration fails.
+
 The previous executable is retained for recovery. Existing MCP sessions are
 not terminated; restart them to use the new executable. Release discovery and
 its private cache are non-blocking and contain release metadata only.

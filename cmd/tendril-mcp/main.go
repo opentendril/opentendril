@@ -23,18 +23,25 @@ type bridgeOptions struct {
 }
 
 func main() {
-	if err := recoverClientUpgradeOnLaunch(); err != nil {
+	compatibilityValidation, err := recoverClientUpgradeOnLaunchWithValidation(os.Args[1:])
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	if len(os.Args) == 1 || (len(os.Args) > 1 && os.Args[1] != "upgrade" && os.Args[1] != "--version") {
 		startReleaseObservation(context.Background())
 	}
-	if err := runCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		if errors.Is(err, errUpgradeDeclined) {
+	var runErr error
+	if compatibilityValidation {
+		runErr = runMCPUpgradeCompatibilityValidation(context.Background(), os.Stdin, os.Stdout, os.Stderr)
+	} else {
+		runErr = runCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
+	if runErr != nil {
+		if errors.Is(runErr, errUpgradeDeclined) {
 			return
 		}
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, runErr)
 		os.Exit(1)
 	}
 }
