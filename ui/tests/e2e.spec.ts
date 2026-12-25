@@ -3971,6 +3971,7 @@ test.describe("lifecycle inventory", () => {
 
     releasePost();
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
     await expect(page.getByTestId("fruit-view-active")).toContainText("Active (0)");
     await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
@@ -4080,6 +4081,7 @@ test.describe("lifecycle inventory", () => {
 
     releaseHeld();
     await expect.poll(() => lifecycleReads).toBe(2);
+    await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
 
@@ -4159,6 +4161,7 @@ test.describe("lifecycle inventory", () => {
     current = { ...current, fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: event }] };
     await page.getByTestId("reconcile-fruit-disposition").click();
     await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
     expect(dispositionCalls).toBe(1);
     expect(lifecycleReads).toBe(3);
@@ -4229,6 +4232,7 @@ test.describe("lifecycle inventory", () => {
 
     await page.getByTestId("reconcile-fruit-disposition").click();
     await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
     expect(dispositionCalls).toBe(1);
     expect(lifecycleReads).toBe(2);

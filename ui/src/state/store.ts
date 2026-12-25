@@ -1625,6 +1625,7 @@ export const useStem = create<StemStore>()((set, get) => {
     inspectDelegatedWorkspace,
     abandonDelegatedWorkspace,
     recordFruitDisposition,
+    reconcileFruitDisposition,
     clearWorkspaceInspection,
     boot: () => {
       const unresolved = get().seedDispatch.phase === "pending" ? null : ambiguousFromStorage();

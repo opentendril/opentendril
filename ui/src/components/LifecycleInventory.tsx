@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStem, type WorkspaceInspection } from "../state/store";
 import type {
   FruitDispositionExpected,
@@ -661,14 +661,21 @@ export function LifecycleInventory() {
   const [fruitFilter, setFruitFilter] = useState<FruitVisibilityFilter>("active");
   const [fruitSelection, setFruitSelection] = useState<FruitDispositionSelection | null>(null);
 
+  const previousFruitOperation = useRef<{ phase: string; fruitId: string } | null>(null);
   useEffect(() => {
+    const previous = previousFruitOperation.current;
     if (
       fruitSelection &&
       fruitOperation?.phase === "successful" &&
-      fruitOperation.fruitId === fruitSelection.fruitId
+      previous &&
+      previous.fruitId === fruitOperation.fruitId &&
+      previous.phase !== "successful"
     ) {
       setFruitSelection(null);
     }
+    previousFruitOperation.current = fruitOperation
+      ? { phase: fruitOperation.phase, fruitId: fruitOperation.fruitId }
+      : null;
   }, [fruitOperation, fruitSelection]);
 
   const fruitItems = inventory?.fruit ?? null;
@@ -880,7 +887,7 @@ export function LifecycleInventory() {
                 </section>
               ))}
             </>
-          )}
+          ) : null}
         </div>
       ) : null}
     </div>
