@@ -12,6 +12,8 @@
 #   bash scripts/install-test.sh
 #
 # Revision history:
+#   2026-12-25 - Assert interrupted-upgrade recovery protects rollback state
+#                with mode 0700 under a permissive umask.
 #   2026-12-23 - Cover posture-aware required health, legacy rollback reports,
 #                and independently verified interrupted recovery.
 #   2026-12-21 - Cover recorded full posture resolution, pre-restart recording,
