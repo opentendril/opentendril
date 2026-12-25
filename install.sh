@@ -35,6 +35,8 @@
 #   sudo sh install.sh --governed-remote-git-upgrade --version <tag>
 #
 # Revision history:
+#   2026-12-25 - Protect the interrupted-upgrade rollback directory with mode
+#                0700 before capturing administrator state.
 #   2026-12-21 - Record full posture before upgrade restart so Stem startup
 #                resolves the intended posture and rollback stays consistent.
 
@@ -956,6 +958,7 @@ verify_pollinator_connectivity() {
 
 capture_upgrade_administration_state() {
   mkdir -p "${workdir}/rollback" || die "failed to create rollback directory"
+  chmod 0700 "${workdir}/rollback" || die "failed to protect rollback directory"
   if fs_exists "$ADMIN_UPGRADE_PATH"; then
     ! fs_is_symlink "$ADMIN_UPGRADE_PATH" && fs_is_file "$ADMIN_UPGRADE_PATH" || die "cannot safely capture existing ${ADMIN_UPGRADE_PATH}"
     [ "$(fs_owner "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_group "$ADMIN_UPGRADE_PATH")" = root ] || die "existing ${ADMIN_UPGRADE_PATH} is not root-controlled"

@@ -12,6 +12,8 @@
 #   bash scripts/install-test.sh
 #
 # Revision history:
+#   2026-12-25 - Assert interrupted-upgrade recovery protects rollback state
+#                with mode 0700 under a permissive umask.
 #   2026-12-23 - Cover posture-aware required health, legacy rollback reports,
 #                and independently verified interrupted recovery.
 #   2026-12-21 - Cover recorded full posture resolution, pre-restart recording,
@@ -5256,9 +5258,11 @@ else
 fi
 chmod 0600 "${recovery_marker}"
 rm -f "${ROOT}/state/fail-rollback-cp"
+recovery_rollback_mode="$(stat -c '%a' "${recovery_transaction}/rollback")"
 run_recovery_installer --recover-upgrade-active
 if [ "${status}" -eq 0 ] \
   && [ ! -e "${recovery_marker}" ] \
+  && [ "${recovery_rollback_mode}" = 700 ] \
   && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
   && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
   pass "corrected interrupted transaction recovers and probes its rollback artifact as tendril"

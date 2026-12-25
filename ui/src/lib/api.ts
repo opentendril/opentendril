@@ -74,6 +74,34 @@ function errorFrameMessage(data: string): string {
   return trimmed;
 }
 
+function upstreamErrorMessage(contentType: string, body: string, fallback: string): string {
+  const trimmed = body.trim();
+  const htmlResponse =
+    /(?:text\/html|application\/xhtml)/i.test(contentType) ||
+    /(?:<!doctype\s+html|<html(?:\s|>)|<head(?:\s|>)|<body(?:\s|>)|<title(?:\s|>))/i.test(
+      trimmed,
+    );
+  if (htmlResponse) return "upstream returned an unreadable error response";
+  if (!trimmed) return fallback.trim() || "Stem request failed";
+
+  if (/json/i.test(contentType)) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        message?: unknown;
+        detail?: unknown;
+      };
+      for (const value of [parsed.error, parsed.message, parsed.detail]) {
+        if (typeof value === "string" && value.trim()) return value.trim();
+      }
+    } catch {
+      // Invalid JSON is not safe application error content.
+    }
+    return "upstream returned an unreadable error response";
+  }
+  return trimmed;
+}
+
 async function request<T>(
   conn: StemConnection,
   path: string,
@@ -88,7 +116,10 @@ async function request<T>(
   const res = await fetch(`${conn.baseUrl}${path}`, { ...init, headers });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new StemApiError(text.trim() || res.statusText, res.status);
+    throw new StemApiError(
+      upstreamErrorMessage(res.headers.get("content-type") ?? "", text, res.statusText),
+      res.status,
+    );
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -318,13 +349,20 @@ export const stemApi = {
     if (response.status === 404) {
       const text = await response.text().catch(() => "");
       throw new NotSeedWatchError(
-        text.trim() || "no seed growth is associated with this phytomer",
+        upstreamErrorMessage(
+          response.headers.get("content-type") ?? "",
+          text,
+          "no seed growth is associated with this phytomer",
+        ),
         response.status,
       );
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      throw new StemApiError(text.trim() || response.statusText, response.status);
+      throw new StemApiError(
+        upstreamErrorMessage(response.headers.get("content-type") ?? "", text, response.statusText),
+        response.status,
+      );
     }
     const contentType = response.headers.get("content-type") ?? "";
     if (!contentType.toLowerCase().includes("text/event-stream")) {
