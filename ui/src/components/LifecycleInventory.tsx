@@ -645,9 +645,12 @@ export function LifecycleInventory() {
   const inspecting = useStem((s) => s.workspaceInspecting);
   const busy = useStem((s) => s.workspaceActionBusy);
   const notice = useStem((s) => s.workspaceNotice);
-  const fruitBusy = useStem((s) => s.fruitDispositionBusy);
-  const fruitNotice = useStem((s) => s.fruitDispositionNotice);
+  const fruitOperation = useStem((s) => s.fruitDispositionOperation);
+  const fruitNotice = fruitOperation;
+  const fruitBusy = fruitOperation?.phase === "pending" || fruitOperation?.phase === "indeterminate";
+  const fruitReconciling = useStem((s) => s.fruitDispositionReconciling);
   const recordFruitDisposition = useStem((s) => s.recordFruitDisposition);
+  const reconcileFruitDisposition = useStem((s) => s.reconcileFruitDisposition);
   const inspectRun = useStem((s) => s.inspectRunWorkspace);
   const reconcileRun = useStem((s) => s.reconcileRunWorkspace);
   const abandonRun = useStem((s) => s.abandonRunWorkspace);
@@ -657,6 +660,16 @@ export function LifecycleInventory() {
   const [open, setOpen] = useState(false);
   const [fruitFilter, setFruitFilter] = useState<FruitVisibilityFilter>("active");
   const [fruitSelection, setFruitSelection] = useState<FruitDispositionSelection | null>(null);
+
+  useEffect(() => {
+    if (
+      fruitSelection &&
+      fruitOperation?.phase === "successful" &&
+      fruitOperation.fruitId === fruitSelection.fruitId
+    ) {
+      setFruitSelection(null);
+    }
+  }, [fruitOperation, fruitSelection]);
 
   const fruitItems = inventory?.fruit ?? null;
   const activeCount = fruitItems ? filterFruitItems(fruitItems, "active").length : 0;
@@ -723,10 +736,18 @@ export function LifecycleInventory() {
             />
           ) : null}
           {status === "error" ? (
-            <p className="lifecycle-unavailable" data-testid="lifecycle-request-error" role="alert">
-              Lifecycle inventory is unavailable. {error}
+            <p
+              className="lifecycle-unavailable"
+              data-testid={inventory ? "lifecycle-stale-inventory" : "lifecycle-request-error"}
+              role="alert"
+            >
+              {inventory
+                ? "Lifecycle refresh failed. Showing previously observed information (stale). "
+                : "Lifecycle inventory is unavailable. "}
+              {error}
             </p>
-          ) : (
+          ) : null}
+          {status !== "error" || inventory ? (
             <>
               <section aria-label="Release availability" data-testid="release-availability">
                 <h2>Release availability</h2>
@@ -752,17 +773,41 @@ export function LifecycleInventory() {
                   {section.source === "fruit" ? (
                     <>
                       {fruitNotice ? (
-                        <p
-                          className={
-                            fruitNotice.kind === "error"
-                              ? "lifecycle-unavailable"
-                              : "lifecycle-notice-ok"
-                          }
-                          data-testid="fruit-action-notice"
-                          role={fruitNotice.kind === "error" ? "alert" : "status"}
-                        >
-                          {fruitNotice.message}
-                        </p>
+                        <>
+                          <p
+                            className={
+                              fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
+                                ? "lifecycle-unavailable"
+                                : "lifecycle-notice-ok"
+                            }
+                            data-testid="fruit-action-notice"
+                            data-phase={fruitNotice.phase}
+                            role={
+                              fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
+                                ? "alert"
+                                : "status"
+                            }
+                          >
+                            {fruitNotice.message}
+                          </p>
+                          {fruitNotice.phase === "indeterminate" ? (
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              data-testid="reconcile-fruit-disposition"
+                              disabled={fruitReconciling}
+                              onClick={() => {
+                                void reconcileFruitDisposition().then((confirmed) => {
+                                  if (confirmed) setFruitSelection(null);
+                                });
+                              }}
+                            >
+                              {fruitReconciling
+                                ? "Checking disposition outcome..."
+                                : "Reconcile disposition outcome"}
+                            </button>
+                          ) : null}
+                        </>
                       ) : null}
                       {fruitCounts ? (
                         <p className="lifecycle-consequences" data-testid="fruit-review-pressure">

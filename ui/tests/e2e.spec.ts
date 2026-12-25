@@ -3879,4 +3879,359 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("lifecycle-fruit-row")).toContainText("keep");
     await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
   });
+
+  test("shows pending disposition, blocks duplicate submission, and applies the authoritative response without rescans", async ({ page }) => {
+    const fruitId = "fruit-disposition-pending";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-disposition-pending",
+      repository: "owner/repo",
+      branch: "feature/disposition",
+      commit: "abc123",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [item];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let fruitReads = 0;
+    let dispositionCalls = 0;
+    let releasePost: () => void = () => {};
+    let signalPost: () => void = () => {};
+    const postStarted = new Promise<void>((resolve) => {
+      signalPost = resolve;
+    });
+    const postGate = new Promise<void>((resolve) => {
+      releasePost = resolve;
+    });
+
+    const backend = await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    page.route("**/v1/fruit", async (route) => {
+      fruitReads += 1;
+      await route.fulfill({
+        status: 200,
+        json: {
+          items: [],
+          counts: { outstanding: 0, unknown: 0, closedUnmerged: 0, merged: 0, total: 0 },
+        },
+      });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      signalPost();
+      await postGate;
+      const body = route.request().postDataJSON() as {
+        disposition: "keep" | "archive";
+        expected: { lastEventId: number };
+      };
+      const visibility = body.disposition === "archive" ? "archived" : "active";
+      const event = {
+        eventId: body.expected.lastEventId + 1,
+        fruitId,
+        previousEventId: body.expected.lastEventId,
+        identity: {
+          producerKind: item.producerKind,
+          producerIdentity: item.producerIdentity,
+          repository: item.repository,
+          branch: item.branch,
+          commit: item.commit,
+        },
+        disposition: body.disposition,
+        visibility,
+        recordedAt: "2026-12-25T00:00:00Z",
+        acknowledgeGitStateUnverified: false,
+        observedReviewState: item.reviewState,
+        observedAt: "2026-12-25T00:00:00Z",
+      };
+      const updated = { ...item, disposition: body.disposition, visibility, dispositionEvent: event };
+      current = { ...current, fruit: [updated] };
+      await route.fulfill({ status: 200, json: { item: updated, event, changed: true } });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("archive-fruit-" + fruitId).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await postStarted;
+
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "pending");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("Recording Archive disposition");
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
+    expect(dispositionCalls).toBe(1);
+
+    releasePost();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (0)");
+    await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
+    expect(lifecycleReads).toBe(1);
+    expect(fruitReads).toBe(0);
+    expect(dispositionCalls).toBe(1);
+    expect(backend.lastSessionsAuthHeader()).toBe("Bearer " + testApiKey);
+  });
+
+  test("preserves successful Fruit and stale inventory across late and failed observations", async ({ page }) => {
+    const fruitId = "fruit-disposition-race";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-disposition-race",
+      repository: "owner/repo",
+      branch: "feature/race",
+      commit: "def456",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [item];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let fruitReads = 0;
+    let dispositionCalls = 0;
+    let holdNextLifecycle = false;
+    let failNextLifecycle = false;
+    let releaseHeld: () => void = () => {};
+    let signalHeld: () => void = () => {};
+    const heldStarted = new Promise<void>((resolve) => {
+      signalHeld = resolve;
+    });
+    const heldGate = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      const snapshot = JSON.parse(JSON.stringify(current)) as LifecycleInventory;
+      if (holdNextLifecycle) {
+        holdNextLifecycle = false;
+        signalHeld();
+        await heldGate;
+      }
+      if (failNextLifecycle) {
+        failNextLifecycle = false;
+        await route.fulfill({
+          status: 504,
+          contentType: "text/html",
+          body: "<!doctype html><html><body><h1>Gateway Timeout</h1>private gateway body</body></html>",
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, json: snapshot });
+    });
+    page.route("**/v1/fruit", async (route) => {
+      fruitReads += 1;
+      await route.fulfill({ status: 200, json: { items: [], counts: { outstanding: 0, unknown: 0, closedUnmerged: 0, merged: 0, total: 0 } } });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      const body = route.request().postDataJSON() as {
+        disposition: "keep" | "archive";
+        expected: { lastEventId: number };
+      };
+      const visibility = body.disposition === "archive" ? "archived" : "active";
+      const event = {
+        eventId: body.expected.lastEventId + 1,
+        fruitId,
+        previousEventId: body.expected.lastEventId,
+        identity: {
+          producerKind: item.producerKind,
+          producerIdentity: item.producerIdentity,
+          repository: item.repository,
+          branch: item.branch,
+          commit: item.commit,
+        },
+        disposition: body.disposition,
+        visibility,
+        recordedAt: "2026-12-25T00:00:00Z",
+        acknowledgeGitStateUnverified: false,
+        observedReviewState: item.reviewState,
+        observedAt: "2026-12-25T00:00:00Z",
+      };
+      const updated = { ...item, disposition: body.disposition, visibility, dispositionEvent: event };
+      current = { ...current, fruit: [updated] };
+      await route.fulfill({ status: 200, json: { item: updated, event, changed: true } });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.getByTestId("lifecycle-toggle").click();
+    holdNextLifecycle = true;
+    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await heldStarted;
+
+    await page.getByTestId("archive-fruit-" + fruitId).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    expect(dispositionCalls).toBe(1);
+
+    releaseHeld();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+
+    failNextLifecycle = true;
+    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await expect(page.getByTestId("lifecycle-stale-inventory")).toContainText("previously observed information (stale)");
+    await expect(page.getByTestId("lifecycle-stale-inventory")).not.toContainText("private gateway body");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    expect(lifecycleReads).toBe(3);
+    expect(fruitReads).toBe(0);
+  });
+
+  test("does not retry after a pre-persistence transport failure or treat unchanged evidence as terminal", async ({ page }) => {
+    const fruitId = "fruit-disposition-before-persist";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-before-persist",
+      repository: "owner/repo",
+      branch: "feature/before",
+      commit: "ghi789",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [item];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let dispositionCalls = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      await route.abort("failed");
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("archive-fruit-" + fruitId).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
+    expect(dispositionCalls).toBe(1);
+
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not establish a terminal outcome");
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
+    expect(dispositionCalls).toBe(1);
+
+    const event = {
+      eventId: 1,
+      fruitId,
+      previousEventId: 0,
+      identity: {
+        producerKind: item.producerKind,
+        producerIdentity: item.producerIdentity,
+        repository: item.repository,
+        branch: item.branch,
+        commit: item.commit,
+      },
+      disposition: "archive",
+      visibility: "archived",
+      recordedAt: "2026-12-25T00:00:00Z",
+      acknowledgeGitStateUnverified: false,
+      observedReviewState: item.reviewState,
+      observedAt: "2026-12-25T00:00:00Z",
+    };
+    current = { ...current, fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: event }] };
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    expect(dispositionCalls).toBe(1);
+    expect(lifecycleReads).toBe(3);
+  });
+
+  test("reconciles a transport failure after persistence from the exact lifecycle event", async ({ page }) => {
+    const fruitId = "fruit-disposition-after-persist";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-after-persist",
+      repository: "owner/repo",
+      branch: "feature/after",
+      commit: "jkl012",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [item];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let dispositionCalls = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      const body = route.request().postDataJSON() as {
+        disposition: "keep" | "archive";
+        expected: { lastEventId: number };
+      };
+      const event = {
+        eventId: body.expected.lastEventId + 1,
+        fruitId,
+        previousEventId: body.expected.lastEventId,
+        identity: {
+          producerKind: item.producerKind,
+          producerIdentity: item.producerIdentity,
+          repository: item.repository,
+          branch: item.branch,
+          commit: item.commit,
+        },
+        disposition: body.disposition,
+        visibility: "archived",
+        recordedAt: "2026-12-25T00:00:00Z",
+        acknowledgeGitStateUnverified: false,
+        observedReviewState: item.reviewState,
+        observedAt: "2026-12-25T00:00:00Z",
+      };
+      current = { ...current, fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: event }] };
+      await route.abort("failed");
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("archive-fruit-" + fruitId).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
+    expect(dispositionCalls).toBe(1);
+
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    expect(dispositionCalls).toBe(1);
+    expect(lifecycleReads).toBe(2);
+  });
+
 });

@@ -985,6 +985,8 @@ export const useStem = create<StemStore>()((set, get) => {
       fruitRequestId += 1;
       set((state) => ({
         lifecycleInventory: applyFruitItemToLifecycle(state.lifecycleInventory, item),
+        lifecycleStatus: state.lifecycleInventory ? "ready" : state.lifecycleStatus,
+        lifecycleError: state.lifecycleInventory ? null : state.lifecycleError,
         fruitInventory: applyFruitItemToInventory(state.fruitInventory, item),
         fruitDispositionOperation: {
           ...operation,
