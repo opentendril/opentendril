@@ -186,8 +186,8 @@ interface StemStore {
   workspaceInspecting: boolean;
   workspaceActionBusy: boolean;
   workspaceNotice: WorkspaceNotice | null;
-  fruitDispositionBusy: boolean;
-  fruitDispositionNotice: WorkspaceNotice | null;
+  fruitDispositionOperation: FruitDispositionOperation | null;
+  fruitDispositionReconciling: boolean;
   // Last successful GET /v1/delegation/pending. Never written from EventBus
   // frames and never stored in browser persistence.
   pendingConfirmations: PendingConfirmation[];
@@ -214,6 +214,7 @@ interface StemStore {
     fruitId: string,
     input: FruitDispositionInput,
   ) => Promise<boolean>;
+  reconcileFruitDisposition: () => Promise<boolean>;
   clearWorkspaceInspection: () => void;
   shutdown: () => void;
   selectSession: (sessionId: string) => void;
