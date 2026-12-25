@@ -120,6 +120,16 @@ export interface WorkspaceNotice {
   message: string;
 }
 
+export type FruitDispositionPhase = "pending" | "successful" | "rejected" | "indeterminate";
+
+export interface FruitDispositionOperation {
+  phase: FruitDispositionPhase;
+  fruitId: string;
+  disposition: FruitDispositionInput["disposition"];
+  expected: FruitDispositionExpected;
+  message: string;
+}
+
 export type PendingStatus = "idle" | "loading" | "ready" | "error";
 export type PendingActionKind = "approve" | "deny";
 
