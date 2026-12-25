@@ -5256,9 +5256,11 @@ else
 fi
 chmod 0600 "${recovery_marker}"
 rm -f "${ROOT}/state/fail-rollback-cp"
+recovery_rollback_mode="$(stat -c '%a' "${recovery_transaction}/rollback")"
 run_recovery_installer --recover-upgrade-active
 if [ "${status}" -eq 0 ] \
   && [ ! -e "${recovery_marker}" ] \
+  && [ "${recovery_rollback_mode}" = 700 ] \
   && [ "$("${HOSTFS}/home/tendril/.local/bin/tendril" --version)" = 'tendril 0.3.12' ] \
   && events_match '^CMD runuser -u tendril -- env -i .* /run/opentendril-version-probe\.'; then
   pass "corrected interrupted transaction recovers and probes its rollback artifact as tendril"

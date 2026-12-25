@@ -956,6 +956,7 @@ verify_pollinator_connectivity() {
 
 capture_upgrade_administration_state() {
   mkdir -p "${workdir}/rollback" || die "failed to create rollback directory"
+  chmod 0700 "${workdir}/rollback" || die "failed to protect rollback directory"
   if fs_exists "$ADMIN_UPGRADE_PATH"; then
     ! fs_is_symlink "$ADMIN_UPGRADE_PATH" && fs_is_file "$ADMIN_UPGRADE_PATH" || die "cannot safely capture existing ${ADMIN_UPGRADE_PATH}"
     [ "$(fs_owner "$ADMIN_UPGRADE_PATH")" = root ] && [ "$(fs_group "$ADMIN_UPGRADE_PATH")" = root ] || die "existing ${ADMIN_UPGRADE_PATH} is not root-controlled"

@@ -754,6 +754,41 @@ export function LifecycleInventory() {
               {error}
             </p>
           ) : null}
+          {fruitNotice ? (
+            <div data-testid="fruit-disposition-feedback">
+              <p
+                className={
+                  fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
+                    ? "lifecycle-unavailable"
+                    : "lifecycle-notice-ok"
+                }
+                data-testid="fruit-action-notice"
+                data-phase={fruitNotice.phase}
+                role={
+                  fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
+                    ? "alert"
+                    : "status"
+                }
+              >
+                {fruitNotice.message}
+              </p>
+              {fruitNotice.phase === "indeterminate" ? (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  data-testid="reconcile-fruit-disposition"
+                  disabled={fruitReconciling}
+                  onClick={() => {
+                    void reconcileFruitDisposition();
+                  }}
+                >
+                  {fruitReconciling
+                    ? "Checking disposition outcome..."
+                    : "Reconcile disposition outcome"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {status !== "error" || inventory ? (
             <>
               <section aria-label="Release availability" data-testid="release-availability">
@@ -779,43 +814,6 @@ export function LifecycleInventory() {
                   <h2>{section.title}</h2>
                   {section.source === "fruit" ? (
                     <>
-                      {fruitNotice ? (
-                        <>
-                          <p
-                            className={
-                              fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
-                                ? "lifecycle-unavailable"
-                                : "lifecycle-notice-ok"
-                            }
-                            data-testid="fruit-action-notice"
-                            data-phase={fruitNotice.phase}
-                            role={
-                              fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
-                                ? "alert"
-                                : "status"
-                            }
-                          >
-                            {fruitNotice.message}
-                          </p>
-                          {fruitNotice.phase === "indeterminate" ? (
-                            <button
-                              type="button"
-                              className="btn-ghost"
-                              data-testid="reconcile-fruit-disposition"
-                              disabled={fruitReconciling}
-                              onClick={() => {
-                                void reconcileFruitDisposition().then((confirmed) => {
-                                  if (confirmed) setFruitSelection(null);
-                                });
-                              }}
-                            >
-                              {fruitReconciling
-                                ? "Checking disposition outcome..."
-                                : "Reconcile disposition outcome"}
-                            </button>
-                          ) : null}
-                        </>
-                      ) : null}
                       {fruitCounts ? (
                         <p className="lifecycle-consequences" data-testid="fruit-review-pressure">
                           All claims review pressure: {fruitCounts.outstanding} outstanding,{" "}

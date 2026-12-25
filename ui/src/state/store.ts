@@ -52,6 +52,7 @@ import type {
 
 const TICKER_LIMIT = 60;
 const ACTIVE_SESSION_KEY = "opentendril.activeSession";
+const UNRESOLVED_FRUIT_DISPOSITION_KEY = "opentendril.unresolvedFruitDisposition";
 const RECENT_SESSION_LIMIT = 10;
 const MAX_BACKGROUND_RUN_REQUESTS = 3;
 const RUN_REFRESH_DEBOUNCE_MS = 250;
@@ -128,6 +129,8 @@ export interface FruitDispositionOperation {
   disposition: FruitDispositionInput["disposition"];
   expected: FruitDispositionExpected;
   message: string;
+  persistedStateConfirmed?: boolean;
+  persistedEventId?: number;
 }
 
 export type PendingStatus = "idle" | "loading" | "ready" | "error";
@@ -434,6 +437,89 @@ function isSeedGrowRequest(value: unknown): value is SeedGrowRequest {
     return false;
   }
   return isOptionalCount(request.maxIterations) && isOptionalCount(request.timeoutSeconds);
+}
+
+function isFruitDispositionExpected(value: unknown): value is FruitDispositionExpected {
+  if (!value || typeof value !== "object") return false;
+  const expected = value as FruitDispositionExpected;
+  return (
+    isNonEmptyString(expected.producerKind) &&
+    isNonEmptyString(expected.producerIdentity) &&
+    isNonEmptyString(expected.repository) &&
+    isNonEmptyString(expected.branch) &&
+    isNonEmptyString(expected.commit) &&
+    ["outstanding", "merged", "closed-unmerged", "unknown"].includes(expected.reviewState) &&
+    (expected.unknownReason === undefined || typeof expected.unknownReason === "string") &&
+    (expected.pullRequest === undefined ||
+      (typeof expected.pullRequest === "number" && Number.isSafeInteger(expected.pullRequest))) &&
+    ["unreviewed", "keep", "archive"].includes(expected.disposition) &&
+    ["active", "archived"].includes(expected.visibility) &&
+    Number.isSafeInteger(expected.lastEventId) &&
+    expected.lastEventId >= 0
+  );
+}
+
+function isUnresolvedFruitDisposition(value: unknown): value is FruitDispositionOperation {
+  if (!value || typeof value !== "object") return false;
+  const operation = value as FruitDispositionOperation;
+  return (
+    (operation.phase === "pending" || operation.phase === "indeterminate") &&
+    isNonEmptyString(operation.fruitId) &&
+    (operation.disposition === "keep" || operation.disposition === "archive") &&
+    isFruitDispositionExpected(operation.expected) &&
+    typeof operation.message === "string" &&
+    (operation.persistedStateConfirmed === undefined ||
+      typeof operation.persistedStateConfirmed === "boolean") &&
+    (operation.persistedEventId === undefined ||
+      (Number.isSafeInteger(operation.persistedEventId) && operation.persistedEventId > 0))
+  );
+}
+
+function readUnresolvedFruitDisposition(): FruitDispositionOperation | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.sessionStorage.getItem(UNRESOLVED_FRUIT_DISPOSITION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isUnresolvedFruitDisposition(parsed)) return null;
+    const persistedStateConfirmed = parsed.persistedStateConfirmed === true;
+    return {
+      ...parsed,
+      phase: "indeterminate",
+      message: persistedStateConfirmed && parsed.persistedEventId
+        ? persistedDispositionMessage(parsed.disposition, parsed.persistedEventId)
+        : "A Fruit disposition request was unresolved when this page reloaded. Reconcile its persisted state before retrying; request attribution cannot be inferred from an unchanged inventory.",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistUnresolvedFruitDisposition(operation: FruitDispositionOperation): boolean {
+  try {
+    if (typeof window === "undefined") return false;
+    window.sessionStorage.setItem(UNRESOLVED_FRUIT_DISPOSITION_KEY, JSON.stringify(operation));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearUnresolvedFruitDisposition() {
+  try {
+    if (typeof window === "undefined") return;
+    window.sessionStorage.removeItem(UNRESOLVED_FRUIT_DISPOSITION_KEY);
+  } catch {
+    // A stale marker after a definite outcome is conservative: reload stays blocked.
+  }
+}
+
+function persistedDispositionMessage(disposition: "keep" | "archive", eventId: number): string {
+  const label = disposition === "archive" ? "Archive" : "Keep";
+  return (
+    `Persisted ${label} state is confirmed at event ${eventId}. HistoryDB has no request correlation key, ` +
+    "so this event does not establish whether the original request committed. The action remains blocked."
+  );
 }
 
 function readUnresolvedSeedRetry(): UnresolvedSeedRetry | null {
@@ -746,33 +832,35 @@ export const useStem = create<StemStore>()((set, get) => {
       if (requestId !== lifecycleRequestId) return;
       set((state) => {
         const operation = state.fruitDispositionOperation;
-        const confirmed =
+        const stateConfirmed =
           operation?.phase === "indeterminate" &&
           dispositionEvidenceMatches(inventory, operation);
-        const observedItem = confirmed
+        const observedItem = stateConfirmed
           ? inventory.fruit?.find((item) => item.fruitId === operation.fruitId)
           : undefined;
         return {
           lifecycleInventory: inventory,
           lifecycleStatus: "ready",
           lifecycleError: null,
-          ...(confirmed && operation && observedItem
+          ...(stateConfirmed && operation && observedItem?.dispositionEvent
             ? {
                 fruitDispositionOperation: {
                   ...operation,
-                  phase: "successful" as const,
-                  message:
-                    "Fruit disposition confirmed by fresh lifecycle evidence (event " +
-                    observedItem.dispositionEvent?.eventId +
-                    "; visibility: " +
-                    observedItem.visibility +
-                    ").",
+                  phase: "indeterminate" as const,
+                  persistedStateConfirmed: true,
+                  persistedEventId: observedItem.dispositionEvent.eventId,
+                  message: persistedDispositionMessage(
+                    operation.disposition,
+                    observedItem.dispositionEvent.eventId,
+                  ),
                 },
                 fruitInventory: applyFruitItemToInventory(state.fruitInventory, observedItem),
               }
             : {}),
         };
       });
+      const operation = get().fruitDispositionOperation;
+      if (operation?.phase === "indeterminate") persistUnresolvedFruitDisposition(operation);
     } catch (err) {
       if (requestId !== lifecycleRequestId) return;
       set({
@@ -972,6 +1060,17 @@ export const useStem = create<StemStore>()((set, get) => {
         (input.disposition === "archive" ? "Archive" : "Keep") +
         " disposition...",
     };
+    if (!persistUnresolvedFruitDisposition(operation)) {
+      set({
+        fruitDispositionOperation: {
+          ...operation,
+          phase: "rejected",
+          message: "Fruit disposition was not sent because its reload guard could not be saved in this browser tab.",
+        },
+        fruitDispositionReconciling: false,
+      });
+      return false;
+    }
     set({ fruitDispositionOperation: operation, fruitDispositionReconciling: false });
 
     try {
@@ -994,20 +1093,22 @@ export const useStem = create<StemStore>()((set, get) => {
           message: dispositionSuccessMessage(result),
         },
       }));
+      clearUnresolvedFruitDisposition();
       return true;
     } catch (err) {
       const detail = workspaceErrorMessage(err);
       const rejected = definiteDispositionRejection(err);
-      set({
-        fruitDispositionOperation: {
-          ...operation,
-          phase: rejected ? "rejected" : "indeterminate",
-          message: rejected
-            ? "Fruit disposition rejected: " + detail
-            : "Fruit disposition outcome is indeterminate. The Stem may have persisted this request. Reconcile against fresh lifecycle evidence before retrying. " +
-              detail,
-        },
-      });
+      const nextOperation: FruitDispositionOperation = {
+        ...operation,
+        phase: rejected ? "rejected" : "indeterminate",
+        message: rejected
+          ? "Fruit disposition rejected: " + detail
+          : "Fruit disposition outcome is indeterminate. The Stem may have persisted this request. Reconcile against fresh lifecycle evidence before retrying. " +
+            detail,
+      };
+      set({ fruitDispositionOperation: nextOperation });
+      if (rejected) clearUnresolvedFruitDisposition();
+      else persistUnresolvedFruitDisposition(nextOperation);
       return false;
     }
   }
@@ -1025,15 +1126,16 @@ export const useStem = create<StemStore>()((set, get) => {
         await stemApi.lifecycleInventory(currentConnection()),
       );
       if (requestId !== lifecycleRequestId) return false;
-      let confirmed = false;
+      let stateConfirmed = false;
       set((state) => {
         const current = state.fruitDispositionOperation;
-        confirmed =
+        stateConfirmed =
           current?.phase === "indeterminate" &&
           dispositionEvidenceMatches(inventory, current);
         const observedItem = current
           ? inventory.fruit?.find((item) => item.fruitId === current.fruitId)
           : undefined;
+        const evidenceEvent = observedItem?.dispositionEvent;
         return {
           lifecycleInventory: inventory,
           lifecycleStatus: "ready",
@@ -1041,31 +1143,34 @@ export const useStem = create<StemStore>()((set, get) => {
           fruitInventory: observedItem
             ? applyFruitItemToInventory(state.fruitInventory, observedItem)
             : state.fruitInventory,
-          ...(confirmed && current && observedItem
+          ...(stateConfirmed && current && evidenceEvent
             ? {
                 fruitDispositionOperation: {
                   ...current,
-                  phase: "successful" as const,
-                  message:
-                    "Fruit disposition confirmed by fresh lifecycle evidence (event " +
-                    observedItem.dispositionEvent?.eventId +
-                    "; visibility: " +
-                    observedItem.visibility +
-                    ").",
+                  phase: "indeterminate" as const,
+                  persistedStateConfirmed: true,
+                  persistedEventId: evidenceEvent.eventId,
+                  message: persistedDispositionMessage(current.disposition, evidenceEvent.eventId),
                 },
               }
-            : !confirmed && current?.phase === "indeterminate"
+            : !stateConfirmed && current?.phase === "indeterminate"
               ? {
                   fruitDispositionOperation: {
                     ...current,
+                    persistedStateConfirmed: false,
+                    persistedEventId: undefined,
                     message:
-                      "A fresh lifecycle observation did not establish a terminal outcome. The submitted request may still commit, so this Fruit action remains blocked. Reconcile again after the request settles.",
+                      "A fresh lifecycle observation did not confirm the requested persisted state. The submitted request may still commit, so this Fruit action remains blocked. Reconcile again after the request settles.",
                   },
                 }
               : {}),
         };
       });
-      return confirmed;
+      const currentOperation = get().fruitDispositionOperation;
+      if (currentOperation?.phase === "indeterminate") {
+        persistUnresolvedFruitDisposition(currentOperation);
+      }
+      return stateConfirmed;
     } catch (err) {
       const detail = workspaceErrorMessage(err);
       if (requestId === lifecycleRequestId) {
@@ -1084,6 +1189,10 @@ export const useStem = create<StemStore>()((set, get) => {
               }
             : {}),
         }));
+        const currentOperation = get().fruitDispositionOperation;
+        if (currentOperation?.phase === "indeterminate") {
+          persistUnresolvedFruitDisposition(currentOperation);
+        }
       }
       return false;
     } finally {
@@ -1610,7 +1719,7 @@ export const useStem = create<StemStore>()((set, get) => {
     workspaceInspecting: false,
     workspaceActionBusy: false,
     workspaceNotice: null,
-    fruitDispositionOperation: null,
+    fruitDispositionOperation: readUnresolvedFruitDisposition(),
     fruitDispositionReconciling: false,
     pendingConfirmations: [],
     pendingStatus: "idle",
@@ -1629,9 +1738,16 @@ export const useStem = create<StemStore>()((set, get) => {
     clearWorkspaceInspection,
     boot: () => {
       const unresolved = get().seedDispatch.phase === "pending" ? null : ambiguousFromStorage();
+      const unresolvedFruitDisposition =
+        get().fruitDispositionOperation?.phase === "pending"
+          ? null
+          : readUnresolvedFruitDisposition();
       set({
         dispatchReady: true,
         ...(unresolved ? { seedDispatch: unresolved } : {}),
+        ...(unresolvedFruitDisposition
+          ? { fruitDispositionOperation: unresolvedFruitDisposition }
+          : {}),
       });
       startPendingObservation();
       void loadLifecycleInventory();

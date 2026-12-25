@@ -4136,7 +4136,7 @@ test.describe("lifecycle inventory", () => {
     expect(dispositionCalls).toBe(1);
 
     await page.getByTestId("reconcile-fruit-disposition").click();
-    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not establish a terminal outcome");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not confirm the requested persisted state");
     await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
     expect(dispositionCalls).toBe(1);
 
@@ -4158,13 +4158,36 @@ test.describe("lifecycle inventory", () => {
       observedReviewState: item.reviewState,
       observedAt: "2026-12-25T00:00:00Z",
     };
+    const unrelatedCursorEvent = { ...event, previousEventId: 9 };
+    current = {
+      ...current,
+      fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: unrelatedCursorEvent }],
+    };
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not confirm the requested persisted state");
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+
+    const wrongClaimEvent = {
+      ...event,
+      identity: { ...event.identity, branch: "feature/not-this-claim" },
+    };
+    current = {
+      ...current,
+      fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: wrongClaimEvent }],
+    };
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not confirm the requested persisted state");
+
     current = { ...current, fruit: [{ ...item, disposition: "archive", visibility: "archived", dispositionEvent: event }] };
     await page.getByTestId("reconcile-fruit-disposition").click();
-    await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("Persisted Archive state is confirmed at event 1");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("does not establish whether the original request committed");
     await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    await expect(page.getByTestId("keep-fruit-" + fruitId)).toBeDisabled();
     expect(dispositionCalls).toBe(1);
-    expect(lifecycleReads).toBe(3);
+    expect(lifecycleReads).toBe(5);
   });
 
   test("reconciles a transport failure after persistence from the exact lifecycle event", async ({ page }) => {
@@ -4199,7 +4222,7 @@ test.describe("lifecycle inventory", () => {
         expected: { lastEventId: number };
       };
       const event = {
-        eventId: body.expected.lastEventId + 1,
+        eventId: body.expected.lastEventId + 13,
         fruitId,
         previousEventId: body.expected.lastEventId,
         identity: {
@@ -4231,11 +4254,102 @@ test.describe("lifecycle inventory", () => {
     expect(dispositionCalls).toBe(1);
 
     await page.getByTestId("reconcile-fruit-disposition").click();
-    await expect(page.getByTestId("fruit-action-notice")).toContainText("confirmed by fresh lifecycle evidence");
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("Persisted Archive state is confirmed at event 13");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("does not establish whether the original request committed");
     await page.getByTestId("fruit-view-archived").click();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
+    await expect(page.getByTestId("keep-fruit-" + fruitId)).toBeDisabled();
     expect(dispositionCalls).toBe(1);
     expect(lifecycleReads).toBe(2);
+  });
+
+  test("keeps an unresolved disposition blocked across reload and shows feedback without inventory", async ({ page }) => {
+    const fruitId = "fruit-disposition-reload";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-disposition-reload",
+      repository: "owner/repo",
+      branch: "feature/reload",
+      commit: "reload123",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [item];
+    let lifecycleReads = 0;
+    let lifecycleUnavailable = false;
+    let dispositionCalls = 0;
+    let releasePost: () => void = () => {};
+    let signalPost: () => void = () => {};
+    const postStarted = new Promise<void>((resolve) => {
+      signalPost = resolve;
+    });
+    const postGate = new Promise<void>((resolve) => {
+      releasePost = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (lifecycleUnavailable) {
+        await route.fulfill({
+          status: 503,
+          contentType: "text/html",
+          body: "<!doctype html><html><body>private unavailable response</body></html>",
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      signalPost();
+      await postGate;
+      try {
+        await route.abort("failed");
+      } catch {
+        // Reload may already have cancelled the in-flight browser request.
+      }
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.getByTestId("lifecycle-toggle").click();
+    await page.getByTestId("archive-fruit-" + fruitId).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await postStarted;
+    await expect.poll(async () =>
+      page.evaluate(() => window.sessionStorage.getItem("opentendril.unresolvedFruitDisposition")),
+    ).not.toBeNull();
+
+    lifecycleUnavailable = true;
+    await page.reload();
+    releasePost();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await page.getByTestId("lifecycle-toggle").click();
+    await expect(page.getByTestId("lifecycle-request-error")).toBeVisible();
+    await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("unresolved when this page reloaded");
+    await expect(page.locator('[aria-label="Fruit"]')).toHaveCount(0);
+    await expect(page.getByTestId("fruit-action-notice")).not.toContainText("private unavailable response");
+
+    lifecycleUnavailable = false;
+    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await expect.poll(() => lifecycleReads).toBe(3);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toBeVisible();
+    await expect(page.getByTestId("archive-fruit-" + fruitId)).toBeDisabled();
+    await expect(page.getByTestId("keep-fruit-" + fruitId)).toBeDisabled();
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("did not confirm the requested persisted state");
+    await expect(page.getByTestId("archive-fruit-" + fruitId)).toBeDisabled();
+    expect(dispositionCalls).toBe(1);
+    expect(lifecycleReads).toBe(4);
   });
 
 });
