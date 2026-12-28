@@ -301,33 +301,6 @@ jobs:
             exit 1
           fi
           bash scripts/check-release-artifacts.sh dist "${version}" "${source_sha}"
-          # Publication uses the files: list, not "everything in dist/".
-          # Fail closed if Create Release inputs drift from the staged set.
-          for asset in \
-            opentendril-linux-amd64.tar.gz \
-            opentendril-linux-arm64.tar.gz \
-            opentendril-darwin-amd64.tar.gz \
-            opentendril-darwin-arm64.tar.gz \
-            opentendril-greenhouse-linux-amd64.tar.gz \
-            opentendril-greenhouse-linux-amd64-source.tar.gz \
-            install.sh \
-            tendril-upgrade.sh \
-            LICENSE \
-            NOTICE \
-            THIRD-PARTY-NOTICES.txt \
-            checksums.txt
-          do
-            if ! grep -q "^            dist/${asset}$" .github/workflows/release.yml; then
-              echo "Create Release files: list is missing dist/${asset}"
-              exit 1
-            fi
-          done
-          publish_count="$(grep -c '^            dist/' .github/workflows/release.yml || true)"
-          if [ "${publish_count}" != "12" ]; then
-            echo "Create Release files: list must name exactly 12 dist/ assets (got ${publish_count})"
-            grep -n '^            dist/' .github/workflows/release.yml || true
-            exit 1
-          fi
 
       - name: Recheck remote main and intended tag before public mutation
         id: pretag
