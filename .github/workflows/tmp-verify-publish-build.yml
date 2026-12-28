@@ -73,10 +73,12 @@ jobs:
               else:
                   break
           script = "\n".join(body) + "\n"
-          script = script.replace("${{ needs.bind.outputs.source-sha }}", source_sha)
-          script = script.replace("${{ needs.bind.outputs.version }}", version)
-          script = script.replace("${{ github.repository }}", repo_slug)
-          if "${{" in script:
+          open_expr = "$" + "{{"
+          close_expr = "}" + "}"
+          script = script.replace(f"{open_expr} needs.bind.outputs.source-sha {close_expr}", source_sha)
+          script = script.replace(f"{open_expr} needs.bind.outputs.version {close_expr}", version)
+          script = script.replace(f"{open_expr} github.repository {close_expr}", repo_slug)
+          if open_expr in script:
               raise SystemExit("Unresolved GitHub Actions expression remained in extracted step")
           pathlib.Path(out_path).write_text(script, encoding="utf-8")
           print(f"Extracted {len(body)} lines from Build platform archives step.")
