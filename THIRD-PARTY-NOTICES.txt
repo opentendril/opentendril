@@ -14,11 +14,12 @@ Historical note: Earlier MIT-licensed OpenTendril releases (v0.3.0 through
 v0.5.11) were built without selective grammar build tags and embedded the full
 default grammar registry of `github.com/odvcencio/gotreesitter` v0.36.0. Those
 historical releases remain unchanged under their original tags and release
-assets; see `docs/development-process/licensing-transition.md` for details.
+assets.
 
 ------------------------------------------------------------------------
-Go standard library (go1.26.8)
+Go standard library (go1.26.12 release toolchain; ci.yml and build-release-candidate.sh)
 License: BSD-3-Clause (with Go PATENTS grant)
+Note: Also covers vendored stdlib packages under golang.org/x/{crypto,net,sys,text}.
 ------------------------------------------------------------------------
 
 --- LICENSE ---

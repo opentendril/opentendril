@@ -894,7 +894,8 @@ stage_greenhouse_context() {
   "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/notices" </dev/null
   "$CP_BIN" -a "${REPO}/ui/Dockerfile" "${REPO}/ui/package.json" "${REPO}/ui/package-lock.json" \
     "${REPO}/ui/tsconfig.json" "${REPO}/ui/vite.config.ts" "${REPO}/ui/index.html" \
-    "${REPO}/ui/THIRD-PARTY-NOTICES.txt" "${REPO}/ui/CORRESPONDING-SOURCE.txt" "$stage/"
+    "${REPO}/ui/THIRD-PARTY-NOTICES.txt" "${REPO}/ui/UPSTREAM-OS-LICENSES.txt" \
+    "${REPO}/ui/CORRESPONDING-SOURCE.txt" "$stage/"
   "$CP_BIN" -a "${REPO}/ui/src" "${REPO}/ui/nginx" "$stage/"
   "$CP_BIN" -a "${REPO}/LICENSE" "${REPO}/NOTICE" "${stage}/notices/"
   "$CHOWN_BIN" -R "${STEM_USER}:${STEM_USER}" "$stage"

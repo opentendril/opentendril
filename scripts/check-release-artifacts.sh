@@ -134,6 +134,7 @@ try:
                 "usr/share/licenses/opentendril/LICENSE",
                 "usr/share/licenses/opentendril/NOTICE",
                 "usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt",
+                "usr/share/licenses/opentendril/UPSTREAM-OS-LICENSES.txt",
                 "usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt",
                 "usr/share/licenses/opentendril/alpine-packages.txt",
             }

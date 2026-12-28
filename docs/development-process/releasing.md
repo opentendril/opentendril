@@ -229,13 +229,10 @@ bridge. They are not interchangeable.
 
 `opentendril-greenhouse-linux-amd64.tar.gz` is a Docker-save image archive for
 the containerized Greenhouse web UI, built from digest-pinned base images with
-`/usr/share/licenses/opentendril/{LICENSE,NOTICE,THIRD-PARTY-NOTICES-UI.txt,CORRESPONDING-SOURCE.txt,alpine-packages.txt}`.
+`/usr/share/licenses/opentendril/{LICENSE,NOTICE,THIRD-PARTY-NOTICES-UI.txt,UPSTREAM-OS-LICENSES.txt,CORRESPONDING-SOURCE.txt,alpine-packages.txt}`.
 
 `checksums.txt` covers all ten payload assets. Releases remain GitHub Release
 asset distributions and do not publish to GHCR.
-
-See [Apache License 2.0 transition plan](licensing-transition.md) for the
-historical MIT release record, remediation plan, and coordinated website update.
 
 ## Post-publication verification
 

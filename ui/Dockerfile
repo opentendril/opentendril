@@ -50,17 +50,19 @@ COPY --from=build /app/dist /usr/share/nginx/html
 COPY --from=root LICENSE /usr/share/licenses/opentendril/LICENSE
 COPY --from=root NOTICE /usr/share/licenses/opentendril/NOTICE
 COPY THIRD-PARTY-NOTICES.txt /usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt
+COPY UPSTREAM-OS-LICENSES.txt /usr/share/licenses/opentendril/UPSTREAM-OS-LICENSES.txt
 COPY CORRESPONDING-SOURCE.txt /usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt
 USER 0
 RUN awk -F: ' \
-      BEGIN { print "package\tversion\torigin\tlicense\turl" } \
+      BEGIN { print "package\tversion\torigin\tlicense\turl\tmaintainer" } \
       $1 == "P" { p = substr($0, 3) } \
       $1 == "V" { v = substr($0, 3) } \
       $1 == "o" { o = substr($0, 3) } \
       $1 == "L" { l = substr($0, 3) } \
       $1 == "U" { u = substr($0, 3) } \
-      /^$/ { if (p != "") printf "%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u; p = v = o = l = u = "" } \
-      END { if (p != "") printf "%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u } \
+      $1 == "m" { m = substr($0, 3) } \
+      /^$/ { if (p != "") printf "%s\t%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u, m; p = v = o = l = u = m = "" } \
+      END { if (p != "") printf "%s\t%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u, m } \
     ' /lib/apk/db/installed > /usr/share/licenses/opentendril/alpine-packages.txt \
     && chmod 644 /usr/share/licenses/opentendril/alpine-packages.txt
 USER 101

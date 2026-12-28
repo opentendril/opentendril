@@ -1,5 +1,5 @@
-OpenTendril Greenhouse Corresponding-Source and Base-Image Notice
-=================================================================
+OpenTendril Greenhouse Source, Licence, and Build-Material Manifest
+==================================================================
 
 First-party web UI application:
   OpenTendril Greenhouse static assets under /usr/share/nginx/html are
@@ -13,49 +13,76 @@ First-party web UI application:
   NGINX; it is aggregated with, and not linked into, the base operating-system
   binaries.
 
+  First-party build materials (Dockerfile, package.json, package-lock.json,
+  nginx templates, and src/) live in the OpenTendril repository under ui/ at
+  the Git commit recorded in the org.opencontainers.image.revision image label.
+
 Pinned container base images:
   Build stage (not included in runtime image):
     node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 
-  Runtime base image:
+  Runtime base image (Alpine Linux 3.21.3, nginx 1.27.5):
     nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
 
-Redistributed operating-system packages:
-  This image archive redistributes unmodified Alpine Linux and NGINX packages
-  inherited from the pinned runtime base image above, including packages
-  licensed under GPL-2.0-only, GPL-3.0-or-later, LGPL-2.1-or-later,
-  LGPL-3.0-or-later, MPL-2.0, Apache-2.0, BSD, and MIT terms.
+Included upstream licence and attribution files:
+  - /usr/share/licenses/opentendril/UPSTREAM-OS-LICENSES.txt
+      Full authoritative texts for GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0, and
+      MPL-2.0 covering the copyleft licence families declared by unmodified
+      Alpine Linux packages in this image.
+  - /usr/share/licenses/opentendril/alpine-packages.txt
+      Build-time inventory generated from /lib/apk/db/installed listing exact
+      package, version, origin package, licence expression, upstream URL, and
+      maintainer attribution for every installed OS package.
+  - /usr/share/licenses/nginx/COPYRIGHT
+  - /usr/share/licenses/nginx-module-*/COPYRIGHT
 
-  The exact inventory of every installed package in this image (package name,
-  exact version, origin package, license expression, and upstream URL) is
-  recorded in alpine-packages.txt in this directory, generated at image build
-  time from /lib/apk/db/installed.
+Exact upstream NGINX build materials:
+  Repository: https://github.com/nginx/docker-nginx-unprivileged
+  Commit:     d5fb0119cf5c6a94cba03474ccc841bbe037fa87
+  Version:    1.27.5-alpine (created 2025-06-23T02:05:23.879Z)
+  Dockerfiles:
+    https://raw.githubusercontent.com/nginx/docker-nginx-unprivileged/d5fb0119cf5c6a94cba03474ccc841bbe037fa87/mainline/alpine-slim/Dockerfile
+    https://raw.githubusercontent.com/nginx/docker-nginx-unprivileged/d5fb0119cf5c6a94cba03474ccc841bbe037fa87/mainline/alpine/Dockerfile
+  nginx/pkg-oss build scripts archive (version 1.27.5-1):
+    https://github.com/nginx/pkg-oss/archive/1.27.5-1.tar.gz
+    SHA-512: c773d98b567bd585c17f55702bf3e4c7d82b676bfbde395270e90a704dca3c758dfe0380b3f01770542b4fd9bed1f1149af4ce28bfc54a27a96df6b700ac1745
 
-  Upstream corresponding-source locations:
-  - Alpine Linux package build definitions (aports) and versioned package
-    metadata: https://gitlab.alpinelinux.org/alpine/aports
-  - Alpine Linux release mirrors and source/APK archives:
-    https://dl-cdn.alpinelinux.org/alpine/
-  - NGINX unprivileged Dockerfiles and build scripts:
-    https://github.com/nginx/docker-nginx-unprivileged
-  - NGINX license and module copyright files inside this image:
-    /usr/share/licenses/nginx/COPYRIGHT
-    /usr/share/licenses/nginx-module-*/COPYRIGHT
+Exact Alpine aports build definitions for copyleft OS packages:
+  Every APKBUILD pinned below contains the exact pkgver/pkgrel, build recipe,
+  Alpine patch list, and upstream source tarball sha512sums for the unmodified
+  package version installed in the pinned runtime base image above.
 
-Written offer for corresponding source code:
-  To satisfy applicable GPL-2.0 (Section 3(b)), GPL-3.0 (Section 6(b)), and
-  LGPL-2.1 (Section 6) source-availability obligations for unmodified copyleft
-  operating-system packages redistributed inside the Greenhouse image archive,
-  OpenTendril offers to provide a complete machine-readable copy of the
-  corresponding source code for any such package, for at least three years
-  from the date of distribution, at no more than the reasonable cost of
-  physically performing source distribution.
+  origin             version      aports path              immutable commit
+  -----------------  -----------  -----------------------  ----------------------------------------
+  alpine-baselayout  3.6.8-r1     main/alpine-baselayout   5f0cd7890349e7fe11128478ac506c709805224d
+  apk-tools          2.14.6-r3    main/apk-tools           41847d6ccff08940b5bf1ba0d6005e95897039f9
+  busybox            1.37.0-r12   main/busybox             9c49608930ef6a9936750e9e39edec56b3db9cd5
+  ca-certificates    20241121-r1  main/ca-certificates     707ff77afebd8ef5bd60f3a5dd1b08f8c480f531
+  freetype           2.13.3-r0    main/freetype            9404f86086f8e5c970b156336e71c56828a1e587
+  geoip              1.6.12-r5    main/geoip               fc95c59998285564fbcb0bfb2443898c62e10171
+  gettext            0.22.5-r0    main/gettext             c49ded5d54b708768165f7a99589464cd5c5eeee
+  libgcrypt          1.10.3-r1    main/libgcrypt           40176cc16c5dfa243d502fa9e1f7b9e68ebcad0b
+  libgpg-error       1.51-r0      main/libgpg-error        59a563eec99ff1e59c5cb42ecf7a482be3684a1c
+  libidn2            2.3.7-r0     main/libidn2             1cdcdd0eccbee1f60078417a7aaf83f92f6e6754
+  libunistring       1.2-r0       main/libunistring        c4c67852adc5bc15e278054876bc3c70c321948e
+  musl               1.2.5-r9     main/musl                efd4d5df7be0ea48d98512671f676fc5ceb14899
+  pax-utils          1.3.8-r1     main/pax-utils           398a5aee3025ec8a4d0d761e448dc86ac777fa09
+  xz                 5.6.3-r1     main/xz                  0e019d9722d6d8e51ef4658074b2bc736f60b4dc
+  zstd               1.5.6-r2     main/zstd                5c2ddf18f193dafdd25ae7391d96c7e30766eecd
 
-  To request corresponding source code for a specific release tag, open a
-  request at https://github.com/opentendril/opentendril specifying the
-  OpenTendril release version and the package name/version from
-  alpine-packages.txt.
+  Immutable APKBUILD URL template:
+    https://gitlab.alpinelinux.org/alpine/aports/-/raw/<commit>/<aports-path>/APKBUILD
 
-  Note: The `org.opencontainers.image.licenses` OCI label inherited from the
-  upstream NGINX image describes the upstream Dockerfile repository; each
-  component inside this image remains governed by its own respective license.
+  Associated Alpine patch files live in the same directory at the same commit:
+    https://gitlab.alpinelinux.org/alpine/aports/-/tree/<commit>/<aports-path>
+
+Scope note:
+  OpenTendril does not make a standalone written-offer commitment in this file
+  and does not currently mirror third-party upstream OS source tarballs within
+  this repository or release archive. Instead, this manifest pins immutable
+  build recipes, patch directories, checksums, and bundled licence texts for
+  the exact unmodified base-image packages redistributed with Greenhouse.
+
+  Note: The `org.opencontainers.image.licenses` OCI label describes the
+  first-party OpenTendril web UI; each component inside this image remains
+  governed by its own respective licence.

@@ -116,6 +116,7 @@ exclude_paths=(
   ':!NOTICE'
   ':!THIRD-PARTY-NOTICES.txt'
   ':!ui/THIRD-PARTY-NOTICES.txt'
+  ':!ui/UPSTREAM-OS-LICENSES.txt'
   ':!scripts/check-taxonomy.sh'
   ':!.claude/**'
 )
