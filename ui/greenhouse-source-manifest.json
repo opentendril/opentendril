@@ -203,6 +203,7 @@
         {
           "path": "aports/apk-tools/apk-tools-v2.14.6.tar.gz",
           "urls": [
+            "https://distfiles.alpinelinux.org/distfiles/v3.21/apk-tools-v2.14.6.tar.gz",
             "https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v2.14.6/apk-tools-v2.14.6.tar.gz",
             "https://dev.alpinelinux.org/archive/apk-tools/apk-tools-v2.14.6.tar.gz"
           ],
@@ -811,6 +812,7 @@
         {
           "path": "aports/ca-certificates/ca-certificates-20241121.tar.bz2",
           "urls": [
+            "https://distfiles.alpinelinux.org/distfiles/v3.21/ca-certificates-20241121.tar.bz2",
             "https://gitlab.alpinelinux.org/alpine/ca-certificates/-/archive/20241121/ca-certificates-20241121.tar.bz2",
             "https://dev.alpinelinux.org/archive/ca-certificates/ca-certificates-20241121.tar.bz2"
           ],
