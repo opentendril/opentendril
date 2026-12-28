@@ -2031,7 +2031,7 @@ Avenue Software Corporation for their prior contributions.
 
 ========================================================================
 Origin package: libavif (1.0.4-r0)
-Alpine aports:  None @ None
+Alpine aports:  main/libavif @ b957b6e51ead6a412cb11ecc63a77e3a70edbfd5
 ========================================================================
 
 Archive: libavif-v1.0.4.tar.gz (sha512: 37f0de757180c6414778e688006940395960b316c25192d6beb97a07942aff4bd3b712dec2eff52cd26f5d72c352731442175dfeb90e2e1381133539760142b0)
