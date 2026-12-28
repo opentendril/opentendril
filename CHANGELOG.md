@@ -77,6 +77,19 @@ where versions are cut.
 
 ### Changed
 
+- **Apache License 2.0 transition (first Apache-licensed release pending).**
+  Replaced the root `LICENSE` with unmodified Apache License 2.0
+  (`Copyright (c) 2026 Drew Wolrige`), added `NOTICE` (preserving both MIT and
+  Apache 2.0 notices for `gopkg.in/yaml.v3`) and `THIRD-PARTY-NOTICES.txt`,
+  embedded the full Apache 2.0 text in `install.sh` and
+  `scripts/tendril-upgrade.sh`, packaged licence notices into all platform
+  archives and top-level release assets, switched supported `cmd/stem` build
+  and release pathways to selective `gotreesitter` tags (`python`,
+  `javascript`, `typescript`, `tsx`), and pinned Greenhouse base images by
+  SHA-256 digest with UI notices, corresponding-source written offer, and
+  build-time `alpine-packages.txt`. Previously published releases (`v0.1.0`
+  through `v0.5.11`) remain unchanged under their original MIT License terms;
+  see `docs/development-process/licensing-transition.md`.
 - **Greenhouse run review.** Opening a matured or withered Sprout run puts
   structured observation, the task transcript, and tool activity above the
   fold in the garden column. The decorative garden and Event Pulse move aside;

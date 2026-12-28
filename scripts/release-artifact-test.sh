@@ -49,7 +49,21 @@ config = {
     "rootfs": {"type": "layers", "diff_ids": ["sha256:" + "c" * 64]},
 }
 config_bytes = json.dumps(config, separators=(",", ":")).encode()
-layer_bytes = b"fixture image layer\n"
+layer_buf = io.BytesIO()
+with tarfile.open(fileobj=layer_buf, mode="w:") as layer_tar:
+    if mode != "missing-license":
+        for lname in (
+            "usr/share/licenses/opentendril/LICENSE",
+            "usr/share/licenses/opentendril/NOTICE",
+            "usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt",
+            "usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt",
+            "usr/share/licenses/opentendril/alpine-packages.txt",
+        ):
+            data = f"fixture {lname}\n".encode()
+            linfo = tarfile.TarInfo(lname)
+            linfo.size = len(data)
+            layer_tar.addfile(linfo, io.BytesIO(data))
+layer_bytes = layer_buf.getvalue()
 manifest = {
     "Config": "image-config.json",
     "RepoTags": [tag],
@@ -85,6 +99,9 @@ write_checksums() {
     sha256sum \
       install.sh \
       tendril-upgrade.sh \
+      LICENSE \
+      NOTICE \
+      THIRD-PARTY-NOTICES.txt \
       opentendril-linux-amd64.tar.gz \
       opentendril-linux-arm64.tar.gz \
       opentendril-darwin-amd64.tar.gz \
@@ -99,13 +116,24 @@ reset_fixture() {
   mkdir -p "${dist}"
   printf 'fixture installer\n' > "${dist}/install.sh"
   printf '#!/bin/sh\nexit 0\n' > "${dist}/tendril-upgrade.sh"
+  printf 'fixture license\n' > "${dist}/LICENSE"
+  printf 'fixture notice\n' > "${dist}/NOTICE"
+  printf 'fixture third-party notices\n' > "${dist}/THIRD-PARTY-NOTICES.txt"
+  local staging="${tmp_root}/platform-staging"
+  rm -rf "${staging}"
+  mkdir -p "${staging}"
+  printf 'fixture license\n' > "${staging}/LICENSE"
+  printf 'fixture notice\n' > "${staging}/NOTICE"
+  printf 'fixture third-party notices\n' > "${staging}/THIRD-PARTY-NOTICES.txt"
+  printf 'fixture tendril\n' > "${staging}/tendril"
+  printf 'fixture tendril-mcp\n' > "${staging}/tendril-mcp"
   for archive in \
     opentendril-linux-amd64.tar.gz \
     opentendril-linux-arm64.tar.gz \
     opentendril-darwin-amd64.tar.gz \
     opentendril-darwin-arm64.tar.gz
   do
-    printf 'fixture platform archive: %s\n' "${archive}" > "${dist}/${archive}"
+    tar -C "${staging}" -czf "${dist}/${archive}" LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp
   done
   write_greenhouse_archive
   write_checksums
@@ -142,12 +170,17 @@ reset_fixture
 tail -n 1 "${dist}/checksums.txt" >> "${dist}/checksums.txt"
 expect_failure "duplicate checksum entry is rejected"
 
-for mode in malformed wrong-version wrong-revision multiple-images; do
+for mode in malformed wrong-version wrong-revision multiple-images missing-license; do
   reset_fixture
   write_greenhouse_archive "${mode}"
   write_checksums
   expect_failure "${mode} Greenhouse archive is rejected"
 done
+
+reset_fixture
+tar -C "${tmp_root}/platform-staging" -czf "${dist}/opentendril-linux-amd64.tar.gz" tendril tendril-mcp
+write_checksums
+expect_failure "platform archive missing licence notices is rejected"
 
 echo
 if [ "${failures}" -gt 0 ]; then

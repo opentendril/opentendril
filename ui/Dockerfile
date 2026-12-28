@@ -11,7 +11,7 @@
 # the intended entrypoint — no local Node/npm required.
 
 # ---- Stage 1: build ui/dist ------------------------------------------------
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -23,12 +23,14 @@ RUN npm run build
 # nginxinc/nginx-unprivileged runs as non-root (uid 101), listens on 8080,
 # and keeps pid/cache under /tmp — which lets the container run with a
 # read-only root filesystem (see the `ui` service in docker-compose.yml).
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
 
 ARG OT_VERSION
 ARG OT_REVISION
 
 LABEL org.opencontainers.image.title="OpenTendril Greenhouse" \
+      org.opencontainers.image.description="OpenTendril web UI (Apache-2.0); base OS packages retain upstream licenses (see /usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt)" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${OT_VERSION}" \
       org.opencontainers.image.revision="${OT_REVISION}"
 
@@ -45,5 +47,22 @@ COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --chmod=755 nginx/15-stem-transport.sh /docker-entrypoint.d/15-stem-transport.sh
 COPY --chmod=755 nginx/30-check-bind.sh /docker-entrypoint.d/30-check-bind.sh
 COPY --from=build /app/dist /usr/share/nginx/html
+COPY --from=root LICENSE /usr/share/licenses/opentendril/LICENSE
+COPY --from=root NOTICE /usr/share/licenses/opentendril/NOTICE
+COPY THIRD-PARTY-NOTICES.txt /usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt
+COPY CORRESPONDING-SOURCE.txt /usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt
+USER 0
+RUN awk -F: ' \
+      BEGIN { print "package\tversion\torigin\tlicense\turl" } \
+      $1 == "P" { p = substr($0, 3) } \
+      $1 == "V" { v = substr($0, 3) } \
+      $1 == "o" { o = substr($0, 3) } \
+      $1 == "L" { l = substr($0, 3) } \
+      $1 == "U" { u = substr($0, 3) } \
+      /^$/ { if (p != "") printf "%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u; p = v = o = l = u = "" } \
+      END { if (p != "") printf "%s\t%s\t%s\t%s\t%s\n", p, v, o, l, u } \
+    ' /lib/apk/db/installed > /usr/share/licenses/opentendril/alpine-packages.txt \
+    && chmod 644 /usr/share/licenses/opentendril/alpine-packages.txt
+USER 101
 
 EXPOSE 8080

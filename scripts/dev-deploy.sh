@@ -794,6 +794,7 @@ build_binaries() {
   log "building tendril and tendril-mcp ${version} at ${sha}"
   run_as "$pollinator_user" "$pollinator_home" \
     "$GO_BIN" build -C "$REPO" \
+    -tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx" \
     -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" \
     -o "${BUILD_DIR}/tendril" ./cmd/stem
   run_as "$pollinator_user" "$pollinator_home" \
@@ -890,9 +891,12 @@ install_stem_if_needed() {
 stage_greenhouse_context() {
   local stage=$1
   "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "$stage" </dev/null
+  "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/notices" </dev/null
   "$CP_BIN" -a "${REPO}/ui/Dockerfile" "${REPO}/ui/package.json" "${REPO}/ui/package-lock.json" \
-    "${REPO}/ui/tsconfig.json" "${REPO}/ui/vite.config.ts" "${REPO}/ui/index.html" "$stage/"
+    "${REPO}/ui/tsconfig.json" "${REPO}/ui/vite.config.ts" "${REPO}/ui/index.html" \
+    "${REPO}/ui/THIRD-PARTY-NOTICES.txt" "${REPO}/ui/CORRESPONDING-SOURCE.txt" "$stage/"
   "$CP_BIN" -a "${REPO}/ui/src" "${REPO}/ui/nginx" "$stage/"
+  "$CP_BIN" -a "${REPO}/LICENSE" "${REPO}/NOTICE" "${stage}/notices/"
   "$CHOWN_BIN" -R "${STEM_USER}:${STEM_USER}" "$stage"
   "$CHMOD_BIN" -R u+rX "$stage"
   "$CMP_BIN" -s "${REPO}/ui/Dockerfile" "${stage}/Dockerfile" || fail "staged Dockerfile does not match ui/Dockerfile"
@@ -921,6 +925,7 @@ build_greenhouse_image() {
     --tag "$DEV_TAG" \
     --build-arg "OT_VERSION=${version}" \
     --build-arg "OT_REVISION=${sha}" \
+    --build-context "root=${stage}/notices" \
     --file "${stage}/Dockerfile" \
     "$stage"
   cleanup_stage

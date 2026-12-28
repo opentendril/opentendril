@@ -69,23 +69,29 @@ docker run --rm \
   --entrypoint /bin/sh \
   "$builder_image" -ec '
     mkdir -p /tmp/go-tmp
+    stem_tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx"
     for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
       os=${target%/*}
       arch=${target#*/}
       staging="/tmp/staging-${os}-${arch}"
       mkdir -p "$staging"
       GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build \
+        -tags "$stem_tags" \
         -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${CANDIDATE_VERSION}" \
         -o "${staging}/tendril" ./cmd/stem
       GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build \
         -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${CANDIDATE_VERSION}" \
         -o "${staging}/tendril-mcp" ./cmd/tendril-mcp
-      tar -C "$staging" -czf "/out/opentendril-${os}-${arch}.tar.gz" tendril tendril-mcp
+      cp LICENSE NOTICE THIRD-PARTY-NOTICES.txt "$staging/"
+      tar -C "$staging" -czf "/out/opentendril-${os}-${arch}.tar.gz" LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp
     done
   '
 
 cp "${repo_root}/install.sh" "${dist_dir}/install.sh"
 cp "${repo_root}/scripts/tendril-upgrade.sh" "${dist_dir}/tendril-upgrade.sh"
+cp "${repo_root}/LICENSE" "${dist_dir}/LICENSE"
+cp "${repo_root}/NOTICE" "${dist_dir}/NOTICE"
+cp "${repo_root}/THIRD-PARTY-NOTICES.txt" "${dist_dir}/THIRD-PARTY-NOTICES.txt"
 
 image="opentendril-greenhouse:${candidate_version}"
 greenhouse_archive="${dist_dir}/opentendril-greenhouse-linux-amd64.tar.gz"
@@ -98,6 +104,7 @@ BUILDX_CONFIG="$buildx_config" docker buildx build \
   --tag "$image" \
   --build-arg "OT_VERSION=${candidate_version}" \
   --build-arg "OT_REVISION=${source_sha}" \
+  --build-context "root=${repo_root}" \
   --file "${repo_root}/ui/Dockerfile" \
   "${repo_root}/ui"
 expected_metadata="linux/amd64|${candidate_version}|${source_sha}"
@@ -124,6 +131,9 @@ fi
     opentendril-greenhouse-linux-amd64.tar.gz \
     install.sh \
     tendril-upgrade.sh \
+    LICENSE \
+    NOTICE \
+    THIRD-PARTY-NOTICES.txt \
     > checksums.txt
 )
 

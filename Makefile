@@ -10,6 +10,7 @@ ifeq ($(strip $(STEM_VERSION)),)
 $(error canonical VERSION is missing or empty)
 endif
 BUILD_VERSION := $(STEM_VERSION)+dev
+STEM_BUILD_TAGS := grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx
 GO_LDFLAGS := -s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=$(BUILD_VERSION)
 STEM_DIR := cmd/stem
 DIST_DIR := cmd/stem/dist
@@ -17,7 +18,7 @@ MCP_CLIENT_DIR := cmd/tendril-mcp
 
 stem: ## Build the tendril binary (does not install it)
 	@echo "🌱 Building the Stem version $(BUILD_VERSION) for $$(go env GOOS)/$$(go env GOARCH)..."
-	@cd $(STEM_DIR) && go build -ldflags="$(GO_LDFLAGS)" -o tendril .
+	@cd $(STEM_DIR) && go build -tags "$(STEM_BUILD_TAGS)" -ldflags="$(GO_LDFLAGS)" -o tendril .
 	@echo ""
 	@echo "✅ Built: $(STEM_DIR)/tendril"
 	@echo "   Nothing has been installed. Choose where it goes:"
@@ -59,10 +60,10 @@ install-mcp-client: mcp-client ## Build, then install only tendril-mcp to your o
 
 stem-all: ## Cross-compile Stem for linux and macOS
 	mkdir -p $(DIST_DIR)
-	cd $(STEM_DIR) && GOOS=linux GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-linux-amd64 .
-	cd $(STEM_DIR) && GOOS=linux GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-linux-arm64 .
-	cd $(STEM_DIR) && GOOS=darwin GOARCH=amd64 go build -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-darwin-amd64 .
-	cd $(STEM_DIR) && GOOS=darwin GOARCH=arm64 go build -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-darwin-arm64 .
+	cd $(STEM_DIR) && GOOS=linux GOARCH=amd64 go build -tags "$(STEM_BUILD_TAGS)" -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-linux-amd64 .
+	cd $(STEM_DIR) && GOOS=linux GOARCH=arm64 go build -tags "$(STEM_BUILD_TAGS)" -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-linux-arm64 .
+	cd $(STEM_DIR) && GOOS=darwin GOARCH=amd64 go build -tags "$(STEM_BUILD_TAGS)" -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-darwin-amd64 .
+	cd $(STEM_DIR) && GOOS=darwin GOARCH=arm64 go build -tags "$(STEM_BUILD_TAGS)" -ldflags="$(GO_LDFLAGS)" -o dist/tendril-$(STEM_VERSION)-darwin-arm64 .
 	@echo "✅ Binaries in $(DIST_DIR)/"
 	@ls -lh $(DIST_DIR)/
 
@@ -72,7 +73,7 @@ build: ## Build all containers
 	docker compose build
 
 up: ## Start the Go Stem orchestrator locally
-	go run ./cmd/stem serve
+	go run -tags "$(STEM_BUILD_TAGS)" ./cmd/stem serve
 
 down: ## Stop all services
 	docker compose down

@@ -6,8 +6,10 @@
 
 .PHONY: build clean
 
+STEM_BUILD_TAGS := grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx
+
 build:
-	go build -o tendril-cli .
+	go build -tags "$(STEM_BUILD_TAGS)" -o tendril-cli .
 
 clean:
 	rm -f tendril-cli

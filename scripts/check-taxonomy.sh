@@ -111,6 +111,11 @@ exclude_paths=(
   ':!**/taxonomy-canonical.md'
   ':!HISTORY.md'
   ':!.mailmap'
+  # Verbatim licence and attribution material must remain unchanged.
+  ':!LICENSE'
+  ':!NOTICE'
+  ':!THIRD-PARTY-NOTICES.txt'
+  ':!ui/THIRD-PARTY-NOTICES.txt'
   ':!scripts/check-taxonomy.sh'
   ':!.claude/**'
 )

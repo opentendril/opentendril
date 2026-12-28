@@ -173,3 +173,13 @@ Some files are listed in [`.github/protected-paths`](protected-paths) — the ke
 
 > [!NOTE]
 > **Setting up a Ramet is a different task from setting up a development environment.** The Quick Local Setup above gets you building and testing the code. Running OpenTendril as a governed service — its own principal, credentials no caller can read — is [docs/GUIDE-INSTALL.md](../docs/GUIDE-INSTALL.md).
+
+---
+
+## License for Contributions
+
+Contributions intentionally submitted for inclusion in OpenTendril are licensed
+under Apache License 2.0 in accordance with Section 5 of that licence, unless
+expressly stated otherwise. Contributors must have the necessary rights to
+submit their contributions and must preserve applicable third-party licensing
+and attribution notices.

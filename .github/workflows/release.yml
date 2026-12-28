@@ -98,14 +98,20 @@ jobs:
       #   ./cmd/stem        -> tendril      (full Stem/operator executable)
       #   ./cmd/tendril-mcp -> tendril-mcp  (restricted governed Pollinator bridge)
       # They are not interchangeable and must not be copied or renamed into
-      # each other. Platform archives contain only those two files. Greenhouse
-      # is a separate Docker-save archive built from this bound checkout.
+      # each other. Platform archives contain those two binaries alongside
+      # LICENSE, NOTICE, and THIRD-PARTY-NOTICES.txt. ./cmd/stem is built with
+      # selective gotreesitter grammar tags so only the four MIT grammars used
+      # by Rhizome (python, javascript, typescript, tsx) are embedded.
+      # Greenhouse is a separate Docker-save archive built from this bound checkout.
       #
       # install.sh is staged from the tracked first-party installer. Do not
       # generate or maintain a second installer implementation. The staged
       # bytes must match the tracked file. The root-controlled upgrade entry
-      # point is staged alongside it. checksums.txt covers the four platform
-      # archives, Greenhouse archive, install.sh, and tendril-upgrade.sh.
+      # point is staged alongside it. Top-level LICENSE, NOTICE, and
+      # THIRD-PARTY-NOTICES.txt are staged alongside the standalone scripts.
+      # checksums.txt covers the four platform archives, Greenhouse archive,
+      # install.sh, tendril-upgrade.sh, LICENSE, NOTICE, and
+      # THIRD-PARTY-NOTICES.txt.
       # GitHub Release remains the terminal public distribution surface.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -118,20 +124,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "${source_sha}"
           version="$(bash scripts/release-version.sh current)"
           test "${version}" = "${{ needs.bind.outputs.version }}"
+          stem_tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx"
           mkdir -p dist
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os="${target%/*}"
             arch="${target#*/}"
             staging="dist/staging-${os}-${arch}"
             mkdir -p "${staging}"
-            GOOS="${os}" GOARCH="${arch}" go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril" ./cmd/stem
+            GOOS="${os}" GOARCH="${arch}" go build -tags "${stem_tags}" -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril" ./cmd/stem
             GOOS="${os}" GOARCH="${arch}" go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril-mcp" ./cmd/tendril-mcp
-            tar -C "${staging}" -czf "dist/opentendril-${os}-${arch}.tar.gz" tendril tendril-mcp
+            cp LICENSE NOTICE THIRD-PARTY-NOTICES.txt "${staging}/"
+            tar -C "${staging}" -czf "dist/opentendril-${os}-${arch}.tar.gz" LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp
             rm -rf "${staging}"
           done
           verify_dir="$(mktemp -d)"
           trap 'rm -rf "${verify_dir}"' EXIT
-          go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${verify_dir}/tendril" ./cmd/stem
+          go build -tags "${stem_tags}" -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${verify_dir}/tendril" ./cmd/stem
           go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${verify_dir}/tendril-mcp" ./cmd/tendril-mcp
           test "$("${verify_dir}/tendril" --version)" = "tendril ${version}"
           test "$("${verify_dir}/tendril-mcp" --version)" = "tendril-mcp ${version}"
@@ -145,6 +153,7 @@ jobs:
             --tag "${image}" \
             --build-arg "OT_VERSION=${version}" \
             --build-arg "OT_REVISION=${source_sha}" \
+            --build-context root=. \
             --file ui/Dockerfile \
             ui
           image_metadata="$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "${image}")"
@@ -162,7 +171,7 @@ jobs:
           fi
           echo "Verified Greenhouse image: ${image} (${image_metadata})"
 
-          want="$(printf '%s\n' tendril tendril-mcp)"
+          want="$(printf '%s\n' LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp | sort)"
           for archive in \
             opentendril-linux-amd64.tar.gz \
             opentendril-linux-arm64.tar.gz \
@@ -172,7 +181,7 @@ jobs:
             test -f "dist/${archive}"
             got="$(tar -tzf "dist/${archive}" | sed '/\/$/d' | sort)"
             if [ "${got}" != "${want}" ]; then
-              echo "archive ${archive} contents are not exactly tendril and tendril-mcp:"
+              echo "archive ${archive} contents are not the exact expected binaries and licence notices:"
               printf '%s\n' "${got}"
               exit 1
             fi
@@ -188,6 +197,14 @@ jobs:
             echo "staged tendril-upgrade.sh is not byte-identical to its tracked source"
             exit 1
           fi
+          for notice in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do
+            test -f "${notice}"
+            cp "${notice}" "dist/${notice}"
+            if ! cmp -s "${notice}" "dist/${notice}"; then
+              echo "staged dist/${notice} is not byte-identical to tracked ${notice}"
+              exit 1
+            fi
+          done
           (
             cd dist
             sha256sum \
@@ -198,6 +215,9 @@ jobs:
               opentendril-greenhouse-linux-amd64.tar.gz \
               install.sh \
               tendril-upgrade.sh \
+              LICENSE \
+              NOTICE \
+              THIRD-PARTY-NOTICES.txt \
               > checksums.txt
           )
           if ! cmp -s install.sh dist/install.sh; then
@@ -205,6 +225,9 @@ jobs:
             exit 1
           fi
           want_assets="$(printf '%s\n' \
+            LICENSE \
+            NOTICE \
+            THIRD-PARTY-NOTICES.txt \
             checksums.txt \
             install.sh \
             opentendril-darwin-amd64.tar.gz \
@@ -220,6 +243,9 @@ jobs:
             exit 1
           fi
           want_checksums="$(printf '%s\n' \
+            LICENSE \
+            NOTICE \
+            THIRD-PARTY-NOTICES.txt \
             install.sh \
             opentendril-darwin-amd64.tar.gz \
             opentendril-darwin-arm64.tar.gz \
@@ -228,12 +254,12 @@ jobs:
             opentendril-linux-arm64.tar.gz \
             tendril-upgrade.sh)"
           checksum_lines="$(wc -l < dist/checksums.txt | tr -d '[:space:]')"
-          if [ "${checksum_lines}" != "7" ]; then
-            echo "checksums.txt must contain exactly 7 SHA-256 entries (got ${checksum_lines}):"
+          if [ "${checksum_lines}" != "10" ]; then
+            echo "checksums.txt must contain exactly 10 SHA-256 entries (got ${checksum_lines}):"
             cat dist/checksums.txt
             exit 1
           fi
-          if grep -Ev '^[0-9a-f]{64}  (opentendril-(linux|darwin)-(amd64|arm64)\.tar\.gz|opentendril-greenhouse-linux-amd64\.tar\.gz|install\.sh|tendril-upgrade\.sh)$' dist/checksums.txt | grep -q .; then
+          if grep -Ev '^[0-9a-f]{64}  (opentendril-(linux|darwin)-(amd64|arm64)\.tar\.gz|opentendril-greenhouse-linux-amd64\.tar\.gz|install\.sh|tendril-upgrade\.sh|LICENSE|NOTICE|THIRD-PARTY-NOTICES\.txt)$' dist/checksums.txt | grep -q .; then
             echo "checksums.txt contains a line that is not a SHA-256 entry for an intended asset:"
             cat dist/checksums.txt
             exit 1
@@ -255,6 +281,9 @@ jobs:
             opentendril-greenhouse-linux-amd64.tar.gz \
             install.sh \
             tendril-upgrade.sh \
+            LICENSE \
+            NOTICE \
+            THIRD-PARTY-NOTICES.txt \
             checksums.txt
           do
             if ! grep -q "^            dist/${asset}$" .github/workflows/release.yml; then
@@ -263,8 +292,8 @@ jobs:
             fi
           done
           publish_count="$(grep -c '^            dist/' .github/workflows/release.yml || true)"
-          if [ "${publish_count}" != "8" ]; then
-            echo "Create Release files: list must name exactly 8 dist/ assets (got ${publish_count})"
+          if [ "${publish_count}" != "11" ]; then
+            echo "Create Release files: list must name exactly 11 dist/ assets (got ${publish_count})"
             grep -n '^            dist/' .github/workflows/release.yml || true
             exit 1
           fi
@@ -316,6 +345,9 @@ jobs:
             dist/opentendril-greenhouse-linux-amd64.tar.gz
             dist/install.sh
             dist/tendril-upgrade.sh
+            dist/LICENSE
+            dist/NOTICE
+            dist/THIRD-PARTY-NOTICES.txt
             dist/checksums.txt
           body: |
             ## OpenTendril ${{ needs.bind.outputs.intended-tag }}
@@ -324,22 +356,27 @@ jobs:
 
             `install.sh` is the installation entrypoint. It is not the Stem and it is not the Pollinator bridge.
 
-            Each platform archive contains two distinct executables:
+            Each platform archive contains two distinct executables alongside `LICENSE`, `NOTICE`, and `THIRD-PARTY-NOTICES.txt`:
             - `tendril` — the full Stem/operator executable
             - `tendril-mcp` — the restricted governed Pollinator bridge
 
             They are not interchangeable. A governed Pollinator uses `tendril-mcp`, not a copy of `tendril`.
+
+            Licensed under the Apache License, Version 2.0 (`LICENSE`). Earlier releases (`v0.1.0` through `v0.5.11`) remain available under their original MIT License terms.
 
             Verify `install.sh` and the downloaded archives against `checksums.txt` (SHA-256) before installing. The installation guide is `docs/GUIDE-INSTALL.md` in this repository; follow that document rather than improvising from this release text.
 
             ### Release assets
             | Asset | Purpose |
             |-------|---------|
-            | `install.sh` | installation entrypoint |
-            | `tendril-upgrade.sh` | root-controlled `sudo tendril upgrade` entrypoint |
-            | `opentendril-linux-amd64.tar.gz` | Linux x86_64 (`tendril` and `tendril-mcp`) |
-            | `opentendril-linux-arm64.tar.gz` | Linux ARM64 (`tendril` and `tendril-mcp`) |
-            | `opentendril-darwin-amd64.tar.gz` | macOS Intel (`tendril` and `tendril-mcp`) |
-            | `opentendril-darwin-arm64.tar.gz` | macOS Apple Silicon (`tendril` and `tendril-mcp`) |
+            | `install.sh` | installation entrypoint (includes embedded Apache 2.0 licence text) |
+            | `tendril-upgrade.sh` | root-controlled `sudo tendril upgrade` entrypoint (includes embedded Apache 2.0 licence text) |
+            | `LICENSE` | Apache License, Version 2.0 |
+            | `NOTICE` | OpenTendril and required dependency attribution notices |
+            | `THIRD-PARTY-NOTICES.txt` | third-party notices for distributed Go binaries and embedded grammars |
+            | `opentendril-linux-amd64.tar.gz` | Linux x86_64 (`tendril`, `tendril-mcp`, and licence notices) |
+            | `opentendril-linux-arm64.tar.gz` | Linux ARM64 (`tendril`, `tendril-mcp`, and licence notices) |
+            | `opentendril-darwin-amd64.tar.gz` | macOS Intel (`tendril`, `tendril-mcp`, and licence notices) |
+            | `opentendril-darwin-arm64.tar.gz` | macOS Apple Silicon (`tendril`, `tendril-mcp`, and licence notices) |
             | `opentendril-greenhouse-linux-amd64.tar.gz` | Linux/amd64 Greenhouse Docker image archive |
-            | `checksums.txt` | SHA-256 of `install.sh`, `tendril-upgrade.sh`, four platform archives, and Greenhouse archive |
+            | `checksums.txt` | SHA-256 of all ten payload assets |

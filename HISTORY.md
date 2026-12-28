@@ -23,6 +23,7 @@ As the core stabilized, we looked at the competition (OpenClaw). While OpenClaw 
 
 **The Strategic Decisions:**
 - **The MIT Commitment:** We discarded more restrictive licenses in favor of pure MIT. Our moat is not the code—it is the **Velocity** and the **Managed SaaS Experience.**
+  - *Historical note:* MIT applied to releases `v0.1.0` through `v0.5.11`; OpenTendril subsequently transitioned to Apache License 2.0 going forward.
 - **The Go Gateway:** We realized that Python sockets couldn't handle the concurrency required for a global agent fleet. We began extracting the chat transport into a Go WebSocket gateway (`gateway/`).
 - **The Security Hardening:** After reviewing OpenClaw's security model, we implemented a zero-trust HTTP Relay for code execution, ensuring that the AI can test its own code without ever touching the host system's database or environment.
 

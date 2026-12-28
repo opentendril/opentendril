@@ -37,7 +37,8 @@ platform_archives = [
     "opentendril-darwin-arm64.tar.gz",
 ]
 greenhouse_name = "opentendril-greenhouse-linux-amd64.tar.gz"
-checksum_names = ["install.sh", "tendril-upgrade.sh", *platform_archives, greenhouse_name]
+notice_names = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt"]
+checksum_names = ["install.sh", "tendril-upgrade.sh", *notice_names, *platform_archives, greenhouse_name]
 asset_names = ["checksums.txt", *checksum_names]
 
 entries = list(dist.iterdir())
@@ -51,7 +52,7 @@ print("PASS exact release staging asset set")
 checksum_path = dist / "checksums.txt"
 checksum_lines = checksum_path.read_text(encoding="ascii").splitlines()
 if len(checksum_lines) != len(checksum_names):
-    fail("checksums.txt must contain exactly one entry for each of seven payload assets")
+    fail("checksums.txt must contain exactly one entry for each of ten payload assets")
 
 checksums = {}
 for line in checksum_lines:
@@ -63,7 +64,7 @@ for line in checksum_lines:
         fail("checksums.txt contains an unexpected or duplicate asset entry")
     checksums[name] = digest
 if set(checksums) != set(checksum_names):
-    fail("checksums.txt does not name exactly the seven payload assets")
+    fail("checksums.txt does not name exactly the ten payload assets")
 
 for name in checksum_names:
     hasher = hashlib.sha256()
@@ -73,7 +74,20 @@ for name in checksum_names:
     digest = hasher.hexdigest()
     if digest != checksums[name]:
         fail("SHA-256 verification failed for " + name)
-print("PASS all seven payload checksums, including installer, upgrade entrypoint, and Greenhouse archive")
+print("PASS all ten payload checksums, including scripts, licence notices, platform archives, and Greenhouse archive")
+
+expected_platform_members = sorted(["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt", "tendril", "tendril-mcp"])
+for archive_name in platform_archives:
+    archive_file = dist / archive_name
+    try:
+        with tarfile.open(archive_file, mode="r:gz") as pkg:
+            members = [m for m in pkg.getmembers() if not m.isdir()]
+            names = sorted(m.name.lstrip("./") for m in members)
+            if names != expected_platform_members:
+                fail(f"{archive_name} contents differ from expected binaries and notices: {names}")
+    except (OSError, EOFError, tarfile.TarError) as error:
+        fail(f"{archive_name} is malformed: {error}")
+print("PASS all four platform archives contain exact binaries and licence notices")
 
 archive_path = dist / greenhouse_name
 expected_tag = "opentendril-greenhouse:" + version
@@ -116,9 +130,28 @@ try:
                 fail("Greenhouse Docker archive has no image layers")
             if any(layer not in member_map for layer in layers):
                 fail("Greenhouse Docker archive is missing a referenced image layer")
+            required_licenses = {
+                "usr/share/licenses/opentendril/LICENSE",
+                "usr/share/licenses/opentendril/NOTICE",
+                "usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt",
+                "usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt",
+                "usr/share/licenses/opentendril/alpine-packages.txt",
+            }
+            found_licenses = set()
+            for layer_name in layers:
+                layer_bytes = archive.extractfile(member_map[layer_name]).read()
+                with tarfile.open(fileobj=__import__("io").BytesIO(layer_bytes), mode="r:*") as layer_tar:
+                    for lm in layer_tar.getmembers():
+                        norm = lm.name.lstrip("./")
+                        if norm in required_licenses and lm.isfile() and lm.size > 0:
+                            found_licenses.add(norm)
+            missing_licenses = sorted(required_licenses - found_licenses)
+            if missing_licenses:
+                fail("Greenhouse image is missing required licence files: " + ", ".join(missing_licenses))
 except (OSError, EOFError, tarfile.TarError, json.JSONDecodeError, TypeError, AttributeError) as error:
     fail("Greenhouse Docker archive is malformed: " + str(error))
 
 print("PASS Greenhouse Docker archive integrity and single-image manifest")
 print("PASS Greenhouse linux/amd64 tag, VERSION, and source revision metadata")
+print("PASS Greenhouse licence, UI notice, corresponding-source, and Alpine package inventory files")
 PY

@@ -1013,6 +1013,9 @@ for archive in \
   opentendril-darwin-arm64.tar.gz \
   opentendril-greenhouse-linux-amd64.tar.gz \
   tendril-upgrade.sh \
+  LICENSE \
+  NOTICE \
+  THIRD-PARTY-NOTICES.txt \
   checksums.txt
 do
   if grep -q "${archive}" "${release_yml}"; then
@@ -1028,6 +1031,9 @@ published_assets="$(awk '
   p && /^            dist\// {sub(/^            dist\//, ""); print}
 ' "${release_yml}" | sort)"
 want_published_assets="$(printf '%s\n' \
+  LICENSE \
+  NOTICE \
+  THIRD-PARTY-NOTICES.txt \
   checksums.txt \
   install.sh \
   opentendril-darwin-amd64.tar.gz \
@@ -1037,20 +1043,21 @@ want_published_assets="$(printf '%s\n' \
   opentendril-linux-arm64.tar.gz \
   tendril-upgrade.sh | sort)"
 if [ "${published_assets}" = "${want_published_assets}" ]; then
-  pass "GitHub Release asset list contains exactly the eight verified assets"
+  pass "GitHub Release asset list contains exactly the eleven verified assets"
 else
-  fail "GitHub Release asset list contains exactly the eight verified assets" \
+  fail "GitHub Release asset list contains exactly the eleven verified assets" \
     "assets=$(printf '%s' "${published_assets}" | tr '\n' ' ')"
 fi
 
-if grep -q 'go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril" ./cmd/stem' "${release_yml}" &&
+if grep -q 'stem_tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx"' "${release_yml}" &&
+  grep -q 'go build -tags "${stem_tags}" -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril" ./cmd/stem' "${release_yml}" &&
   grep -q 'go build -ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=${version}" -o "${staging}/tendril-mcp" ./cmd/tendril-mcp' "${release_yml}" &&
   grep -q 'test "$("${verify_dir}/tendril" --version)" = "tendril ${version}"' "${release_yml}" &&
   grep -q 'test "$("${verify_dir}/tendril-mcp" --version)" = "tendril-mcp ${version}"' "${release_yml}" &&
-  grep -q 'tar -C "${staging}" -czf "dist/opentendril-${os}-${arch}.tar.gz" tendril tendril-mcp' "${release_yml}"; then
-  pass "release archives inject one exact version into independently built tendril and tendril-mcp"
+  grep -q 'tar -C "${staging}" -czf "dist/opentendril-${os}-${arch}.tar.gz" LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp' "${release_yml}"; then
+  pass "release archives inject one exact version into selectively built tendril, tendril-mcp, and licence notices"
 else
-  fail "release archives inject one exact version into independently built tendril and tendril-mcp"
+  fail "release archives inject one exact version into selectively built tendril, tendril-mcp, and licence notices"
 fi
 
 if grep -q 'sha256sum' "${release_yml}"; then
@@ -1063,6 +1070,7 @@ if grep -q 'docker buildx build' "${release_yml}" &&
   grep -q -- '--platform linux/amd64' "${release_yml}" &&
   grep -q -- '--build-arg "OT_VERSION=${version}"' "${release_yml}" &&
   grep -q -- '--build-arg "OT_REVISION=${source_sha}"' "${release_yml}" &&
+  grep -q -- '--build-context root=.' "${release_yml}" &&
   grep -q -- '--file ui/Dockerfile' "${release_yml}" &&
   grep -q 'docker save "${image}"' "${release_yml}" &&
   grep -q 'check-release-artifacts.sh dist "${version}" "${source_sha}"' "${release_yml}"; then

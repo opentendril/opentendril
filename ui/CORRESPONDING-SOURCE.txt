@@ -1,0 +1,61 @@
+OpenTendril Greenhouse Corresponding-Source and Base-Image Notice
+=================================================================
+
+First-party web UI application:
+  OpenTendril Greenhouse static assets under /usr/share/nginx/html are
+  Copyright (c) 2026 Drew Wolrige and licensed under the Apache License,
+  Version 2.0 (see LICENSE and NOTICE in this directory).
+
+  Third-party production JavaScript dependency notices for the bundled web UI
+  are provided in THIRD-PARTY-NOTICES-UI.txt in this directory.
+
+  The web UI bundle is an independent static application served over HTTP by
+  NGINX; it is aggregated with, and not linked into, the base operating-system
+  binaries.
+
+Pinned container base images:
+  Build stage (not included in runtime image):
+    node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+
+  Runtime base image:
+    nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+
+Redistributed operating-system packages:
+  This image archive redistributes unmodified Alpine Linux and NGINX packages
+  inherited from the pinned runtime base image above, including packages
+  licensed under GPL-2.0-only, GPL-3.0-or-later, LGPL-2.1-or-later,
+  LGPL-3.0-or-later, MPL-2.0, Apache-2.0, BSD, and MIT terms.
+
+  The exact inventory of every installed package in this image (package name,
+  exact version, origin package, license expression, and upstream URL) is
+  recorded in alpine-packages.txt in this directory, generated at image build
+  time from /lib/apk/db/installed.
+
+  Upstream corresponding-source locations:
+  - Alpine Linux package build definitions (aports) and versioned package
+    metadata: https://gitlab.alpinelinux.org/alpine/aports
+  - Alpine Linux release mirrors and source/APK archives:
+    https://dl-cdn.alpinelinux.org/alpine/
+  - NGINX unprivileged Dockerfiles and build scripts:
+    https://github.com/nginx/docker-nginx-unprivileged
+  - NGINX license and module copyright files inside this image:
+    /usr/share/licenses/nginx/COPYRIGHT
+    /usr/share/licenses/nginx-module-*/COPYRIGHT
+
+Written offer for corresponding source code:
+  To satisfy applicable GPL-2.0 (Section 3(b)), GPL-3.0 (Section 6(b)), and
+  LGPL-2.1 (Section 6) source-availability obligations for unmodified copyleft
+  operating-system packages redistributed inside the Greenhouse image archive,
+  OpenTendril offers to provide a complete machine-readable copy of the
+  corresponding source code for any such package, for at least three years
+  from the date of distribution, at no more than the reasonable cost of
+  physically performing source distribution.
+
+  To request corresponding source code for a specific release tag, open a
+  request at https://github.com/opentendril/opentendril specifying the
+  OpenTendril release version and the package name/version from
+  alpine-packages.txt.
+
+  Note: The `org.opencontainers.image.licenses` OCI label inherited from the
+  upstream NGINX image describes the upstream Dockerfile repository; each
+  component inside this image remains governed by its own respective license.
