@@ -354,3 +354,18 @@ cd ui && npm install  # Install Greenhouse UI deps
 npm run dev           # Run the UI dev server (proxies to the Stem)
 npm run build         # Type-check + build the static UI bundle to ui/dist/
 ```
+
+---
+
+## License
+
+OpenTendril is licensed under the [Apache License, Version 2.0](LICENSE)
+(`Copyright (c) 2026 Drew Wolrige`). See [NOTICE](NOTICE) and
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) (plus
+[ui/THIRD-PARTY-NOTICES.txt](ui/THIRD-PARTY-NOTICES.txt),
+[ui/UPSTREAM-OS-LICENSES.txt](ui/UPSTREAM-OS-LICENSES.txt), and
+[ui/CORRESPONDING-SOURCE.txt](ui/CORRESPONDING-SOURCE.txt) for Greenhouse) for
+third-party attribution and source-availability information.
+
+Previously published releases (`v0.1.0` through `v0.5.11`) remain available
+under their original MIT License terms.

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+#
 # Fails when standard IT vocabulary is used inside the organism.
 #
 # OpenTendril's taxonomy is not decoration. Every term has ONE job, and the
@@ -111,6 +114,12 @@ exclude_paths=(
   ':!**/taxonomy-canonical.md'
   ':!HISTORY.md'
   ':!.mailmap'
+  # Verbatim licence and attribution material must remain unchanged.
+  ':!LICENSE'
+  ':!NOTICE'
+  ':!THIRD-PARTY-NOTICES.txt'
+  ':!ui/THIRD-PARTY-NOTICES.txt'
+  ':!ui/UPSTREAM-OS-LICENSES.txt'
   ':!scripts/check-taxonomy.sh'
   ':!.claude/**'
 )

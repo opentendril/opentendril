@@ -1,0 +1,17 @@
+OpenTendril
+Copyright (c) 2026 Drew Wolrige
+
+This product includes software developed by Drew Wolrige and contributors to
+OpenTendril (https://github.com/opentendril/opentendril).
+
+This product includes gopkg.in/yaml.v3 (v3.0.1), which is covered by both the
+Apache License, Version 2.0 and the MIT License:
+- Copyright 2011-2016 Canonical Ltd. (Apache License, Version 2.0; from NOTICE)
+- Copyright (c) 2011-2019 Canonical Ltd (Apache License, Version 2.0; from LICENSE)
+- Copyright (c) 2006-2010 Kirill Simonov and Copyright (c) 2006-2011 Kirill Simonov
+  (MIT License for files ported from libyaml: apic.go, emitterc.go, parserc.go,
+  readerc.go, scannerc.go, writerc.go, yamlh.go, yamlprivateh.go)
+
+Additional third-party copyright notices, licenses, and patent grants for
+distributed Go modules, embedded tree-sitter grammars, and web UI packages are
+provided in THIRD-PARTY-NOTICES.txt and ui/THIRD-PARTY-NOTICES.txt.

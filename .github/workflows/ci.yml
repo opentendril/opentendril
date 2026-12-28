@@ -1,3 +1,8 @@
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Primary CI verification workflow; also callable by release.yml with
+#   force_full_verification so publication runs the full native test suite.
+
 name: CI
 
 on:
@@ -338,10 +343,10 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          go test -json ./... >gotest.json 2>gotest.stderr
+          go test -tags "grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx" -json ./... >gotest.json 2>gotest.stderr
           test_exit=$?
           set -e
-          go run ./cmd/stem verdict go-test --exit-code="$test_exit" --stderr-file=gotest.stderr gotest.json
+          go run -tags "grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx" ./cmd/stem verdict go-test --exit-code="$test_exit" --stderr-file=gotest.stderr gotest.json
 
       # Scope the race detector to the concurrency-bearing packages rather than
       # the full suite to bound the blast radius of latent races to known-risky
@@ -351,10 +356,10 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          go test -race -json ./cmd/stem/internal/conductor ./cmd/stem/internal/eventbus ./cmd/stem/internal/gateway ./cmd/stem/internal/session >gotest-race.json 2>gotest-race.stderr
+          go test -tags "grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx" -race -json ./cmd/stem/internal/conductor ./cmd/stem/internal/eventbus ./cmd/stem/internal/gateway ./cmd/stem/internal/session >gotest-race.json 2>gotest-race.stderr
           test_exit=$?
           set -e
-          go run ./cmd/stem verdict go-test --exit-code="$test_exit" --stderr-file=gotest-race.stderr gotest-race.json
+          go run -tags "grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx" ./cmd/stem verdict go-test --exit-code="$test_exit" --stderr-file=gotest-race.stderr gotest-race.json
 
       # The raw stream, kept only when the verdict is not green. The report
       # names what failed or skipped; this is for reading the output of the

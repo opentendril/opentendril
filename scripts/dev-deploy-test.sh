@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
 # File: scripts/dev-deploy-test.sh
 # Purpose: Hermetically test scripts/dev-deploy.sh and its Greenhouse lifecycle
 # contract without changing the host's Stem or Greenhouse installation.
@@ -24,10 +26,6 @@
 #
 # Usage:
 #   bash scripts/dev-deploy-test.sh
-#
-# Revision history:
-#   2026-12-20 - Cover the 18881 local Stem default in the isolated deployment
-#                contract tests.
 
 set -euo pipefail
 export PORT=18881
@@ -507,6 +505,12 @@ while [ "$#" -gt 0 ]; do
       ldflags=$2
       shift 2
       ;;
+    -tags)
+      shift 2
+      ;;
+    -tags=*)
+      shift
+      ;;
     -ldflags=*)
       ldflags=${1#-ldflags=}
       shift
@@ -720,6 +724,7 @@ case "$sub" in
         --platform) platform=$2; shift 2 ;;
         --tag) tag=$2; shift 2 ;;
         --file) file=$2; shift 2 ;;
+        --build-context) shift 2 ;;
         --build-arg)
           case "$2" in
             OT_REVISION=*) revision=${2#OT_REVISION=} ;;

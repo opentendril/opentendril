@@ -198,27 +198,50 @@ and selects `main` as the workflow branch.
 
 ## Current public asset contract
 
-The GitHub Release contains exactly these assets:
+The GitHub Release contains exactly these 12 assets:
 
-- `install.sh`
+- `install.sh` (includes embedded full Apache License 2.0 text)
+- `tendril-upgrade.sh` (includes embedded full Apache License 2.0 text)
+- `LICENSE`
+- `NOTICE`
+- `THIRD-PARTY-NOTICES.txt`
 - `opentendril-linux-amd64.tar.gz`
 - `opentendril-linux-arm64.tar.gz`
 - `opentendril-darwin-amd64.tar.gz`
 - `opentendril-darwin-arm64.tar.gz`
+- `opentendril-greenhouse-linux-amd64.tar.gz`
+- `opentendril-greenhouse-linux-amd64-source.tar.gz`
 - `checksums.txt`
 
-Each platform archive contains exactly two files:
+Each platform archive contains exactly five files:
 
+- `LICENSE`
+- `NOTICE`
+- `THIRD-PARTY-NOTICES.txt`
 - `tendril`
 - `tendril-mcp`
 
 They are independently built, distinct executables. `tendril` is the full
-Stem/operator executable. `tendril-mcp` is the restricted MCP bridge. They are
-not interchangeable.
+Stem/operator executable, built with selective `gotreesitter` tags
+(`grammar_subset`, `grammar_subset_python`, `grammar_subset_javascript`,
+`grammar_subset_typescript`, `grammar_subset_tsx`) so only the four MIT
+grammars used by Rhizome are embedded. `tendril-mcp` is the restricted MCP
+bridge. They are not interchangeable.
 
-`checksums.txt` covers `install.sh` and all four platform archives. The current
-release contract is binary-first and does not include Docker or GHCR
-publication.
+`opentendril-greenhouse-linux-amd64.tar.gz` is a Docker-save image archive for
+the containerized Greenhouse web UI, built from digest-pinned base images with
+`/usr/share/licenses/opentendril/{LICENSE,NOTICE,THIRD-PARTY-NOTICES-UI.txt,UPSTREAM-OS-LICENSES.txt,CORRESPONDING-SOURCE.txt,alpine-packages.txt}`.
+
+`opentendril-greenhouse-linux-amd64-source.tar.gz` is the deterministic,
+reusable corresponding-source archive for the pinned Greenhouse runtime base
+image, built and SHA-512 verified by `scripts/build-greenhouse-source-archive.sh`
+(containing all pinned Alpine `APKBUILD`s, patches, upstream source tarballs,
+NGINX Dockerfiles, `nginx/pkg-oss`, `alpine-packages.txt`, and required licence
+texts). It is reused across releases whenever the pinned runtime base image and
+source manifests are unchanged.
+
+`checksums.txt` covers all eleven payload assets. Releases remain GitHub Release
+asset distributions and do not publish to GHCR.
 
 ## Post-publication verification
 
@@ -243,7 +266,7 @@ test "$(printf '%s\n' "${releaseinfo}" | cut -f1)" = "${tag}"
 test "$(printf '%s\n' "${releaseinfo}" | cut -f2)" = "false"
 test -n "$(printf '%s\n' "${releaseinfo}" | cut -f3)"
 
-expectedassets=$'checksums.txt\ninstall.sh\nopentendril-darwin-amd64.tar.gz\nopentendril-darwin-arm64.tar.gz\nopentendril-linux-amd64.tar.gz\nopentendril-linux-arm64.tar.gz'
+expectedassets=$'LICENSE\nNOTICE\nTHIRD-PARTY-NOTICES.txt\nchecksums.txt\ninstall.sh\nopentendril-darwin-amd64.tar.gz\nopentendril-darwin-arm64.tar.gz\nopentendril-greenhouse-linux-amd64-source.tar.gz\nopentendril-greenhouse-linux-amd64.tar.gz\nopentendril-linux-amd64.tar.gz\nopentendril-linux-arm64.tar.gz\ntendril-upgrade.sh'
 actualassets="$(gh release view "${tag}" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
 test "${actualassets}" = "${expectedassets}"
 
@@ -254,11 +277,18 @@ gh release download "${tag}" --dir "${verifydir}"
   sha256sum -c checksums.txt
 )
 
-wantentries=$'tendril\ntendril-mcp'
-for archive in "${verifydir}"/opentendril-*.tar.gz; do
+wantentries=$'LICENSE\nNOTICE\nTHIRD-PARTY-NOTICES.txt\ntendril\ntendril-mcp'
+for archive in \
+  "${verifydir}/opentendril-linux-amd64.tar.gz" \
+  "${verifydir}/opentendril-linux-arm64.tar.gz" \
+  "${verifydir}/opentendril-darwin-amd64.tar.gz" \
+  "${verifydir}/opentendril-darwin-arm64.tar.gz"
+do
   got="$(tar -tzf "${archive}" | sed '/\/$/d' | LC_ALL=C sort)"
   test "${got}" = "${wantentries}"
 done
+
+bash scripts/check-release-artifacts.sh "${verifydir}" "${version}" "${sourceSHA}"
 
 tar -xzf "${verifydir}/opentendril-linux-amd64.tar.gz" -C "${verifydir}"
 "${verifydir}/tendril" --help
@@ -271,7 +301,10 @@ This verifies that:
 - the public GitHub Release identifies that tag and is not a draft;
 - exactly the expected assets are present;
 - `checksums.txt` validates the downloaded assets;
-- every platform archive contains exactly `tendril` and `tendril-mcp`; and
+- every platform archive contains exactly `LICENSE`, `NOTICE`,
+  `THIRD-PARTY-NOTICES.txt`, `tendril`, and `tendril-mcp`;
+- the Greenhouse archive passes integrity, metadata, and licence/source-offer
+  verification via `scripts/check-release-artifacts.sh`; and
 - the released `tendril --help` command executes on a compatible Linux amd64
   host. Use the matching platform archive for another compatible host.
 

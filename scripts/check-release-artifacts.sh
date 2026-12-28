@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Fail-closed verifier for staged OpenTendril release artefacts
+#   (exact 12-asset set, SHA-256 checksums, 5-member platform archives,
+#   Greenhouse image integrity/metadata/licences, and corresponding-source
+#   archive completeness, sourceKey, and SHA-512 sums).
+#
+# Usage:
+#   scripts/check-release-artifacts.sh <dist-directory> <version> <source-sha>
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -6,7 +15,8 @@ if [ "$#" -ne 3 ]; then
   exit 2
 fi
 
-python3 - "$1" "$2" "$3" <<'PY'
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python3 - "$1" "$2" "$3" "$repo_root" <<'PY'
 import gzip
 import hashlib
 import json
@@ -37,7 +47,9 @@ platform_archives = [
     "opentendril-darwin-arm64.tar.gz",
 ]
 greenhouse_name = "opentendril-greenhouse-linux-amd64.tar.gz"
-checksum_names = ["install.sh", "tendril-upgrade.sh", *platform_archives, greenhouse_name]
+greenhouse_source_name = "opentendril-greenhouse-linux-amd64-source.tar.gz"
+notice_names = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt"]
+checksum_names = ["install.sh", "tendril-upgrade.sh", *notice_names, *platform_archives, greenhouse_name, greenhouse_source_name]
 asset_names = ["checksums.txt", *checksum_names]
 
 entries = list(dist.iterdir())
@@ -51,7 +63,7 @@ print("PASS exact release staging asset set")
 checksum_path = dist / "checksums.txt"
 checksum_lines = checksum_path.read_text(encoding="ascii").splitlines()
 if len(checksum_lines) != len(checksum_names):
-    fail("checksums.txt must contain exactly one entry for each of seven payload assets")
+    fail("checksums.txt must contain exactly one entry for each of eleven payload assets")
 
 checksums = {}
 for line in checksum_lines:
@@ -63,7 +75,7 @@ for line in checksum_lines:
         fail("checksums.txt contains an unexpected or duplicate asset entry")
     checksums[name] = digest
 if set(checksums) != set(checksum_names):
-    fail("checksums.txt does not name exactly the seven payload assets")
+    fail("checksums.txt does not name exactly the eleven payload assets")
 
 for name in checksum_names:
     hasher = hashlib.sha256()
@@ -73,7 +85,20 @@ for name in checksum_names:
     digest = hasher.hexdigest()
     if digest != checksums[name]:
         fail("SHA-256 verification failed for " + name)
-print("PASS all seven payload checksums, including installer, upgrade entrypoint, and Greenhouse archive")
+print("PASS all eleven payload checksums, including scripts, licence notices, platform archives, Greenhouse archive, and corresponding-source archive")
+
+expected_platform_members = sorted(["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt", "tendril", "tendril-mcp"])
+for archive_name in platform_archives:
+    archive_file = dist / archive_name
+    try:
+        with tarfile.open(archive_file, mode="r:gz") as pkg:
+            members = [m for m in pkg.getmembers() if not m.isdir()]
+            names = sorted(m.name.lstrip("./") for m in members)
+            if names != expected_platform_members:
+                fail(f"{archive_name} contents differ from expected binaries and notices: {names}")
+    except (OSError, EOFError, tarfile.TarError) as error:
+        fail(f"{archive_name} is malformed: {error}")
+print("PASS all four platform archives contain exact binaries and licence notices")
 
 archive_path = dist / greenhouse_name
 expected_tag = "opentendril-greenhouse:" + version
@@ -116,9 +141,131 @@ try:
                 fail("Greenhouse Docker archive has no image layers")
             if any(layer not in member_map for layer in layers):
                 fail("Greenhouse Docker archive is missing a referenced image layer")
+            required_licenses = {
+                "usr/share/licenses/opentendril/LICENSE",
+                "usr/share/licenses/opentendril/NOTICE",
+                "usr/share/licenses/opentendril/THIRD-PARTY-NOTICES-UI.txt",
+                "usr/share/licenses/opentendril/UPSTREAM-OS-LICENSES.txt",
+                "usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt",
+                "usr/share/licenses/opentendril/alpine-packages.txt",
+            }
+            found_licenses = set()
+            for layer_name in layers:
+                layer_bytes = archive.extractfile(member_map[layer_name]).read()
+                with tarfile.open(fileobj=__import__("io").BytesIO(layer_bytes), mode="r:*") as layer_tar:
+                    for lm in layer_tar.getmembers():
+                        norm = lm.name.lstrip("./")
+                        if norm in required_licenses and lm.isfile() and lm.size > 0:
+                            found_licenses.add(norm)
+            missing_licenses = sorted(required_licenses - found_licenses)
+            if missing_licenses:
+                fail("Greenhouse image is missing required licence files: " + ", ".join(missing_licenses))
 except (OSError, EOFError, tarfile.TarError, json.JSONDecodeError, TypeError, AttributeError) as error:
     fail("Greenhouse Docker archive is malformed: " + str(error))
 
 print("PASS Greenhouse Docker archive integrity and single-image manifest")
 print("PASS Greenhouse linux/amd64 tag, VERSION, and source revision metadata")
+print("PASS Greenhouse licence, UI notice, corresponding-source, and Alpine package inventory files")
+
+repo_root = pathlib.Path(sys.argv[4])
+source_archive_path = dist / greenhouse_source_name
+try:
+    dockerfile_text = (repo_root / "ui" / "Dockerfile").read_text(encoding="utf-8")
+    m_img = re.search(r"^FROM\s+(nginxinc/nginx-unprivileged:\S+@sha256:[0-9a-f]{64})\s*$", dockerfile_text, re.M)
+    if not m_img:
+        fail("ui/Dockerfile is missing digest-pinned runtime base image")
+    expected_runtime_image = m_img.group(1)
+
+    manifest_bytes = (repo_root / "ui" / "greenhouse-source-manifest.json").read_bytes()
+    trusted_manifest = json.loads(manifest_bytes.decode("utf-8"))
+    if trusted_manifest.get("runtimeBaseImage") != expected_runtime_image:
+        fail("ui/greenhouse-source-manifest.json runtimeBaseImage does not match ui/Dockerfile")
+
+    key_hasher = hashlib.sha256()
+    key_hasher.update(("runtimeBaseImage=" + expected_runtime_image + "\n").encode("utf-8"))
+    for rel in (
+        "LICENSE",
+        "NOTICE",
+        "ui/THIRD-PARTY-NOTICES.txt",
+        "ui/UPSTREAM-OS-LICENSES.txt",
+        "ui/CORRESPONDING-SOURCE.txt",
+        "ui/greenhouse-source-manifest.json",
+    ):
+        data = (repo_root / rel).read_bytes()
+        key_hasher.update(f"{rel}={hashlib.sha256(data).hexdigest()}\n".encode("utf-8"))
+    expected_source_key = key_hasher.hexdigest()
+
+    expected_sha512 = {}
+    for entry in trusted_manifest["aports"]:
+        for f in entry["files"]:
+            expected_sha512[f["path"]] = f["sha512"]
+    for f in trusted_manifest["nginx"]["files"]:
+        expected_sha512[f["path"]] = f["sha512"]
+    for f in trusted_manifest["baseImageLicenses"]:
+        expected_sha512[f["path"]] = f["sha512"]
+    for name, rel in (
+        ("LICENSE", "LICENSE"),
+        ("NOTICE", "NOTICE"),
+        ("THIRD-PARTY-NOTICES-UI.txt", "ui/THIRD-PARTY-NOTICES.txt"),
+        ("UPSTREAM-OS-LICENSES.txt", "ui/UPSTREAM-OS-LICENSES.txt"),
+        ("CORRESPONDING-SOURCE.txt", "ui/CORRESPONDING-SOURCE.txt"),
+    ):
+        expected_sha512[name] = hashlib.sha512((repo_root / rel).read_bytes()).hexdigest()
+
+    required_src = set(expected_sha512) | set(trusted_manifest["bundledNotices"]) | {"SHA512SUMS"}
+
+    with tarfile.open(source_archive_path, mode="r:gz") as sarch:
+        smembers = {}
+        for sm in sarch.getmembers():
+            if sm.isdir():
+                continue
+            snorm = sm.name.lstrip("./")
+            spath = pathlib.PurePosixPath(snorm)
+            if spath.is_absolute() or ".." in spath.parts or not sm.isfile():
+                fail("Greenhouse corresponding-source archive contains an unsafe member: " + sm.name)
+            if snorm in smembers:
+                fail("Greenhouse corresponding-source archive contains duplicate member: " + snorm)
+            smembers[snorm] = sm
+
+        missing_src = sorted(required_src - set(smembers))
+        if missing_src:
+            fail("Greenhouse corresponding-source archive is missing required members from trusted manifest: " + ", ".join(missing_src))
+        extra_src = sorted(set(smembers) - required_src)
+        if extra_src:
+            fail("Greenhouse corresponding-source archive contains unexpected members not in trusted manifest: " + ", ".join(extra_src))
+
+        actual_digests = {}
+        for srel, sm in smembers.items():
+            if srel == "SHA512SUMS":
+                continue
+            actual_digests[srel] = hashlib.sha512(sarch.extractfile(sm).read()).hexdigest()
+
+        for srel, exp_sha in sorted(expected_sha512.items()):
+            if actual_digests.get(srel) != exp_sha:
+                fail("Greenhouse corresponding-source archive trusted manifest SHA-512 mismatch for " + srel)
+
+        smanifest_lines = sarch.extractfile(smembers["SOURCE-MANIFEST.txt"]).read().decode("utf-8").splitlines()
+        smanifest = dict(line.split("=", 1) for line in smanifest_lines if "=" in line)
+        if smanifest.get("runtimeBaseImage") != expected_runtime_image:
+            fail("Greenhouse corresponding-source archive runtimeBaseImage does not match ui/Dockerfile")
+        if smanifest.get("sourceKey") != expected_source_key:
+            fail("Greenhouse corresponding-source archive sourceKey does not match current manifests")
+
+        ssums_lines = sarch.extractfile(smembers["SHA512SUMS"]).read().decode("utf-8").splitlines()
+        listed = set()
+        for line in ssums_lines:
+            if not line.strip():
+                continue
+            sdig, _, srel = line.partition("  ")
+            if len(sdig) != 128 or srel not in actual_digests:
+                fail("Greenhouse corresponding-source archive has invalid SHA512SUMS line")
+            if actual_digests[srel] != sdig:
+                fail("Greenhouse corresponding-source archive SHA-512 mismatch for " + srel)
+            listed.add(srel)
+        if listed != set(actual_digests):
+            fail("Greenhouse corresponding-source archive SHA512SUMS does not cover exact members")
+except (OSError, EOFError, tarfile.TarError, UnicodeDecodeError, json.JSONDecodeError, KeyError) as error:
+    fail("Greenhouse corresponding-source archive is malformed: " + str(error))
+
+print("PASS Greenhouse corresponding-source archive trusted-manifest completeness, sourceKey, and SHA-512 verification")
 PY
