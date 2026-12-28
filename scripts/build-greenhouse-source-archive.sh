@@ -1,4 +1,18 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Deterministically build (or verify and reuse) the corresponding-source
+#   archive for the pinned Greenhouse runtime base image using the manifest in
+#   ui/CORRESPONDING-SOURCE.txt.
+#
+# Constraints:
+#   Requires curl, tar, gzip, python3, and Docker (for fresh builds). Fails
+#   closed on any missing file or SHA-512 mismatch. Reuses an existing archive
+#   whenever sourceKey matches ui/Dockerfile and the notice/source manifests.
+#
+# Usage:
+#   scripts/build-greenhouse-source-archive.sh <output-tar-gz> [reuse-tar-gz]
+#   scripts/build-greenhouse-source-archive.sh --print-key
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

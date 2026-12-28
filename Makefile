@@ -1,3 +1,9 @@
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Root build, test, deployment, and source-hygiene targets for OpenTendril.
+#   Release identity is read from VERSION; cmd/stem builds use selective
+#   gotreesitter grammar tags.
+#
 # Declared phony so the committed root `stem`/`tendril` binaries don't make
 # these targets look "up to date" and get skipped (which broke `make install`).
 .PHONY: stem install mcp-client install-mcp-client stem-all build up down health test-stem test-install test-dev-deploy test-all hooks hygiene clean check-all help dev-deploy dev-rollback

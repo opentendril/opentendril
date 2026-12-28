@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
 # File: scripts/dev-deploy-test.sh
 # Purpose: Hermetically test scripts/dev-deploy.sh and its Greenhouse lifecycle
 # contract without changing the host's Stem or Greenhouse installation.
@@ -24,10 +26,6 @@
 #
 # Usage:
 #   bash scripts/dev-deploy-test.sh
-#
-# Revision history:
-#   2026-12-20 - Cover the 18881 local Stem default in the isolated deployment
-#                contract tests.
 
 set -euo pipefail
 export PORT=18881

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+#
 # Isolated tests for scripts/release-version.sh.
 #
 # Fixture repositories and remotes stand in for published tag history so a

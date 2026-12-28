@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Build and verify release-shaped candidate assets locally (four
+#   cross-platform binary archives with licence notices, Greenhouse image and
+#   reusable corresponding-source archive, standalone scripts, top-level
+#   licence files, and checksums.txt).
+#
+# Constraints:
+#   Requires a clean committed checkout matching <source-sha> and VERSION.
+#   Go cross-builds run offline (GOPROXY=off, -mod=readonly, CGO_ENABLED=0)
+#   inside OPENTENDRIL_GO_BUILDER_IMAGE (default golang:1.26.12). Does not
+#   tag, push, or publish.
+#
+# Usage:
+#   scripts/build-release-candidate.sh <version> <source-sha> <empty-dist-dir>
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

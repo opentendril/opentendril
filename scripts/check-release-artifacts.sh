@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Fail-closed verifier for staged OpenTendril release artefacts
+#   (exact 12-asset set, SHA-256 checksums, 5-member platform archives,
+#   Greenhouse image integrity/metadata/licences, and corresponding-source
+#   archive completeness, sourceKey, and SHA-512 sums).
+#
+# Usage:
+#   scripts/check-release-artifacts.sh <dist-directory> <version> <source-sha>
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then

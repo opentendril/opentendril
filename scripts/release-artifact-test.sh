@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Isolated fixture tests for scripts/check-release-artifacts.sh
+#   covering exact release assets, checksums, platform archives, Greenhouse
+#   image metadata/licences, and corresponding-source archive verification.
+#
+# Usage:
+#   bash scripts/release-artifact-test.sh
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+#
 # OS of OT — Command Center UI front (optional, isolated, containerized).
 #
 # Multi-stage build: Node compiles the static bundle, then a minimal

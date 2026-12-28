@@ -222,9 +222,6 @@
 #
 # Usage:
 #   sudo tendril upgrade
-#
-# Revision history:
-#   2026-12-23 - Document the guarded upgrade and interrupted-recovery flow.
 
 set -eu
 

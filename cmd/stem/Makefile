@@ -1,4 +1,6 @@
-# Makefile for the Tendril CLI (Stem)
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Local Makefile for the Tendril CLI (Stem).
 #
 # cmd/stem is part of the root github.com/opentendril/opentendril module — do NOT
 # `go mod init` here; a nested go.mod would shadow the root module and break

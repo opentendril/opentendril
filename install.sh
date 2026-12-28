@@ -242,12 +242,6 @@
 # Remote-git installation and upgrade do not take a local Pollinator account:
 #   sudo sh install.sh --governed-remote-git --version <tag>
 #   sudo sh install.sh --governed-remote-git-upgrade --version <tag>
-#
-# Revision history:
-#   2026-12-25 - Protect the interrupted-upgrade rollback directory with mode
-#                0700 before capturing administrator state.
-#   2026-12-21 - Record full posture before upgrade restart so Stem startup
-#                resolves the intended posture and rollback stays consistent.
 
 set -eu
 

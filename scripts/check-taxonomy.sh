@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Drew Wolrige
+# SPDX-License-Identifier: Apache-2.0
+#
 # Fails when standard IT vocabulary is used inside the organism.
 #
 # OpenTendril's taxonomy is not decoration. Every term has ONE job, and the
