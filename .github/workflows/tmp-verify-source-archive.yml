@@ -1,0 +1,54 @@
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+# TEMPORARY non-publishing verification check (removed before PR completion).
+name: Temporary Greenhouse Source Retrieval Check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-source-retrieval:
+    name: Verify Greenhouse source retrieval (GitLab blocked)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify all 139 files build without gitlab.alpinelinux.org
+        shell: bash
+        run: |
+          set -euo pipefail
+          shim_dir="$(mktemp -d)"
+          out_dir="$(mktemp -d)"
+          trap 'rm -rf "${shim_dir}" "${out_dir}"' EXIT
+          real_curl="$(command -v curl)"
+          log_file="${shim_dir}/urls.log"
+          : > "${log_file}"
+          cat > "${shim_dir}/curl" <<EOF
+          #!/bin/sh
+          for arg in "\$@"; do
+            case "\$arg" in
+              *gitlab.alpinelinux.org*)
+                echo "BLOCKED GITLAB URL: \$arg" >> "${log_file}"
+                exit 22
+                ;;
+              https://*)
+                echo "\$arg" >> "${log_file}"
+                ;;
+            esac
+          done
+          exec "${real_curl}" "\$@"
+          EOF
+          chmod +x "${shim_dir}/curl"
+          PATH="${shim_dir}:${PATH}" bash scripts/build-greenhouse-source-archive.sh "${out_dir}/opentendril-greenhouse-linux-amd64-source.tar.gz"
+          echo "Total URLs fetched: $(wc -l < "${log_file}")"
+          echo "GitHub aports raw URLs: $(grep -c '^https://raw.githubusercontent.com/alpinelinux/aports/' "${log_file}" || true)"
+          echo "Alpine v3.21 distfiles URLs: $(grep -c '^https://distfiles.alpinelinux.org/distfiles/v3.21/' "${log_file}" || true)"
+          blocked="$(grep -c '^BLOCKED GITLAB URL:' "${log_file}" || true)"
+          echo "Blocked GitLab URLs: ${blocked}"
+          test "${blocked}" = "0"
+          ls -lh "${out_dir}/opentendril-greenhouse-linux-amd64-source.tar.gz"
+          sha256sum "${out_dir}/opentendril-greenhouse-linux-amd64-source.tar.gz"
