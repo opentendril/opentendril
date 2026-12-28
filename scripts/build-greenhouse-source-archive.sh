@@ -2,13 +2,14 @@
 # Copyright (c) 2026 Drew Wolrige
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Deterministically build (or verify and reuse) the corresponding-source
-#   archive for the pinned Greenhouse runtime base image using the manifest in
-#   ui/CORRESPONDING-SOURCE.txt.
+#   archive for the pinned Greenhouse runtime base image using the trusted
+#   committed manifest in ui/greenhouse-source-manifest.json.
 #
 # Constraints:
-#   Requires curl, tar, gzip, python3, and Docker (for fresh builds). Fails
-#   closed on any missing file or SHA-512 mismatch. Reuses an existing archive
-#   whenever sourceKey matches ui/Dockerfile and the notice/source manifests.
+#   Requires curl, tar, gzip, python3, and Docker (for fresh builds). Never
+#   executes downloaded APKBUILD shell code. Fails closed on any missing file,
+#   unexpected file, or SHA-512 mismatch against the committed manifest. Reuses
+#   an existing archive whenever sourceKey and all pinned SHA-512 hashes match.
 #
 # Usage:
 #   scripts/build-greenhouse-source-archive.sh <output-tar-gz> [reuse-tar-gz]
@@ -20,7 +21,7 @@ repo_root="$(cd "${script_dir}/.." && pwd)"
 
 if [ "${1:-}" = "--print-key" ]; then
   python3 - "$repo_root" <<'PY'
-import hashlib, pathlib, re, sys
+import hashlib, json, pathlib, re, sys
 
 repo = pathlib.Path(sys.argv[1])
 dockerfile = (repo / "ui" / "Dockerfile").read_text(encoding="utf-8")
@@ -28,6 +29,11 @@ m = re.search(r"^FROM\s+(nginxinc/nginx-unprivileged:\S+@sha256:[0-9a-f]{64})\s*
 if not m:
     raise SystemExit("failed to find digest-pinned Greenhouse runtime base image in ui/Dockerfile")
 runtime_image = m.group(1)
+
+manifest_bytes = (repo / "ui" / "greenhouse-source-manifest.json").read_bytes()
+manifest = json.loads(manifest_bytes.decode("utf-8"))
+if manifest.get("runtimeBaseImage") != runtime_image:
+    raise SystemExit("ui/greenhouse-source-manifest.json runtimeBaseImage does not match ui/Dockerfile")
 
 h = hashlib.sha256()
 h.update(("runtimeBaseImage=" + runtime_image + "\n").encode("utf-8"))
@@ -37,6 +43,7 @@ for rel in (
     "ui/THIRD-PARTY-NOTICES.txt",
     "ui/UPSTREAM-OS-LICENSES.txt",
     "ui/CORRESPONDING-SOURCE.txt",
+    "ui/greenhouse-source-manifest.json",
 ):
     data = (repo / rel).read_bytes()
     h.update(f"{rel}={hashlib.sha256(data).hexdigest()}\n".encode("utf-8"))
@@ -58,7 +65,7 @@ source_key=$("$0" --print-key)
 verify_archive() {
   local archive_file=$1
   python3 - "$repo_root" "$archive_file" "$source_key" <<'PY'
-import hashlib, pathlib, re, sys, tarfile
+import hashlib, json, pathlib, re, sys, tarfile
 
 repo = pathlib.Path(sys.argv[1])
 archive_file = pathlib.Path(sys.argv[2])
@@ -70,10 +77,30 @@ if not m:
     raise SystemExit("missing pinned runtime base image in ui/Dockerfile")
 runtime_image = m.group(1)
 
-manifest_txt = (repo / "ui" / "CORRESPONDING-SOURCE.txt").read_text(encoding="utf-8")
-origins = re.findall(r"^\s+([a-z0-9-]+)\s+\S+\s+main/[a-z0-9-]+\s+[0-9a-f]{40}\s*$", manifest_txt, re.M)
-if not origins:
-    raise SystemExit("no Alpine origin packages parsed from ui/CORRESPONDING-SOURCE.txt")
+manifest = json.loads((repo / "ui" / "greenhouse-source-manifest.json").read_text(encoding="utf-8"))
+if manifest.get("runtimeBaseImage") != runtime_image:
+    raise SystemExit("manifest runtimeBaseImage does not match ui/Dockerfile")
+
+expected_sha512 = {}
+for entry in manifest["aports"]:
+    for f in entry["files"]:
+        expected_sha512[f["path"]] = f["sha512"]
+for f in manifest["nginx"]["files"]:
+    expected_sha512[f["path"]] = f["sha512"]
+for f in manifest["baseImageLicenses"]:
+    expected_sha512[f["path"]] = f["sha512"]
+
+repo_bundled = {
+    "LICENSE": repo / "LICENSE",
+    "NOTICE": repo / "NOTICE",
+    "THIRD-PARTY-NOTICES-UI.txt": repo / "ui" / "THIRD-PARTY-NOTICES.txt",
+    "UPSTREAM-OS-LICENSES.txt": repo / "ui" / "UPSTREAM-OS-LICENSES.txt",
+    "CORRESPONDING-SOURCE.txt": repo / "ui" / "CORRESPONDING-SOURCE.txt",
+}
+for name, p in repo_bundled.items():
+    expected_sha512[name] = hashlib.sha512(p.read_bytes()).hexdigest()
+
+required = set(expected_sha512) | set(manifest["bundledNotices"]) | {"SHA512SUMS"}
 
 with tarfile.open(archive_file, mode="r:gz") as tf:
     members = {}
@@ -87,26 +114,22 @@ with tarfile.open(archive_file, mode="r:gz") as tf:
             raise SystemExit(f"duplicate member in source archive: {norm}")
         members[norm] = mem
 
-    required = {
-        "SOURCE-MANIFEST.txt",
-        "SHA512SUMS",
-        "LICENSE",
-        "NOTICE",
-        "THIRD-PARTY-NOTICES-UI.txt",
-        "UPSTREAM-OS-LICENSES.txt",
-        "CORRESPONDING-SOURCE.txt",
-        "alpine-packages.txt",
-        "nginx/docker-nginx-unprivileged-LICENSE",
-        "nginx/alpine-Dockerfile",
-        "nginx/alpine-slim-Dockerfile",
-        "nginx/pkg-oss-1.27.5-1.tar.gz",
-        "licenses/nginx/COPYRIGHT",
-    }
-    for o in origins:
-        required.add(f"aports/{o}/APKBUILD")
     missing = sorted(required - set(members))
     if missing:
-        raise SystemExit("source archive missing required members: " + ", ".join(missing))
+        raise SystemExit("source archive missing required members from trusted manifest: " + ", ".join(missing))
+    extra = sorted(set(members) - required)
+    if extra:
+        raise SystemExit("source archive contains unexpected members not in trusted manifest: " + ", ".join(extra))
+
+    actual_digests = {}
+    for rel, mem in members.items():
+        if rel == "SHA512SUMS":
+            continue
+        actual_digests[rel] = hashlib.sha512(tf.extractfile(mem).read()).hexdigest()
+
+    for rel, exp_sha in sorted(expected_sha512.items()):
+        if actual_digests.get(rel) != exp_sha:
+            raise SystemExit(f"trusted manifest SHA-512 mismatch for {rel}")
 
     smanifest = tf.extractfile(members["SOURCE-MANIFEST.txt"]).read().decode("utf-8")
     kv = {}
@@ -125,14 +148,12 @@ with tarfile.open(archive_file, mode="r:gz") as tf:
         if not line.strip():
             continue
         digest, _, rel = line.partition("  ")
-        if len(digest) != 128 or rel not in members:
+        if len(digest) != 128 or rel not in actual_digests:
             raise SystemExit(f"invalid SHA512SUMS entry: {line}")
-        actual = hashlib.sha512(tf.extractfile(members[rel]).read()).hexdigest()
-        if actual != digest:
-            raise SystemExit(f"SHA-512 verification failed for {rel}")
+        if actual_digests[rel] != digest:
+            raise SystemExit(f"SHA512SUMS mismatch for {rel}")
         listed.add(rel)
-    expected_listed = set(members) - {"SHA512SUMS"}
-    if listed != expected_listed:
+    if listed != set(actual_digests):
         raise SystemExit("SHA512SUMS does not cover exact archive contents")
 PY
 }
@@ -146,7 +167,7 @@ if [ -n "$reuse_path" ] && [ -f "$reuse_path" ]; then
     echo "REUSED Greenhouse corresponding-source archive (sourceKey=${source_key}): ${output_path}"
     exit 0
   else
-    echo "INFO: reusable archive ${reuse_path} did not match sourceKey=${source_key}; rebuilding." >&2
+    echo "INFO: reusable archive ${reuse_path} did not match trusted manifest (sourceKey=${source_key}); rebuilding." >&2
   fi
 fi
 
@@ -156,11 +177,15 @@ stage="${work}/stage"
 mkdir -p "${stage}/aports" "${stage}/nginx" "${stage}/licenses"
 
 runtime_image=$(python3 - "$repo_root" <<'PY'
-import pathlib, re, sys
-df = (pathlib.Path(sys.argv[1]) / "ui" / "Dockerfile").read_text(encoding="utf-8")
+import json, pathlib, re, sys
+repo = pathlib.Path(sys.argv[1])
+df = (repo / "ui" / "Dockerfile").read_text(encoding="utf-8")
 m = re.search(r"^FROM\s+(nginxinc/nginx-unprivileged:\S+@sha256:[0-9a-f]{64})\s*$", df, re.M)
 if not m:
     raise SystemExit("missing pinned runtime base image in ui/Dockerfile")
+manifest = json.loads((repo / "ui" / "greenhouse-source-manifest.json").read_text(encoding="utf-8"))
+if manifest.get("runtimeBaseImage") != m.group(1):
+    raise SystemExit("manifest runtimeBaseImage does not match ui/Dockerfile")
 print(m.group(1))
 PY
 )
@@ -193,40 +218,38 @@ cp "${repo_root}/ui/UPSTREAM-OS-LICENSES.txt" "${stage}/UPSTREAM-OS-LICENSES.txt
 cp "${repo_root}/ui/CORRESPONDING-SOURCE.txt" "${stage}/CORRESPONDING-SOURCE.txt"
 
 python3 - "$repo_root" "$stage" "$runtime_image" "$source_key" <<'PY'
-import concurrent.futures, hashlib, pathlib, re, subprocess, sys
+import concurrent.futures, hashlib, json, pathlib, subprocess, sys
 
 repo = pathlib.Path(sys.argv[1])
 stage = pathlib.Path(sys.argv[2])
 runtime_image = sys.argv[3]
 source_key = sys.argv[4]
 
-manifest = (repo / "ui" / "CORRESPONDING-SOURCE.txt").read_text(encoding="utf-8")
-pkgs = re.findall(r"^\s+([a-z0-9-]+)\s+(\S+)\s+(main/[a-z0-9-]+)\s+([0-9a-f]{40})\s*$", manifest, re.M)
-if len(pkgs) == 0:
-    raise SystemExit("no Alpine origin packages parsed from ui/CORRESPONDING-SOURCE.txt")
+manifest = json.loads((repo / "ui" / "greenhouse-source-manifest.json").read_text(encoding="utf-8"))
+if manifest.get("runtimeBaseImage") != runtime_image:
+    raise SystemExit("manifest runtimeBaseImage does not match ui/Dockerfile")
 
-ng_commit_m = re.search(r"^  Commit:\s+([0-9a-f]{40})\s*$", manifest, re.M)
-pkgo_ver_m = re.search(r"https://github\.com/nginx/pkg-oss/archive/([^/\s]+)\.tar\.gz", manifest)
-pkgo_sha_m = re.search(r"^    SHA-512:\s+([0-9a-f]{128})\s*$", manifest, re.M)
-if not (ng_commit_m and pkgo_ver_m and pkgo_sha_m):
-    raise SystemExit("missing pinned NGINX metadata in ui/CORRESPONDING-SOURCE.txt")
-ng_commit = ng_commit_m.group(1)
-pkgo_ver = pkgo_ver_m.group(1)
-pkgo_sha = pkgo_sha_m.group(1)
+def validate_rel(rel):
+    p = pathlib.PurePosixPath(rel)
+    if p.is_absolute() or ".." in p.parts:
+        raise SystemExit(f"unsafe relative path in manifest: {rel}")
+    return rel
 
-def fetch_verified(dest, urls, expected_sha512=None):
+def fetch_verified(dest, urls, expected_sha512):
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err = None
     for u in urls:
+        if not u.startswith("https://"):
+            raise RuntimeError(f"refusing non-HTTPS source URL: {u}")
         res = subprocess.run(
-            ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--max-time", "90", "-o", str(dest), u],
+            ["curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--retry", "3", "--retry-delay", "2", "--max-time", "90", "-o", str(dest), u],
             capture_output=True, text=True
         )
         if res.returncode != 0:
             last_err = f"{u}: {res.stderr.strip() or res.returncode}"
             continue
         actual = hashlib.sha512(dest.read_bytes()).hexdigest()
-        if expected_sha512 and actual != expected_sha512:
+        if actual != expected_sha512:
             last_err = f"{u}: sha512 mismatch {actual[:16]} != {expected_sha512[:16]}"
             dest.unlink(missing_ok=True)
             continue
@@ -234,69 +257,37 @@ def fetch_verified(dest, urls, expected_sha512=None):
     raise RuntimeError(f"failed to fetch {dest.name}: {last_err}")
 
 downloads = []
-for origin, ver, apath, commit in pkgs:
-    pdir = stage / "aports" / origin
-    pdir.mkdir(parents=True, exist_ok=True)
-    ab_path = pdir / "APKBUILD"
-    fetch_verified(ab_path, [f"https://gitlab.alpinelinux.org/alpine/aports/-/raw/{commit}/{apath}/APKBUILD"])
-    eval_script = (
-        "pkgname=; _pkgname=; pkgver=; pkgrel=; _ver=; source=; sha512sums=; "
-        "builddir=; _srcver=; _ab_srcver=; "
-        f". '{ab_path}' 2>/dev/null || true; "
-        "printf '===SOURCE===\\n%s\\n===SHA512===\\n%s\\n' \"$source\" \"$sha512sums\""
-    )
-    out = subprocess.check_output(["sh", "-c", eval_script], text=True)
-    _, rest = out.split("===SOURCE===\n", 1)
-    src_block, sha_block = rest.split("\n===SHA512===\n", 1)
-    sha_map = {}
-    for sline in sha_block.splitlines():
-        sline = sline.strip()
-        if not sline:
-            continue
-        parts = sline.split(None, 1)
-        if len(parts) == 2 and len(parts[0]) == 128:
-            sha_map[parts[1].strip()] = parts[0]
-    for item in [tok.strip() for tok in src_block.split() if tok.strip()]:
-        if "::" in item:
-            fname, url = item.split("::", 1)
-        elif "://" in item:
-            url = item
-            fname = url.rsplit("/", 1)[-1]
-        else:
-            fname = item
-            url = f"https://gitlab.alpinelinux.org/alpine/aports/-/raw/{commit}/{apath}/{fname}"
-        expected = sha_map.get(fname)
-        if not expected:
-            raise SystemExit(f"missing sha512sum for {origin}/{fname} in APKBUILD")
-        tried = [url]
-        if url.startswith("https://ftp.gnu.org/gnu/"):
-            tried.append(url.replace("https://ftp.gnu.org/gnu/", "https://ftpmirror.gnu.org/gnu/"))
-        if "://" in item:
-            tried.append(f"https://dev.alpinelinux.org/archive/{origin}/{fname}")
-        downloads.append((pdir / fname, tried, expected))
+for entry in manifest["aports"]:
+    for f in entry["files"]:
+        rel = validate_rel(f["path"])
+        downloads.append((stage / rel, f["urls"], f["sha512"]))
+for f in manifest["nginx"]["files"]:
+    rel = validate_rel(f["path"])
+    downloads.append((stage / rel, f["urls"], f["sha512"]))
 
-ng_dir = stage / "nginx"
-downloads.extend([
-    (ng_dir / "docker-nginx-unprivileged-LICENSE", [f"https://raw.githubusercontent.com/nginx/docker-nginx-unprivileged/{ng_commit}/LICENSE"], None),
-    (ng_dir / "alpine-slim-Dockerfile", [f"https://raw.githubusercontent.com/nginx/docker-nginx-unprivileged/{ng_commit}/mainline/alpine-slim/Dockerfile"], None),
-    (ng_dir / "alpine-Dockerfile", [f"https://raw.githubusercontent.com/nginx/docker-nginx-unprivileged/{ng_commit}/mainline/alpine/Dockerfile"], None),
-    (ng_dir / f"pkg-oss-{pkgo_ver}.tar.gz", [f"https://github.com/nginx/pkg-oss/archive/{pkgo_ver}.tar.gz"], pkgo_sha),
-])
-
-print(f"Downloading and SHA-512 verifying {len(downloads)} Greenhouse source/build files across {len(pkgs)} Alpine origin packages + NGINX...")
+print(f"Downloading and SHA-512 verifying {len(downloads)} Greenhouse source/build files from trusted manifest (no APKBUILD execution)...")
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
     futs = [ex.submit(fetch_verified, dest, urls, exp) for dest, urls, exp in downloads]
     for f in concurrent.futures.as_completed(futs):
         f.result()
 
+# Verify extracted base-image license files match the trusted manifest
+for lf in manifest["baseImageLicenses"]:
+    rel = validate_rel(lf["path"])
+    p = stage / rel
+    if not p.is_file():
+        raise SystemExit(f"missing base-image license file: {rel}")
+    actual = hashlib.sha512(p.read_bytes()).hexdigest()
+    if actual != lf["sha512"]:
+        raise SystemExit(f"base-image license SHA-512 mismatch for {rel}")
+
 (stage / "SOURCE-MANIFEST.txt").write_text(
     f"sourceKey={source_key}\n"
     f"runtimeBaseImage={runtime_image}\n"
-    f"originCount={len(pkgs)}\n"
+    f"originCount={len(manifest['aports'])}\n"
     f"downloadedFileCount={len(downloads)}\n"
-    f"nginxCommit={ng_commit}\n"
-    f"pkgOssVersion={pkgo_ver}\n"
-    f"pkgOssSha512={pkgo_sha}\n"
+    f"nginxCommit={manifest['nginx']['commit']}\n"
+    f"pkgOssVersion={manifest['nginx']['pkgOssVersion']}\n"
     f"firstPartyUiSource=https://github.com/opentendril/opentendril (ui/ at release tag)\n",
     encoding="utf-8",
 )

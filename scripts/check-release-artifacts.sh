@@ -176,15 +176,43 @@ try:
         fail("ui/Dockerfile is missing digest-pinned runtime base image")
     expected_runtime_image = m_img.group(1)
 
+    manifest_bytes = (repo_root / "ui" / "greenhouse-source-manifest.json").read_bytes()
+    trusted_manifest = json.loads(manifest_bytes.decode("utf-8"))
+    if trusted_manifest.get("runtimeBaseImage") != expected_runtime_image:
+        fail("ui/greenhouse-source-manifest.json runtimeBaseImage does not match ui/Dockerfile")
+
     key_hasher = hashlib.sha256()
     key_hasher.update(("runtimeBaseImage=" + expected_runtime_image + "\n").encode("utf-8"))
-    for rel in ("LICENSE", "NOTICE", "ui/THIRD-PARTY-NOTICES.txt", "ui/UPSTREAM-OS-LICENSES.txt", "ui/CORRESPONDING-SOURCE.txt"):
+    for rel in (
+        "LICENSE",
+        "NOTICE",
+        "ui/THIRD-PARTY-NOTICES.txt",
+        "ui/UPSTREAM-OS-LICENSES.txt",
+        "ui/CORRESPONDING-SOURCE.txt",
+        "ui/greenhouse-source-manifest.json",
+    ):
         data = (repo_root / rel).read_bytes()
         key_hasher.update(f"{rel}={hashlib.sha256(data).hexdigest()}\n".encode("utf-8"))
     expected_source_key = key_hasher.hexdigest()
 
-    cs_manifest = (repo_root / "ui" / "CORRESPONDING-SOURCE.txt").read_text(encoding="utf-8")
-    expected_origins = re.findall(r"^\s+([a-z0-9-]+)\s+\S+\s+main/[a-z0-9-]+\s+[0-9a-f]{40}\s*$", cs_manifest, re.M)
+    expected_sha512 = {}
+    for entry in trusted_manifest["aports"]:
+        for f in entry["files"]:
+            expected_sha512[f["path"]] = f["sha512"]
+    for f in trusted_manifest["nginx"]["files"]:
+        expected_sha512[f["path"]] = f["sha512"]
+    for f in trusted_manifest["baseImageLicenses"]:
+        expected_sha512[f["path"]] = f["sha512"]
+    for name, rel in (
+        ("LICENSE", "LICENSE"),
+        ("NOTICE", "NOTICE"),
+        ("THIRD-PARTY-NOTICES-UI.txt", "ui/THIRD-PARTY-NOTICES.txt"),
+        ("UPSTREAM-OS-LICENSES.txt", "ui/UPSTREAM-OS-LICENSES.txt"),
+        ("CORRESPONDING-SOURCE.txt", "ui/CORRESPONDING-SOURCE.txt"),
+    ):
+        expected_sha512[name] = hashlib.sha512((repo_root / rel).read_bytes()).hexdigest()
+
+    required_src = set(expected_sha512) | set(trusted_manifest["bundledNotices"]) | {"SHA512SUMS"}
 
     with tarfile.open(source_archive_path, mode="r:gz") as sarch:
         smembers = {}
@@ -198,26 +226,23 @@ try:
             if snorm in smembers:
                 fail("Greenhouse corresponding-source archive contains duplicate member: " + snorm)
             smembers[snorm] = sm
-        required_src = {
-            "SOURCE-MANIFEST.txt",
-            "SHA512SUMS",
-            "LICENSE",
-            "NOTICE",
-            "THIRD-PARTY-NOTICES-UI.txt",
-            "UPSTREAM-OS-LICENSES.txt",
-            "CORRESPONDING-SOURCE.txt",
-            "alpine-packages.txt",
-            "nginx/docker-nginx-unprivileged-LICENSE",
-            "nginx/alpine-Dockerfile",
-            "nginx/alpine-slim-Dockerfile",
-            "nginx/pkg-oss-1.27.5-1.tar.gz",
-            "licenses/nginx/COPYRIGHT",
-        }
-        for origin in expected_origins:
-            required_src.add(f"aports/{origin}/APKBUILD")
+
         missing_src = sorted(required_src - set(smembers))
         if missing_src:
-            fail("Greenhouse corresponding-source archive is missing required members: " + ", ".join(missing_src))
+            fail("Greenhouse corresponding-source archive is missing required members from trusted manifest: " + ", ".join(missing_src))
+        extra_src = sorted(set(smembers) - required_src)
+        if extra_src:
+            fail("Greenhouse corresponding-source archive contains unexpected members not in trusted manifest: " + ", ".join(extra_src))
+
+        actual_digests = {}
+        for srel, sm in smembers.items():
+            if srel == "SHA512SUMS":
+                continue
+            actual_digests[srel] = hashlib.sha512(sarch.extractfile(sm).read()).hexdigest()
+
+        for srel, exp_sha in sorted(expected_sha512.items()):
+            if actual_digests.get(srel) != exp_sha:
+                fail("Greenhouse corresponding-source archive trusted manifest SHA-512 mismatch for " + srel)
 
         smanifest_lines = sarch.extractfile(smembers["SOURCE-MANIFEST.txt"]).read().decode("utf-8").splitlines()
         smanifest = dict(line.split("=", 1) for line in smanifest_lines if "=" in line)
@@ -232,16 +257,15 @@ try:
             if not line.strip():
                 continue
             sdig, _, srel = line.partition("  ")
-            if len(sdig) != 128 or srel not in smembers:
+            if len(sdig) != 128 or srel not in actual_digests:
                 fail("Greenhouse corresponding-source archive has invalid SHA512SUMS line")
-            actual = hashlib.sha512(sarch.extractfile(smembers[srel]).read()).hexdigest()
-            if actual != sdig:
+            if actual_digests[srel] != sdig:
                 fail("Greenhouse corresponding-source archive SHA-512 mismatch for " + srel)
             listed.add(srel)
-        if listed != set(smembers) - {"SHA512SUMS"}:
+        if listed != set(actual_digests):
             fail("Greenhouse corresponding-source archive SHA512SUMS does not cover exact members")
-except (OSError, EOFError, tarfile.TarError, UnicodeDecodeError) as error:
+except (OSError, EOFError, tarfile.TarError, UnicodeDecodeError, json.JSONDecodeError, KeyError) as error:
     fail("Greenhouse corresponding-source archive is malformed: " + str(error))
 
-print("PASS Greenhouse corresponding-source archive completeness, sourceKey, and SHA-512 verification")
+print("PASS Greenhouse corresponding-source archive trusted-manifest completeness, sourceKey, and SHA-512 verification")
 PY

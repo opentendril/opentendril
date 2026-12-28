@@ -80,10 +80,12 @@ Scope note:
   OpenTendril does not make a standalone written-offer commitment in this file.
   Instead, each release distributes a deterministic, SHA-512-verified
   corresponding-source archive (`opentendril-greenhouse-linux-amd64-source.tar.gz`)
-  containing every pinned APKBUILD, Alpine patch, upstream source tarball,
-  NGINX build Dockerfile, `nginx/pkg-oss` archive, package inventory, and
-  required licence text listed above. That archive is reused across releases
-  whenever the pinned runtime base image and manifests are unchanged.
+  built and verified against the committed trusted manifest in
+  `ui/greenhouse-source-manifest.json` (every pinned APKBUILD, Alpine patch,
+  upstream source tarball, NGINX build Dockerfile, `nginx/pkg-oss` archive,
+  package inventory, and required licence text listed above). That archive is
+  reused across releases whenever the pinned runtime base image and manifests
+  are unchanged.
 
   Note: The `org.opencontainers.image.licenses` OCI label describes the
   first-party OpenTendril web UI; each component inside this image remains
