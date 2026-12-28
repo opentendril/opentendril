@@ -2,8 +2,9 @@
 # Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Isolated fixture tests for scripts/check-release-artifacts.sh
-#   covering exact release assets, checksums, platform archives, Greenhouse
-#   image metadata/licences, and corresponding-source archive verification.
+#   covering exact release assets, checksums, Create Release files: list,
+#   platform archives, Greenhouse image metadata/licences, and
+#   corresponding-source archive verification.
 #
 # Usage:
 #   bash scripts/release-artifact-test.sh
@@ -21,10 +22,90 @@ passes=0
 failures=0
 trap 'rm -rf "${tmp_root}"' EXIT
 
+write_release_workflow() {
+  local mode="${1:-valid}"
+  python3 - "${fixture_repo}/.github/workflows/release.yml" "${mode}" <<'PY'
+import pathlib, sys
+
+out_path = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+
+assets = [
+    "dist/opentendril-linux-amd64.tar.gz",
+    "dist/opentendril-linux-arm64.tar.gz",
+    "dist/opentendril-darwin-amd64.tar.gz",
+    "dist/opentendril-darwin-arm64.tar.gz",
+    "dist/opentendril-greenhouse-linux-amd64.tar.gz",
+    "dist/opentendril-greenhouse-linux-amd64-source.tar.gz",
+    "dist/install.sh",
+    "dist/tendril-upgrade.sh",
+    "dist/LICENSE",
+    "dist/NOTICE",
+    "dist/THIRD-PARTY-NOTICES.txt",
+    "dist/checksums.txt",
+]
+
+if mode == "missing-asset":
+    assets.remove("dist/NOTICE")
+elif mode == "duplicate-asset":
+    assets.append("dist/checksums.txt")
+elif mode == "duplicate-replaces-missing":
+    assets[assets.index("dist/NOTICE")] = "dist/LICENSE"
+elif mode == "unexpected-extra":
+    assets.append("dist/unexpected.txt")
+elif mode == "unexpected-replaces-missing":
+    assets[assets.index("dist/NOTICE")] = "dist/unexpected.txt"
+elif mode == "glob-entry":
+    assets[assets.index("dist/NOTICE")] = "dist/*"
+elif mode == "non-dist-entry":
+    assets[assets.index("dist/NOTICE")] = "NOTICE"
+
+files_lines = "\n".join(f"            {a}" for a in assets)
+files_block = f"          files: |\n{files_lines}\n"
+if mode == "missing-files-block":
+    files_block = ""
+elif mode == "duplicate-files-key":
+    files_block = files_block + f"          files: |\n{files_lines}\n"
+
+# Always include a dist/ argument outside Create Release to reproduce the
+# defect where whole-file grep counted build-greenhouse-source-archive.sh's
+# output path as a thirteenth publication asset.
+create_release_step = (
+    "      - name: Create Release\n"
+    "        uses: softprops/action-gh-release@v2\n"
+    "        with:\n"
+    "          fail_on_unmatched_files: true\n"
+    f"{files_block}"
+    "          body: |\n"
+    "            files:\n"
+    "            dist/not-a-real-asset\n"
+)
+if mode == "missing-step":
+    create_release_step = ""
+elif mode == "duplicate-step":
+    create_release_step = create_release_step + create_release_step
+
+workflow = (
+    "name: Publish Release\n"
+    "jobs:\n"
+    "  publish:\n"
+    "    steps:\n"
+    "      - name: Build platform archives\n"
+    "        run: |\n"
+    "          bash scripts/build-greenhouse-source-archive.sh \\\n"
+    "            dist/opentendril-greenhouse-linux-amd64-source.tar.gz \\\n"
+    "            \"${reuse_source_archive}\"\n"
+    f"{create_release_step}"
+)
+out_path.write_text(workflow, encoding="utf-8")
+PY
+}
+
 setup_fixture_repo() {
-  mkdir -p "${fixture_repo}/scripts" "${fixture_repo}/ui"
+  mkdir -p "${fixture_repo}/scripts" "${fixture_repo}/ui" "${fixture_repo}/.github/workflows"
   cp "${script_dir}/check-release-artifacts.sh" "${verifier}"
   chmod +x "${verifier}"
+  write_release_workflow valid
   printf 'FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:%064d\n' 1 > "${fixture_repo}/ui/Dockerfile"
   printf 'fixture license\n' > "${fixture_repo}/LICENSE"
   printf 'fixture notice\n' > "${fixture_repo}/NOTICE"
@@ -337,6 +418,33 @@ for smode in wrong-key missing-apkbuild missing-tarball missing-patch tampered-t
   write_checksums
   expect_failure "${smode} Greenhouse corresponding-source archive is rejected (even with regenerated SHA512SUMS)"
 done
+
+reset_fixture
+write_release_workflow valid
+if bash "${verifier}" "${dist}" "${version}" "${source_sha}" >/dev/null; then
+  pass "Create Release files: check ignores dist/ build args outside Create Release and body: prose"
+else
+  fail "Create Release files: check ignores dist/ build args outside Create Release and body: prose"
+fi
+
+for wmode in \
+  missing-asset \
+  duplicate-asset \
+  duplicate-replaces-missing \
+  unexpected-extra \
+  unexpected-replaces-missing \
+  glob-entry \
+  non-dist-entry \
+  missing-files-block \
+  duplicate-files-key \
+  missing-step \
+  duplicate-step
+do
+  reset_fixture
+  write_release_workflow "${wmode}"
+  expect_failure "Create Release files: ${wmode} workflow is rejected"
+done
+write_release_workflow valid
 
 echo
 if [ "${failures}" -gt 0 ]; then

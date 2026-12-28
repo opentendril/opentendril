@@ -2,9 +2,9 @@
 # Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Fail-closed verifier for staged OpenTendril release artefacts
-#   (exact 12-asset set, SHA-256 checksums, 5-member platform archives,
-#   Greenhouse image integrity/metadata/licences, and corresponding-source
-#   archive completeness, sourceKey, and SHA-512 sums).
+#   (exact 12-asset set, SHA-256 checksums, Create Release files: list,
+#   5-member platform archives, Greenhouse image integrity/metadata/licences,
+#   and corresponding-source archive completeness, sourceKey, and SHA-512 sums).
 #
 # Usage:
 #   scripts/check-release-artifacts.sh <dist-directory> <version> <source-sha>
@@ -268,4 +268,123 @@ except (OSError, EOFError, tarfile.TarError, UnicodeDecodeError, json.JSONDecode
     fail("Greenhouse corresponding-source archive is malformed: " + str(error))
 
 print("PASS Greenhouse corresponding-source archive trusted-manifest completeness, sourceKey, and SHA-512 verification")
+
+# Publication uploads the Create Release files: list, not "everything in dist/".
+# Scope verification strictly to that block inside .github/workflows/release.yml
+# so dist/ references elsewhere in the workflow cannot pollute the count.
+workflow_path = repo_root / ".github" / "workflows" / "release.yml"
+if not workflow_path.is_file():
+    fail("release workflow is missing: .github/workflows/release.yml")
+
+
+def parse_create_release_files(text):
+    lines = text.splitlines()
+    step_re = re.compile(r"^([ \t]*)-\s+name:\s+Create Release\s*$")
+    matches = []
+    for idx, line in enumerate(lines):
+        m = step_re.match(line)
+        if m:
+            if "\t" in m.group(1):
+                fail("release workflow Create Release step uses tab indentation")
+            matches.append((idx, len(m.group(1))))
+    if len(matches) != 1:
+        fail(f"release workflow must contain exactly one 'Create Release' step (found {len(matches)})")
+
+    step_start, step_indent = matches[0]
+    step_end = len(lines)
+    next_step_re = re.compile(r"^([ ]*)-\s+")
+    for idx in range(step_start + 1, len(lines)):
+        line = lines[idx]
+        if not line.strip():
+            continue
+        leading = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading:
+            continue
+        indent = len(leading)
+        if indent < step_indent or (indent == step_indent and next_step_re.match(line)):
+            step_end = idx
+            break
+
+    step_lines = lines[step_start + 1 : step_end]
+    with_key_re = re.compile(r"^([ ]*)with:\s*$")
+    with_matches = []
+    for offset, line in enumerate(step_lines):
+        m = with_key_re.match(line)
+        if m and len(m.group(1)) > step_indent:
+            with_matches.append((offset, len(m.group(1))))
+    if len(with_matches) != 1:
+        fail(f"Create Release step must contain exactly one 'with:' block (found {len(with_matches)})")
+
+    with_offset, with_indent = with_matches[0]
+    key_indent = None
+    files_matches = []
+    with_lines = step_lines[with_offset + 1 :]
+    for offset, line in enumerate(with_lines):
+        if not line.strip():
+            continue
+        leading = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading:
+            continue
+        indent = len(leading)
+        if indent <= with_indent:
+            break
+        if key_indent is None:
+            key_indent = indent
+        if indent == key_indent:
+            m = re.match(r"^[ ]*files:(.*)$", line)
+            if m:
+                files_matches.append((offset, indent, m.group(1).strip()))
+    if len(files_matches) != 1:
+        fail(f"Create Release 'with:' block must contain exactly one 'files:' key (found {len(files_matches)})")
+
+    files_offset, files_indent, files_value = files_matches[0]
+    if files_value != "|":
+        fail("Create Release 'files:' must be a literal block scalar ('files: |')")
+
+    raw_entries = []
+    for line in with_lines[files_offset + 1 :]:
+        if not line.strip():
+            continue
+        leading = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading:
+            fail("Create Release files: block uses tab indentation")
+        if len(leading) <= files_indent:
+            break
+        raw_entries.append(line.strip())
+    return raw_entries
+
+
+try:
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+except (OSError, UnicodeDecodeError) as error:
+    fail("could not read .github/workflows/release.yml: " + str(error))
+
+raw_publish_entries = parse_create_release_files(workflow_text)
+listed_publish_assets = []
+seen_publish_assets = set()
+duplicates = []
+for entry in raw_publish_entries:
+    m = re.fullmatch(r"dist/([A-Za-z0-9._-]+)", entry)
+    if not m:
+        fail("Create Release files: entry must be an explicit dist/<filename> asset (got " + entry + ")")
+    name = m.group(1)
+    if name in seen_publish_assets:
+        duplicates.append(name)
+    seen_publish_assets.add(name)
+    listed_publish_assets.append(name)
+
+if duplicates:
+    fail("Create Release files: list contains duplicate asset(s): " + ", ".join(sorted(set(duplicates))))
+missing_publish = sorted(set(asset_names) - seen_publish_assets)
+unexpected_publish = sorted(seen_publish_assets - set(asset_names))
+if missing_publish or unexpected_publish or len(listed_publish_assets) != len(asset_names):
+    parts = []
+    if missing_publish:
+        parts.append("missing=" + ",".join(missing_publish))
+    if unexpected_publish:
+        parts.append("unexpected=" + ",".join(unexpected_publish))
+    parts.append(f"count={len(listed_publish_assets)}/{len(asset_names)}")
+    fail("Create Release files: list differs from expected twelve assets (" + "; ".join(parts) + ")")
+
+print("PASS Create Release files: list names exactly the twelve expected dist/ assets")
 PY
