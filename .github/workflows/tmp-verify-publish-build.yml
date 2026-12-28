@@ -1,0 +1,88 @@
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: Temporary non-publishing check verifying the actual Build platform
+#   archives step from release.yml on a GitHub-hosted runner. Removed before PR
+#   handoff.
+
+name: Temporary Publication Build Check
+
+on:
+  push:
+    branches:
+      - staging/ai-release-asset-guard
+
+permissions:
+  contents: read
+
+jobs:
+  verify-publish-build:
+    name: Run actual Build platform archives step (no tag/release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          fetch-tags: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Execute Build platform archives from release.yml
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          expected_version="$(bash scripts/release-version.sh current)"
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script}"' EXIT
+          python3 - "${SOURCE_SHA}" "${expected_version}" "${REPO_SLUG}" "${tmp_script}" <<'PY'
+          import pathlib, sys
+
+          source_sha, version, repo_slug, out_path = sys.argv[1:]
+          lines = pathlib.Path(".github/workflows/release.yml").read_text(encoding="utf-8").splitlines()
+          start = None
+          for i, line in enumerate(lines):
+              if line == "      - name: Build platform archives":
+                  start = i
+                  break
+          if start is None:
+              raise SystemExit("Build platform archives step not found in release.yml")
+          run_idx = None
+          for i in range(start + 1, len(lines)):
+              if lines[i] == "        run: |":
+                  run_idx = i
+                  break
+          if run_idx is None:
+              raise SystemExit("run: | block not found for Build platform archives")
+          body = []
+          for line in lines[run_idx + 1 :]:
+              if line == "":
+                  body.append("")
+              elif line.startswith("          "):
+                  body.append(line[10:])
+              else:
+                  break
+          script = "\n".join(body) + "\n"
+          script = script.replace("${{ needs.bind.outputs.source-sha }}", source_sha)
+          script = script.replace("${{ needs.bind.outputs.version }}", version)
+          script = script.replace("${{ github.repository }}", repo_slug)
+          if "${{" in script:
+              raise SystemExit("Unresolved GitHub Actions expression remained in extracted step")
+          pathlib.Path(out_path).write_text(script, encoding="utf-8")
+          print(f"Extracted {len(body)} lines from Build platform archives step.")
+          PY
+          bash "${tmp_script}"
+          echo "--- dist/ ---"
+          ls -la dist
+          echo "--- checksums.txt ---"
+          cat dist/checksums.txt
