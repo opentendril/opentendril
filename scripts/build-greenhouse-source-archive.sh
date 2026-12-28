@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Deterministically build (or verify and reuse) the corresponding-source
 #   archive for the pinned Greenhouse runtime base image using the trusted

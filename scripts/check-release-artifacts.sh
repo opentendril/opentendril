@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Fail-closed verifier for staged OpenTendril release artefacts
 #   (exact 12-asset set, SHA-256 checksums, 5-member platform archives,

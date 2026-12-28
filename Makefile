@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Root build, test, deployment, and source-hygiene targets for OpenTendril.
 #   Release identity is read from VERSION; cmd/stem builds use selective

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # File: scripts/dev-deploy.sh
 # Purpose: Deploy the Stem, the MCP client, and Greenhouse from one clean checkout.

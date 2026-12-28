@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Isolated fixture tests for scripts/check-release-artifacts.sh
 #   covering exact release assets, checksums, platform archives, Greenhouse

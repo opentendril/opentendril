@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # File: scripts/dev-deploy-test.sh
 # Purpose: Hermetically test scripts/dev-deploy.sh and its Greenhouse lifecycle

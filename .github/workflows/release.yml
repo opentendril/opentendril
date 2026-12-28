@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Governed workflow_dispatch release publication from main (bind,
 #   verify, publish) producing verified binaries, Greenhouse archives, scripts,

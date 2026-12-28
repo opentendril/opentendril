@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Reference/development Docker Compose stack for the Greenhouse UI
 #   (profiles: ui, ui-tcp) and containerized Go tests (profile: test).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Drew Wolrige
+# Part of OpenTendril
 # SPDX-License-Identifier: Apache-2.0
 # Purpose: Build and verify release-shaped candidate assets locally (four
 #   cross-platform binary archives with licence notices, Greenhouse image and
