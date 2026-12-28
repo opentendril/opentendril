@@ -198,7 +198,7 @@ and selects `main` as the workflow branch.
 
 ## Current public asset contract
 
-The GitHub Release contains exactly these 11 assets:
+The GitHub Release contains exactly these 12 assets:
 
 - `install.sh` (includes embedded full Apache License 2.0 text)
 - `tendril-upgrade.sh` (includes embedded full Apache License 2.0 text)
@@ -210,6 +210,7 @@ The GitHub Release contains exactly these 11 assets:
 - `opentendril-darwin-amd64.tar.gz`
 - `opentendril-darwin-arm64.tar.gz`
 - `opentendril-greenhouse-linux-amd64.tar.gz`
+- `opentendril-greenhouse-linux-amd64-source.tar.gz`
 - `checksums.txt`
 
 Each platform archive contains exactly five files:
@@ -231,7 +232,15 @@ bridge. They are not interchangeable.
 the containerized Greenhouse web UI, built from digest-pinned base images with
 `/usr/share/licenses/opentendril/{LICENSE,NOTICE,THIRD-PARTY-NOTICES-UI.txt,UPSTREAM-OS-LICENSES.txt,CORRESPONDING-SOURCE.txt,alpine-packages.txt}`.
 
-`checksums.txt` covers all ten payload assets. Releases remain GitHub Release
+`opentendril-greenhouse-linux-amd64-source.tar.gz` is the deterministic,
+reusable corresponding-source archive for the pinned Greenhouse runtime base
+image, built and SHA-512 verified by `scripts/build-greenhouse-source-archive.sh`
+(containing all pinned Alpine `APKBUILD`s, patches, upstream source tarballs,
+NGINX Dockerfiles, `nginx/pkg-oss`, `alpine-packages.txt`, and required licence
+texts). It is reused across releases whenever the pinned runtime base image and
+source manifests are unchanged.
+
+`checksums.txt` covers all eleven payload assets. Releases remain GitHub Release
 asset distributions and do not publish to GHCR.
 
 ## Post-publication verification
@@ -257,7 +266,7 @@ test "$(printf '%s\n' "${releaseinfo}" | cut -f1)" = "${tag}"
 test "$(printf '%s\n' "${releaseinfo}" | cut -f2)" = "false"
 test -n "$(printf '%s\n' "${releaseinfo}" | cut -f3)"
 
-expectedassets=$'LICENSE\nNOTICE\nTHIRD-PARTY-NOTICES.txt\nchecksums.txt\ninstall.sh\nopentendril-darwin-amd64.tar.gz\nopentendril-darwin-arm64.tar.gz\nopentendril-greenhouse-linux-amd64.tar.gz\nopentendril-linux-amd64.tar.gz\nopentendril-linux-arm64.tar.gz\ntendril-upgrade.sh'
+expectedassets=$'LICENSE\nNOTICE\nTHIRD-PARTY-NOTICES.txt\nchecksums.txt\ninstall.sh\nopentendril-darwin-amd64.tar.gz\nopentendril-darwin-arm64.tar.gz\nopentendril-greenhouse-linux-amd64-source.tar.gz\nopentendril-greenhouse-linux-amd64.tar.gz\nopentendril-linux-amd64.tar.gz\nopentendril-linux-arm64.tar.gz\ntendril-upgrade.sh'
 actualassets="$(gh release view "${tag}" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
 test "${actualassets}" = "${expectedassets}"
 

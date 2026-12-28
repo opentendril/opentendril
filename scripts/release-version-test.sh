@@ -1012,6 +1012,7 @@ for archive in \
   opentendril-darwin-amd64.tar.gz \
   opentendril-darwin-arm64.tar.gz \
   opentendril-greenhouse-linux-amd64.tar.gz \
+  opentendril-greenhouse-linux-amd64-source.tar.gz \
   tendril-upgrade.sh \
   LICENSE \
   NOTICE \
@@ -1038,15 +1039,22 @@ want_published_assets="$(printf '%s\n' \
   install.sh \
   opentendril-darwin-amd64.tar.gz \
   opentendril-darwin-arm64.tar.gz \
+  opentendril-greenhouse-linux-amd64-source.tar.gz \
   opentendril-greenhouse-linux-amd64.tar.gz \
   opentendril-linux-amd64.tar.gz \
   opentendril-linux-arm64.tar.gz \
   tendril-upgrade.sh | sort)"
 if [ "${published_assets}" = "${want_published_assets}" ]; then
-  pass "GitHub Release asset list contains exactly the eleven verified assets"
+  pass "GitHub Release asset list contains exactly the twelve verified assets"
 else
-  fail "GitHub Release asset list contains exactly the eleven verified assets" \
+  fail "GitHub Release asset list contains exactly the twelve verified assets" \
     "assets=$(printf '%s' "${published_assets}" | tr '\n' ' ')"
+fi
+
+if grep -q "go-version: '1.26.12'" "${release_yml}"; then
+  pass "release workflow Go version matches CI and release-candidate toolchain (1.26.12)"
+else
+  fail "release workflow Go version matches CI and release-candidate toolchain (1.26.12)"
 fi
 
 if grep -q 'stem_tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx"' "${release_yml}" &&

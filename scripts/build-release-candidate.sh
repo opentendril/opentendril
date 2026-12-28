@@ -121,6 +121,9 @@ if [ "$loaded_metadata" != "$expected_metadata" ]; then
   exit 1
 fi
 
+bash "${script_dir}/build-greenhouse-source-archive.sh" \
+  "${dist_dir}/opentendril-greenhouse-linux-amd64-source.tar.gz"
+
 (
   cd "$dist_dir"
   sha256sum \
@@ -129,6 +132,7 @@ fi
     opentendril-darwin-amd64.tar.gz \
     opentendril-darwin-arm64.tar.gz \
     opentendril-greenhouse-linux-amd64.tar.gz \
+    opentendril-greenhouse-linux-amd64-source.tar.gz \
     install.sh \
     tendril-upgrade.sh \
     LICENSE \

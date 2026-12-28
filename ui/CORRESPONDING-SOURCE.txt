@@ -77,11 +77,13 @@ Exact Alpine aports build definitions for copyleft OS packages:
     https://gitlab.alpinelinux.org/alpine/aports/-/tree/<commit>/<aports-path>
 
 Scope note:
-  OpenTendril does not make a standalone written-offer commitment in this file
-  and does not currently mirror third-party upstream OS source tarballs within
-  this repository or release archive. Instead, this manifest pins immutable
-  build recipes, patch directories, checksums, and bundled licence texts for
-  the exact unmodified base-image packages redistributed with Greenhouse.
+  OpenTendril does not make a standalone written-offer commitment in this file.
+  Instead, each release distributes a deterministic, SHA-512-verified
+  corresponding-source archive (`opentendril-greenhouse-linux-amd64-source.tar.gz`)
+  containing every pinned APKBUILD, Alpine patch, upstream source tarball,
+  NGINX build Dockerfile, `nginx/pkg-oss` archive, package inventory, and
+  required licence text listed above. That archive is reused across releases
+  whenever the pinned runtime base image and manifests are unchanged.
 
   Note: The `org.opencontainers.image.licenses` OCI label describes the
   first-party OpenTendril web UI; each component inside this image remains

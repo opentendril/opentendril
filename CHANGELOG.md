@@ -85,7 +85,9 @@ where versions are cut.
   and release assets; enabled selective `gotreesitter` grammar builds
   (`python`, `javascript`, `typescript`, `tsx`); and pinned Greenhouse base
   images by digest with UI notices, upstream OS licence texts, pinned source
-  references, and build-time `alpine-packages.txt`. Previously published
+  references, build-time `alpine-packages.txt`, and a reusable SHA-512-verified
+  `opentendril-greenhouse-linux-amd64-source.tar.gz` release asset. Release
+  builds are aligned to Go `1.26.12`. Previously published
   releases (`v0.1.0` through `v0.5.11`) remain under their original MIT
   License terms.
 - **Greenhouse run review.** Opening a matured or withered Sprout run puts

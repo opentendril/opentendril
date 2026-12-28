@@ -94,6 +94,59 @@ with open(path, "wb") as output:
 PY
 }
 
+write_source_archive() {
+  local mode="${1:-valid}"
+  python3 - "${repo_root}" "${dist}/opentendril-greenhouse-linux-amd64-source.tar.gz" "${mode}" <<'PY'
+import hashlib, io, pathlib, re, sys, tarfile, gzip
+
+repo = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+mode = sys.argv[3]
+
+df = (repo / "ui" / "Dockerfile").read_text(encoding="utf-8")
+runtime_image = re.search(r"^FROM\s+(nginxinc/nginx-unprivileged:\S+@sha256:[0-9a-f]{64})\s*$", df, re.M).group(1)
+kh = hashlib.sha256()
+kh.update(("runtimeBaseImage=" + runtime_image + "\n").encode("utf-8"))
+for rel in ("LICENSE", "NOTICE", "ui/THIRD-PARTY-NOTICES.txt", "ui/UPSTREAM-OS-LICENSES.txt", "ui/CORRESPONDING-SOURCE.txt"):
+    data = (repo / rel).read_bytes()
+    kh.update(f"{rel}={hashlib.sha256(data).hexdigest()}\n".encode("utf-8"))
+source_key = "0" * 64 if mode == "wrong-key" else kh.hexdigest()
+
+manifest_txt = (repo / "ui" / "CORRESPONDING-SOURCE.txt").read_text(encoding="utf-8")
+origins = re.findall(r"^\s+([a-z0-9-]+)\s+\S+\s+main/[a-z0-9-]+\s+[0-9a-f]{40}\s*$", manifest_txt, re.M)
+
+files = {
+    "SOURCE-MANIFEST.txt": f"sourceKey={source_key}\nruntimeBaseImage={runtime_image}\n".encode("utf-8"),
+    "LICENSE": b"fixture license\n",
+    "NOTICE": b"fixture notice\n",
+    "THIRD-PARTY-NOTICES-UI.txt": b"fixture ui notices\n",
+    "UPSTREAM-OS-LICENSES.txt": b"fixture upstream licenses\n",
+    "CORRESPONDING-SOURCE.txt": b"fixture corresponding source\n",
+    "alpine-packages.txt": b"package\tversion\torigin\tlicense\turl\tmaintainer\n",
+    "nginx/docker-nginx-unprivileged-LICENSE": b"fixture nginx license\n",
+    "nginx/alpine-Dockerfile": b"FROM alpine\n",
+    "nginx/alpine-slim-Dockerfile": b"FROM alpine\n",
+    "nginx/pkg-oss-1.27.5-1.tar.gz": b"fixture pkg-oss\n",
+    "licenses/nginx/COPYRIGHT": b"fixture nginx copyright\n",
+}
+for o in origins:
+    files[f"aports/{o}/APKBUILD"] = f"pkgname={o}\n".encode("utf-8")
+if mode == "missing-apkbuild":
+    files.pop(f"aports/{origins[0]}/APKBUILD")
+
+sums = [f"{hashlib.sha512(data).hexdigest()}  {name}" for name, data in sorted(files.items())]
+files["SHA512SUMS"] = ("\n".join(sums) + "\n").encode("utf-8")
+
+with open(out_path, "wb") as output:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w:") as archive:
+            for name, content in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
+PY
+}
+
 write_checksums() {
   (
     cd "${dist}"
@@ -108,6 +161,7 @@ write_checksums() {
       opentendril-darwin-amd64.tar.gz \
       opentendril-darwin-arm64.tar.gz \
       opentendril-greenhouse-linux-amd64.tar.gz \
+      opentendril-greenhouse-linux-amd64-source.tar.gz \
       > checksums.txt
   )
 }
@@ -137,6 +191,7 @@ reset_fixture() {
     tar -C "${staging}" -czf "${dist}/${archive}" LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp
   done
   write_greenhouse_archive
+  write_source_archive
   write_checksums
 }
 
@@ -182,6 +237,17 @@ reset_fixture
 tar -C "${tmp_root}/platform-staging" -czf "${dist}/opentendril-linux-amd64.tar.gz" tendril tendril-mcp
 write_checksums
 expect_failure "platform archive missing licence notices is rejected"
+
+reset_fixture
+rm "${dist}/opentendril-greenhouse-linux-amd64-source.tar.gz"
+expect_failure "missing Greenhouse corresponding-source archive is rejected"
+
+for smode in wrong-key missing-apkbuild; do
+  reset_fixture
+  write_source_archive "${smode}"
+  write_checksums
+  expect_failure "${smode} Greenhouse corresponding-source archive is rejected"
+done
 
 echo
 if [ "${failures}" -gt 0 ]; then

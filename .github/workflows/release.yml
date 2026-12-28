@@ -76,9 +76,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          # Keep in lockstep with ci.yml — never ship public release binaries
-          # built with an end-of-life toolchain (EOL Go carries known stdlib CVEs).
-          go-version: '1.26.x'
+          # Keep in lockstep with ci.yml and scripts/build-release-candidate.sh
+          # so release binaries match the verified toolchain and stdlib notices.
+          go-version: '1.26.12'
 
       - name: Recheck remote main and intended tag
         id: prebuild
@@ -108,13 +108,28 @@ jobs:
       # generate or maintain a second installer implementation. The staged
       # bytes must match the tracked file. The root-controlled upgrade entry
       # point is staged alongside it. Top-level LICENSE, NOTICE, and
-      # THIRD-PARTY-NOTICES.txt are staged alongside the standalone scripts.
-      # checksums.txt covers the four platform archives, Greenhouse archive,
+      # THIRD-PARTY-NOTICES.txt are staged alongside the standalone scripts,
+      # and the reusable Greenhouse corresponding-source archive is staged
+      # alongside the Greenhouse image. checksums.txt covers the four platform
+      # archives, Greenhouse archive, Greenhouse corresponding-source archive,
       # install.sh, tendril-upgrade.sh, LICENSE, NOTICE, and
       # THIRD-PARTY-NOTICES.txt.
       # GitHub Release remains the terminal public distribution surface.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Compute Greenhouse source archive key
+        id: ghsrc
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "key=$(bash scripts/build-greenhouse-source-archive.sh --print-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Greenhouse corresponding-source archive
+        uses: actions/cache@v4
+        with:
+          path: .cache/greenhouse-source
+          key: greenhouse-source-${{ steps.ghsrc.outputs.key }}
 
       - name: Build platform archives
         shell: bash
@@ -171,6 +186,15 @@ jobs:
           fi
           echo "Verified Greenhouse image: ${image} (${image_metadata})"
 
+          mkdir -p .cache/greenhouse-source
+          cached_greenhouse_source=".cache/greenhouse-source/opentendril-greenhouse-linux-amd64-source.tar.gz"
+          bash scripts/build-greenhouse-source-archive.sh "${cached_greenhouse_source}" "${cached_greenhouse_source}"
+          cp "${cached_greenhouse_source}" dist/opentendril-greenhouse-linux-amd64-source.tar.gz
+          if ! cmp -s "${cached_greenhouse_source}" dist/opentendril-greenhouse-linux-amd64-source.tar.gz; then
+            echo "staged Greenhouse corresponding-source archive does not match verified cache"
+            exit 1
+          fi
+
           want="$(printf '%s\n' LICENSE NOTICE THIRD-PARTY-NOTICES.txt tendril tendril-mcp | sort)"
           for archive in \
             opentendril-linux-amd64.tar.gz \
@@ -213,6 +237,7 @@ jobs:
               opentendril-darwin-amd64.tar.gz \
               opentendril-darwin-arm64.tar.gz \
               opentendril-greenhouse-linux-amd64.tar.gz \
+              opentendril-greenhouse-linux-amd64-source.tar.gz \
               install.sh \
               tendril-upgrade.sh \
               LICENSE \
@@ -232,6 +257,7 @@ jobs:
             install.sh \
             opentendril-darwin-amd64.tar.gz \
             opentendril-darwin-arm64.tar.gz \
+            opentendril-greenhouse-linux-amd64-source.tar.gz \
             opentendril-greenhouse-linux-amd64.tar.gz \
             opentendril-linux-amd64.tar.gz \
             opentendril-linux-arm64.tar.gz \
@@ -249,17 +275,18 @@ jobs:
             install.sh \
             opentendril-darwin-amd64.tar.gz \
             opentendril-darwin-arm64.tar.gz \
+            opentendril-greenhouse-linux-amd64-source.tar.gz \
             opentendril-greenhouse-linux-amd64.tar.gz \
             opentendril-linux-amd64.tar.gz \
             opentendril-linux-arm64.tar.gz \
             tendril-upgrade.sh)"
           checksum_lines="$(wc -l < dist/checksums.txt | tr -d '[:space:]')"
-          if [ "${checksum_lines}" != "10" ]; then
-            echo "checksums.txt must contain exactly 10 SHA-256 entries (got ${checksum_lines}):"
+          if [ "${checksum_lines}" != "11" ]; then
+            echo "checksums.txt must contain exactly 11 SHA-256 entries (got ${checksum_lines}):"
             cat dist/checksums.txt
             exit 1
           fi
-          if grep -Ev '^[0-9a-f]{64}  (opentendril-(linux|darwin)-(amd64|arm64)\.tar\.gz|opentendril-greenhouse-linux-amd64\.tar\.gz|install\.sh|tendril-upgrade\.sh|LICENSE|NOTICE|THIRD-PARTY-NOTICES\.txt)$' dist/checksums.txt | grep -q .; then
+          if grep -Ev '^[0-9a-f]{64}  (opentendril-(linux|darwin)-(amd64|arm64)\.tar\.gz|opentendril-greenhouse-linux-amd64(-source)?\.tar\.gz|install\.sh|tendril-upgrade\.sh|LICENSE|NOTICE|THIRD-PARTY-NOTICES\.txt)$' dist/checksums.txt | grep -q .; then
             echo "checksums.txt contains a line that is not a SHA-256 entry for an intended asset:"
             cat dist/checksums.txt
             exit 1
@@ -279,6 +306,7 @@ jobs:
             opentendril-darwin-amd64.tar.gz \
             opentendril-darwin-arm64.tar.gz \
             opentendril-greenhouse-linux-amd64.tar.gz \
+            opentendril-greenhouse-linux-amd64-source.tar.gz \
             install.sh \
             tendril-upgrade.sh \
             LICENSE \
@@ -292,8 +320,8 @@ jobs:
             fi
           done
           publish_count="$(grep -c '^            dist/' .github/workflows/release.yml || true)"
-          if [ "${publish_count}" != "11" ]; then
-            echo "Create Release files: list must name exactly 11 dist/ assets (got ${publish_count})"
+          if [ "${publish_count}" != "12" ]; then
+            echo "Create Release files: list must name exactly 12 dist/ assets (got ${publish_count})"
             grep -n '^            dist/' .github/workflows/release.yml || true
             exit 1
           fi
@@ -343,6 +371,7 @@ jobs:
             dist/opentendril-darwin-amd64.tar.gz
             dist/opentendril-darwin-arm64.tar.gz
             dist/opentendril-greenhouse-linux-amd64.tar.gz
+            dist/opentendril-greenhouse-linux-amd64-source.tar.gz
             dist/install.sh
             dist/tendril-upgrade.sh
             dist/LICENSE
@@ -379,4 +408,5 @@ jobs:
             | `opentendril-darwin-amd64.tar.gz` | macOS Intel (`tendril`, `tendril-mcp`, and licence notices) |
             | `opentendril-darwin-arm64.tar.gz` | macOS Apple Silicon (`tendril`, `tendril-mcp`, and licence notices) |
             | `opentendril-greenhouse-linux-amd64.tar.gz` | Linux/amd64 Greenhouse Docker image archive |
-            | `checksums.txt` | SHA-256 of all ten payload assets |
+            | `opentendril-greenhouse-linux-amd64-source.tar.gz` | Reusable corresponding-source archive for pinned Greenhouse OS packages, patches, NGINX build materials, and licence texts |
+            | `checksums.txt` | SHA-256 of all eleven payload assets |
