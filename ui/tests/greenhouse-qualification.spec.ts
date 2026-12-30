@@ -25,6 +25,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const websocketPaths: string[] = [];
   const checks: string[] = [];
   let outcome = "running";
+  let failureScreenshotCaptured = false;
+  let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
 
   const observeRequest = (request: Request, failed: boolean) => {
     const requestTask = (async () => {
@@ -230,6 +232,25 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     outcome = "passed";
   } catch (error) {
     outcome = "failed";
+    try {
+      failureState = await page.evaluate(() => ({
+        currentNavigation:
+          document
+            .querySelector('nav[aria-label="Primary navigation"] [aria-current="page"]')
+            ?.textContent?.trim() ?? null,
+        headings: Array.from(document.querySelectorAll("h1")).map((heading) => {
+          const text = heading.textContent?.trim() ?? "";
+          return heading.closest("[hidden]") ? `${text} (hidden)` : text;
+        }),
+      }));
+      const passwordInputs = page.locator('input[type="password"]');
+      if (await passwordInputs.count() > 0) await passwordInputs.fill("");
+      await page.screenshot({ path: path.join(evidenceDir, "failure-state.png"), fullPage: true });
+      failureScreenshotCaptured = true;
+    } catch {
+      // Keep best-effort diagnostics from replacing the acceptance failure.
+    }
+    console.error("Qualification UI state: " + JSON.stringify(failureState));
     throw error;
   } finally {
     await flushRequests();
@@ -263,6 +284,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
           checks,
+          failureState,
           screenshots: [
             "home-desktop.png",
             "work-desktop.png",
@@ -274,6 +296,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "indeterminate-navigation-feedback.png",
             "indeterminate-after-reload.png",
             "work-narrow-viewport.png",
+            ...(failureScreenshotCaptured ? ["failure-state.png"] : []),
           ],
         },
         null,
