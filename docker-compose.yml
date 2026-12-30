@@ -64,4 +64,10 @@ services:
     working_dir: /src
     volumes:
       - .:/src
+    # Go's VCS stamping runs inside this container as root while the checkout
+    # is runner-owned. Trust only the mounted source path for Git metadata.
+    environment:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /src
     command: ["go", "test", "-tags", "grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx", "./...", "-v"]
