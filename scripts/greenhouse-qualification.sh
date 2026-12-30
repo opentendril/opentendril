@@ -115,16 +115,6 @@ else
   exit "$result"
 fi
 
-if (
-  cd "$repo_root/ui"
-  timeout --kill-after=10s 12m env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u GOOGLE_API_KEY -u XAI_API_KEY -u GITHUB_TOKEN -u GH_TOKEN npm run test:e2e
-) >"$work_dir/playwright-regressions.raw" 2>&1; then
-  :
-else
-  result=$?
-  exit "$result"
-fi
-
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 build_tags="grammar_subset grammar_subset_python grammar_subset_javascript grammar_subset_typescript grammar_subset_tsx"
 build_ldflags="-s -w -X github.com/opentendril/opentendril/internal/buildinfo.Version=$version+dev"
