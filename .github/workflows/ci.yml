@@ -454,8 +454,6 @@ jobs:
       - changes
       - installer-contract
     if: ${{ needs.changes.outputs['greenhouse-qualification'] == 'true' }}
-    env:
-      GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
     steps:
       - uses: actions/checkout@v4
 
@@ -489,6 +487,8 @@ jobs:
           docker compose version
 
       - name: Run disposable Greenhouse qualification
+        env:
+          GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
         run: bash scripts/greenhouse-qualification.sh
         timeout-minutes: 35
 

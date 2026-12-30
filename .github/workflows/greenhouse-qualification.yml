@@ -19,8 +19,6 @@ jobs:
     name: Packaged Greenhouse against disposable Stem
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
     steps:
       - uses: actions/checkout@v4
 
@@ -54,6 +52,8 @@ jobs:
           docker compose version
 
       - name: Run disposable Greenhouse qualification
+        env:
+          GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
         run: bash scripts/greenhouse-qualification.sh
         timeout-minutes: 35
 

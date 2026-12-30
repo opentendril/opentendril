@@ -154,7 +154,7 @@ export TENDRIL_ENCRYPT_AT_REST=off
 export GREENHOUSE_FIXTURE_DATABASE="$database"
 export GREENHOUSE_FIXTURE_SUBSTRATE_ALPHA="$repository_alpha"
 export GREENHOUSE_FIXTURE_SUBSTRATE_BETA="$repository_beta"
-if timeout --kill-after=10s 5m go test ./cmd/stem/internal/historydb -run '^TestWriteGreenhouseQualificationFixture$' -count=1 >"$work_dir/fixture.raw" 2>&1; then
+if timeout --kill-after=10s 5m go test -tags greenhouse_qualification ./cmd/stem/internal/historydb -run '^TestWriteGreenhouseQualificationFixture$' -count=1 >"$work_dir/fixture.raw" 2>&1; then
   :
 else
   result=$?

@@ -1,3 +1,5 @@
+//go:build greenhouse_qualification
+
 package historydb
 
 import (
