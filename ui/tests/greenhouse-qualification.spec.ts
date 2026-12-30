@@ -10,7 +10,9 @@ type RequestEvidence = {
   failed: boolean;
 };
 
-test("qualifies the packaged Greenhouse against a disposable Stem", async ({ page }, testInfo) => {
+test("qualifies the packaged Greenhouse against a disposable Stem", async ({ page }) => {
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs);
   const baseUrl = process.env.GREENHOUSE_QUALIFICATION_BASE_URL;
   const apiKey = process.env.GREENHOUSE_QUALIFICATION_API_KEY;
   const evidenceDir = path.resolve(
@@ -255,8 +257,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       JSON.stringify(
         {
           outcome,
-          startedAt: testInfo.startTime.toISOString(),
-          durationMs: testInfo.duration,
+          startedAt: startedAt.toISOString(),
+          durationMs: Date.now() - startedAtMs,
           requestCount: requests.length,
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
