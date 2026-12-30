@@ -27,6 +27,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   let outcome = "running";
   let failureScreenshotCaptured = false;
   let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
+  const pageHeading = (name: string) =>
+    page.getByRole("region", { name, exact: true }).locator("h1");
 
   const observeRequest = (request: Request, failed: boolean) => {
     const requestTask = (async () => {
@@ -65,7 +67,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByRole("heading", { name: /OpenTendril.*Command Center/ })).toBeVisible();
     await page.getByLabel("Botanist key").fill(apiKey || "");
     await page.getByRole("button", { name: "Take root" }).click();
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(pageHeading("Home")).toHaveText("Home");
     await expect(page.getByText("Qualification Fruit alpha", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Live feed ready", { exact: true })).toBeVisible();
     await page.screenshot({
@@ -76,7 +78,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
 
     const primaryNavigation = page.getByRole("navigation", { name: "Primary navigation" });
     await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await expect(pageHeading("Work")).toHaveText("Work");
     await expect(page.getByTestId("phytomer-label")).toHaveCount(2);
     await expect(
       page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-alpha"]'),
@@ -95,7 +97,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("Work retains both observed Phytomers and both non-empty disposable Substrates");
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Fruit", exact: true })).toBeVisible();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
     await page.screenshot({
       path: path.join(evidenceDir, "fruit-desktop.png"),
@@ -103,7 +105,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     });
 
     await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Workspaces", exact: true })).toBeVisible();
+    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
     await page.screenshot({
       path: path.join(evidenceDir, "workspaces-desktop.png"),
       fullPage: true,
@@ -114,13 +116,13 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(lifecycleReadsBeforeNavigation).toBe(1);
 
     await primaryNavigation.getByRole("button", { name: "Home", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(pageHeading("Home")).toHaveText("Home");
     await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await expect(pageHeading("Work")).toHaveText("Work");
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Fruit", exact: true })).toBeVisible();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
     await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Workspaces", exact: true })).toBeVisible();
+    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
     await flushRequests();
     expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeNavigation);
     expect(requestCount("/v1/fruit")).toBe(fruitReadsBeforeNavigation);
@@ -205,7 +207,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(pageHeading("Home")).toHaveText("Home");
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile", exact: true }).click();
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
@@ -220,7 +222,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
 
     await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await expect(pageHeading("Work")).toHaveText("Work");
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
