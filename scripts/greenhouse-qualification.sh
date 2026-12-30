@@ -7,6 +7,7 @@ set -euo pipefail
 
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 runner_temp="$(printenv RUNNER_TEMP || true)"
+playwright_browsers_path="${PLAYWRIGHT_BROWSERS_PATH:-${HOME:-}/.cache/ms-playwright}"
 if [ -z "$runner_temp" ]; then
   runner_temp=/tmp
 fi
@@ -92,7 +93,7 @@ PY
       tail -n 100 "$evidence_log" >&2
     done
   fi
-  if ! rm -rf -- "$work_dir"; then
+  if ! rm -rf -- "$work_dir" 2>/dev/null; then
     if ! command -v sudo >/dev/null || ! sudo -n -- rm -rf -- "$work_dir"; then
       printf 'qualification cleanup could not remove its temporary workspace\n' >&2
       result=1
@@ -265,6 +266,7 @@ if (
   GREENHOUSE_QUALIFICATION_BASE_URL=http://127.0.0.1:8080 \
   GREENHOUSE_QUALIFICATION_API_KEY="$api_key" \
   GREENHOUSE_QUALIFICATION_EVIDENCE_DIR="$evidence_dir" \
+  PLAYWRIGHT_BROWSERS_PATH="$playwright_browsers_path" \
     timeout --kill-after=10s 12m npx playwright test tests/greenhouse-qualification.spec.ts
 ) >"$work_dir/packaged-greenhouse-test.raw" 2>&1; then
   :
