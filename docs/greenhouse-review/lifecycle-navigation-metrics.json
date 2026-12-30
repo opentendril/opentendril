@@ -1,0 +1,23 @@
+{
+  "fixture": "Playwright mock Stem; not a real-runtime measurement",
+  "navigation": [
+    "Home",
+    "Work",
+    "Fruit",
+    "Workspaces",
+    "Home",
+    "Work"
+  ],
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/v1/lifecycle",
+      "durationMs": 36
+    }
+  ],
+  "counts": {
+    "lifecycleInventoryReads": 1,
+    "separateFruitInventoryReads": 0,
+    "eventBusConnections": 1
+  }
+}
