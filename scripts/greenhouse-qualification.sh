@@ -187,10 +187,13 @@ PY
 
 (
   cd "$home_dir"
+  # Active health requires a provider declaration; keep the fixture local-only.
+  # This acceptance flow does not invoke inference.
   exec env -i \
     PATH="$PATH" \
     HOME="$home_dir" \
     BOTANIST_KEY="$api_key" \
+    LOCAL_INFERENCE_URL=http://127.0.0.1:1 \
     PORT="$stem_port" \
     GATEWAY_PORT="$gateway_port" \
     TERROIR_HOST=127.0.0.1 \
