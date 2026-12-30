@@ -174,7 +174,7 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
       <header className="dashboard-welcome">
         <div>
           <p className="page-eyebrow">OpenTendril · operational overview</p>
-          <h1 id="home-title">Home</h1>
+          <h1 id="home-title">Canopy</h1>
           <p className="dashboard-lede">
             A current view of the Stem, observed work, reviewable Fruit, and retained workspaces.
           </p>
@@ -225,7 +225,7 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
               <h2 id="home-work-title">Current and recent work</h2>
             </div>
             <button type="button" className="btn" onClick={() => onNavigate("work")}>
-              Open Work
+              Open Cultivation
             </button>
           </div>
           {recentSessions.length === 0 ? (
@@ -308,7 +308,7 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
               <h2 id="home-workspaces-title">Workspaces</h2>
             </div>
             <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
-              View Workspaces
+              View Plots
             </button>
           </div>
           <dl className="dashboard-source-list">

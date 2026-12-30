@@ -2248,3 +2248,164 @@ input, textarea, select { font: inherit; }
     transition: none;
   }
 }
+
+
+.engineering-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.engineering-tabs button {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+
+.engineering-tabs button:hover,
+.engineering-tabs button[aria-pressed="true"] {
+  border-color: rgba(99, 217, 124, 0.34);
+  background: #17271a;
+  color: var(--chlorophyll);
+}
+
+.engineering-tabs button:focus-visible {
+  outline: 2px solid var(--chlorophyll);
+  outline-offset: 2px;
+}
+
+.engineering-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.review-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background: #101c13;
+}
+
+.review-context-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.review-context-copy strong {
+  color: var(--chlorophyll);
+  font-size: 12px;
+}
+
+.review-context-copy span {
+  overflow-wrap: anywhere;
+  color: var(--ink-mute);
+  font-size: 12px;
+}
+
+.review-context-copy p {
+  margin: 3px 0 0;
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.engineering-empty {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--glass-border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-mute);
+  line-height: 1.55;
+}
+
+.engineering-diff {
+  max-height: 48vh;
+  overflow: auto;
+  white-space: pre;
+}
+
+.engineering-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engineering-event-list .event-row {
+  padding: 10px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background: #101a12;
+}
+
+.engineering-event-list .event-row summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.fruit-git-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+
+.fruit-git-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--glass-border-bright);
+  border-radius: 8px;
+  color: var(--chlorophyll);
+  text-decoration: none;
+}
+
+.fruit-git-links a:hover {
+  background: #17271a;
+  text-decoration: underline;
+}
+
+.fruit-git-links p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+@media (max-width: 920px) {
+  .review-context {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .greenhouse-shell.reviewing .work-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "garden";
+  }
+
+  .greenhouse-shell.reviewing .work-layout .rail,
+  .greenhouse-shell.reviewing .work-layout .chat-zone {
+    display: none;
+  }
+
+  .greenhouse-shell.reviewing .work-layout .garden-zone {
+    min-height: calc(100dvh - 215px);
+  }
+}

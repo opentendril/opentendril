@@ -1,13 +1,15 @@
-import { matchingSeedFruit } from "../lib/fruit";
+import { matchingSeedFruit, seedGitEvidence } from "../lib/fruit";
 import type { PhytomerObservation, SeedRun } from "../lib/types";
 import { useStem } from "../state/store";
 
 export function FruitResult({
   run,
   observation,
+  showCapturedContent = true,
 }: {
   run?: SeedRun;
   observation?: PhytomerObservation;
+  showCapturedContent?: boolean;
 }) {
   const inventory = useStem((s) => s.fruitInventory);
   const fruitStatus = useStem((s) => s.fruitStatus);
@@ -17,10 +19,11 @@ export function FruitResult({
   const executionOutcome = observation?.executionOutcome ?? run?.executionOutcome ?? "";
   const verificationOutcome = observation?.verificationOutcome ?? run?.verificationOutcome ?? "";
   const match = matchingSeedFruit(inventory, run);
-  const branch = (observation?.branch || run?.branch || match?.branch || "").trim();
-  const commit = (observation?.commit || run?.commit || match?.commit || "").trim();
-  const hasProvenance = Boolean(branch && commit);
-  const repository = (run?.fruitRepository || match?.repository || "").trim();
+  const gitEvidence = seedGitEvidence(run, observation, match);
+  const branch = gitEvidence.branch;
+  const commit = gitEvidence.commit;
+  const repository = gitEvidence.repository;
+  const hasProvenance = Boolean(repository || branch || commit || match?.pullRequest);
   const publication = observation?.publicationDiagnostic ?? run?.publicationDiagnostic;
 
   return (
@@ -102,6 +105,29 @@ export function FruitResult({
                 {commit}
               </div>
             </div>
+            <div className="fruit-git-links" data-testid="fruit-git-links">
+              {gitEvidence.repositoryUrl ? (
+                <a href={gitEvidence.repositoryUrl} target="_blank" rel="noopener noreferrer">
+                  Repository ↗
+                </a>
+              ) : null}
+              {gitEvidence.branchUrl ? (
+                <a href={gitEvidence.branchUrl} target="_blank" rel="noopener noreferrer">
+                  Branch ↗
+                </a>
+              ) : null}
+              {gitEvidence.commitUrl ? (
+                <a href={gitEvidence.commitUrl} target="_blank" rel="noopener noreferrer">
+                  Exact commit ↗
+                </a>
+              ) : null}
+              {gitEvidence.pullRequestUrl ? (
+                <a href={gitEvidence.pullRequestUrl} target="_blank" rel="noopener noreferrer">
+                  Open pull request #{match?.pullRequest} ↗
+                </a>
+              ) : null}
+              {gitEvidence.note ? <p data-testid="fruit-git-links-note">{gitEvidence.note}</p> : null}
+            </div>
             {run?.fruitPublicationState ? (
               <div className="fact">
                 <div className="k">Publication state</div>
@@ -146,17 +172,25 @@ export function FruitResult({
         </p>
       )}
 
-      {run?.diff ? (
-        <details data-testid="seed-diff">
-          <summary>Unified diff</summary>
-          <pre className="log-block">{run.diff}</pre>
-        </details>
-      ) : null}
-      {run?.logs ? (
-        <details data-testid="seed-logs">
-          <summary>Seed logs</summary>
-          <pre className="log-block">{run.logs}</pre>
-        </details>
+      {showCapturedContent ? (
+        <div className="fruit-captured-content">
+          {run?.diff !== undefined ? (
+            <details data-testid="seed-diff">
+              <summary>Unified diff</summary>
+              <pre className="log-block">{run.diff || "Captured diff is empty."}</pre>
+            </details>
+          ) : (
+            <p data-testid="seed-diff-unavailable">Unified diff evidence was not captured.</p>
+          )}
+          {run?.logs !== undefined ? (
+            <details data-testid="seed-logs">
+              <summary>Seed logs</summary>
+              <pre className="log-block">{run.logs || "Captured Seed logs are empty."}</pre>
+            </details>
+          ) : (
+            <p data-testid="seed-logs-unavailable">Seed log evidence was not captured.</p>
+          )}
+        </div>
       ) : null}
     </section>
   );

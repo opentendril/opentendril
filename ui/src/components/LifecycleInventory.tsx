@@ -723,7 +723,7 @@ export function LifecycleInventory({
         <div>
           <p className="page-eyebrow">{isFruitPage ? "Review" : "Retained state"}</p>
           <h1 id={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}>
-            {isFruitPage ? "Fruit" : "Workspaces"}
+            {isFruitPage ? "Fruit" : "Plots"}
           </h1>
           <p>
             {isFruitPage

@@ -9,10 +9,14 @@ import { test, expect, type Page, type Request, type WebSocketRoute } from "@pla
 import { writeFile } from "node:fs/promises";
 import { readSSEFrames } from "../src/lib/sse";
 import { seedStatusIsTerminal } from "../src/lib/seed";
+import { seedGitEvidence } from "../src/lib/fruit";
 import type {
   EventRecord,
+  FruitInventoryItem,
   LifecycleInventory,
   PendingConfirmation,
+  PhytomerObservation,
+  SeedRun,
   Session,
   SproutRun,
 } from "../src/lib/types";
@@ -529,13 +533,13 @@ async function completeOnboarding(page: Page, apiKey: string): Promise<void> {
 }
 
 async function openHomePage(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Home", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Home", exact: true, level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Canopy", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Canopy", exact: true, level: 1 })).toBeVisible();
 }
 
 async function openWorkPage(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Work", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Cultivation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Cultivation", exact: true, level: 1 })).toBeVisible();
 }
 
 async function openFruitPage(page: Page): Promise<void> {
@@ -544,9 +548,188 @@ async function openFruitPage(page: Page): Promise<void> {
 }
 
 async function openWorkspacesPage(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Workspaces", exact: true, level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Plots", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Plots", exact: true, level: 1 })).toBeVisible();
 }
+
+test("validates exact captured Git evidence before rendering review links", () => {
+  const commit = "a".repeat(40);
+  const run: SeedRun = {
+    handle: "seed-review-links",
+    phytomerId: "tendril-review-links",
+    status: "settled",
+    iterations: 1,
+    fruitRepository: "https://github.com/example/project",
+    branch: "feature/review-output",
+    commit,
+  };
+  const observation: PhytomerObservation = {
+    phytomerId: run.phytomerId,
+    handle: run.handle,
+    status: "settled",
+    iterations: 1,
+    branch: run.branch,
+    commit,
+  };
+  const fruit: FruitInventoryItem = {
+    producerKind: "seed",
+    producerIdentity: run.handle,
+    phytomerId: run.phytomerId,
+    repository: "example/project",
+    branch: run.branch,
+    commit,
+    reviewState: "outstanding",
+    pullRequest: 42,
+  };
+
+  const safe = seedGitEvidence(run, observation, fruit);
+  expect(safe.repositoryUrl).toBe("https://github.com/example/project");
+  expect(safe.branchUrl).toBe("https://github.com/example/project/tree/feature/review-output");
+  expect(safe.commitUrl).toBe(`https://github.com/example/project/commit/${commit}`);
+  expect(safe.pullRequestUrl).toBe("https://github.com/example/project/pull/42");
+
+  const conflicting = seedGitEvidence(run, { ...observation, branch: "feature/other" }, fruit);
+  expect(conflicting.conflicting).toBe(true);
+  expect(conflicting.repositoryUrl).toBeNull();
+  expect(conflicting.branchUrl).toBeNull();
+  expect(conflicting.commitUrl).toBeNull();
+  expect(conflicting.pullRequestUrl).toBeNull();
+
+  const unsafe = seedGitEvidence({ ...run, fruitRepository: "file:///tmp/repository" }, observation);
+  expect(unsafe.repositoryUrl).toBeNull();
+  expect(unsafe.note).toContain("not a safe GitHub identity");
+});
+
+test("reviews captured engineering evidence without changing the active Workbench or requesting new evidence", async ({ page }) => {
+  const sessionId = "tendril-e2e-engineering-review";
+  const run = makeRun(sessionId, "sprout-engineering-review");
+  const seedRun: SeedRun = {
+    handle: "seed-engineering-review",
+    phytomerId: sessionId,
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+    branch: "feature/review-output",
+    commit: "b".repeat(40),
+    fruitRepository: "https://github.com/example/project",
+    fruitPublicationState: "published",
+    diff: "diff --git a/README.md b/README.md\n+Captured engineering output\n",
+    logs: "qualification log evidence",
+    verificationDiagnostics: [{ iteration: 1, outcome: "passed", exitCode: 0, timedOut: false }],
+  };
+  const observation: PhytomerObservation = {
+    phytomerId: sessionId,
+    handle: seedRun.handle,
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+    branch: seedRun.branch,
+    commit: seedRun.commit,
+    sprouts: [{ runId: run.runId, status: "matured" }],
+    verificationDiagnostics: seedRun.verificationDiagnostics,
+  };
+  const fruit: FruitInventoryItem = {
+    fruitId: "fruit-engineering-review",
+    producerKind: "seed",
+    producerIdentity: seedRun.handle,
+    phytomerId: sessionId,
+    repository: "example/project",
+    branch: seedRun.branch || "",
+    commit: seedRun.commit || "",
+    reviewState: "outstanding",
+    pullRequest: 42,
+    disposition: "unreviewed",
+    visibility: "active",
+  };
+  await mockStemBackend(page, {
+    sessions: [makeSession({ sessionId, preferences: { substrate: "opentendril" } })],
+    runsBySession: { [sessionId]: [run] },
+    eventsBySession: { [sessionId]: [makeEvent(sessionId, run.runId, 1)] },
+  });
+  await page.route(
+    (url) => /\/v1\/phytomers\/[^/]+\/watch$/.test(new URL(url).pathname),
+    async (route) => {
+      if (!new URL(route.request().url()).pathname.endsWith(`/phytomers/${sessionId}/watch`)) {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body: `event: observation\ndata: ${JSON.stringify(observation)}\n\n`,
+      });
+    },
+  );
+  await page.route(
+    (url) => /\/v1\/seeds\/runs\/[^/]+$/.test(new URL(url).pathname),
+    async (route) => {
+      if (!new URL(route.request().url()).pathname.endsWith(`/seeds/runs/${seedRun.handle}`)) {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ status: 200, json: seedRun });
+    },
+  );
+  await page.route("**/v1/fruit", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { items: [fruit], counts: { outstanding: 1, unknown: 0, closedUnmerged: 0, merged: 0, total: 1 } },
+    });
+  });
+
+  const evidenceRequests: string[] = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (
+      pathname === "/v1/fruit" ||
+      pathname.endsWith(`/phytomers/${sessionId}/watch`) ||
+      pathname.endsWith(`/seeds/runs/${seedRun.handle}`) ||
+      pathname.endsWith(`/sessions/${sessionId}/events`)
+    ) {
+      evidenceRequests.push(pathname);
+    }
+  });
+
+  await completeOnboarding(page, testApiKey);
+  await openWorkPage(page);
+  await page.getByRole("button", { name: `Open Sprout run ${run.transcript} in Phytomer e2e-engineering-review` }).click();
+  const review = page.getByRole("dialog", { name: "Engineering output review" });
+  await expect(review).toBeVisible();
+  await expect(page.getByTestId("review-active-context")).toContainText(sessionId);
+  const activeWorkbenchContext = await page.locator(".chat-head .mono").textContent();
+  const repositoryLink = page.getByRole("link", { name: "Repository ↗" });
+  await expect(repositoryLink).toHaveAttribute("href", "https://github.com/example/project");
+  await expect(repositoryLink).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(page.getByRole("link", { name: "Branch ↗" })).toHaveAttribute(
+    "href",
+    "https://github.com/example/project/tree/feature/review-output",
+  );
+  await expect(page.getByRole("link", { name: "Exact commit ↗" })).toHaveAttribute(
+    "href",
+    `https://github.com/example/project/commit/${seedRun.commit}`,
+  );
+  await expect(page.getByRole("link", { name: /Open pull request #42/ })).toHaveAttribute(
+    "href",
+    "https://github.com/example/project/pull/42",
+  );
+
+  await page.getByTestId("engineering-tab-changes").click();
+  await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
+  await expect(page.getByTestId("engineering-panel-changes")).toContainText("Captured engineering output");
+  await page.getByTestId("engineering-tab-logs").click();
+  await expect(page.getByTestId("captured-logs")).toContainText("qualification log evidence");
+  await page.getByTestId("engineering-tab-events").click();
+  await expect(page.getByTestId("captured-events")).toContainText("readFile");
+  await page.getByTestId("engineering-tab-verification").click();
+  await expect(page.getByTestId("engineering-panel-verification")).toContainText("passed");
+  await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+  const requestCountBeforeReturn = evidenceRequests.length;
+  await page.getByTestId("engineering-tab-summary").click();
+  await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
+  expect(evidenceRequests).toHaveLength(requestCountBeforeReturn);
+});
 
 test.describe("Command Center onboarding", () => {
   test("loads and passes onboarding with a valid API key", async ({ page }) => {
@@ -556,8 +739,8 @@ test.describe("Command Center onboarding", () => {
 
     // The onboarding form is gone and the shell is in its place.
     await expect(page.getByRole("button", { name: "Take root" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Home", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { name: "Canopy", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Canopy", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
     await expect(page.getByText("No work has been observed yet.")).toBeVisible();
 
@@ -752,8 +935,8 @@ test.describe("Greenhouse application shell", () => {
     });
 
     await completeOnboarding(page, testApiKey);
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Home", exact: true })).toHaveAttribute(
+    await expect(page.getByRole("heading", { name: "Canopy", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Canopy", exact: true })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -853,7 +1036,7 @@ test.describe("Greenhouse application shell", () => {
     await page.screenshot({ path: testInfo.outputPath("home-page.png"), fullPage: true });
 
     await openWorkPage(page);
-    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cultivation", exact: true, level: 1 })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("work-page.png"), fullPage: true });
 
     await openFruitPage(page);
@@ -1145,7 +1328,7 @@ test.describe("Command Center session rail", () => {
     await openWorkPage(page);
 
     await expect(page.locator(".session-card")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cultivation", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
     await expect(
       page.getByText(
@@ -3605,7 +3788,7 @@ test.describe("Workbench information architecture", () => {
 
     await completeOnboarding(page, testApiKey);
     await openWorkPage(page);
-    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cultivation", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
     await expect(page.getByText("No work observed yet")).toHaveCount(0);
 

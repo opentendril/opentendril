@@ -46,7 +46,7 @@ export function SessionRail() {
   return (
     <aside className="rail glass">
       <div className="rail-head">
-        <h2 className="panel-title">Work</h2>
+        <h2 className="panel-title">Phytomers</h2>
       </div>
 
       <div className="rail-list">

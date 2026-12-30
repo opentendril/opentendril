@@ -14,10 +14,10 @@ import { HomeDashboard } from "./HomeDashboard";
 type PrimaryPage = "home" | "work" | "fruit" | "workspaces";
 
 const navigation: Array<{ id: PrimaryPage; label: string }> = [
-  { id: "home", label: "Home" },
-  { id: "work", label: "Work" },
+  { id: "home", label: "Canopy" },
+  { id: "work", label: "Cultivation" },
   { id: "fruit", label: "Fruit" },
-  { id: "workspaces", label: "Workspaces" },
+  { id: "workspaces", label: "Plots" },
 ];
 
 function LifecycleNavigationFeedback({
@@ -99,7 +99,7 @@ function LifecycleNavigationFeedback({
                   : "Workspace inspection evidence is retained and ready to review.")}
           </p>
           <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
-            Open Workspaces
+            Open Plots
           </button>
         </section>
       ) : null}
@@ -198,11 +198,11 @@ export function CommandCenter() {
           </div>
 
           {workVisited ? (
-            <section className="page-host work-host" hidden={page !== "work"} aria-label="Work">
+            <section className="page-host work-host" hidden={page !== "work"} aria-label="Cultivation">
               <header className="work-page-heading">
                 <div>
                   <p className="page-eyebrow">Observe and continue</p>
-                  <h1>Work</h1>
+                  <h1>Cultivation</h1>
                   <p>
                     The active Phytomer for new work stays independent from any historical Sprout
                     run selected for review.
