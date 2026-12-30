@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useStem } from "../state/store";
 import { useConnection } from "../state/connection";
 import { SessionRail } from "./SessionRail";
@@ -9,16 +9,115 @@ import { DrilldownDrawer } from "./DrilldownDrawer";
 import { LifecycleInventory } from "./LifecycleInventory";
 import { PendingConfirmations } from "./PendingConfirmations";
 import { TendrilMark } from "./TendrilMark";
+import { HomeDashboard } from "./HomeDashboard";
+
+type PrimaryPage = "home" | "work" | "fruit" | "workspaces";
+
+const navigation: Array<{ id: PrimaryPage; label: string }> = [
+  { id: "home", label: "Home" },
+  { id: "work", label: "Work" },
+  { id: "fruit", label: "Fruit" },
+  { id: "workspaces", label: "Workspaces" },
+];
+
+function LifecycleNavigationFeedback({
+  page,
+  onNavigate,
+}: {
+  page: PrimaryPage;
+  onNavigate: (next: PrimaryPage) => void;
+}) {
+  const fruitOperation = useStem((state) => state.fruitDispositionOperation);
+  const fruitReconciling = useStem((state) => state.fruitDispositionReconciling);
+  const workspaceActionBusy = useStem((state) => state.workspaceActionBusy);
+  const workspaceInspecting = useStem((state) => state.workspaceInspecting);
+  const workspaceNotice = useStem((state) => state.workspaceNotice);
+  const workspaceInspection = useStem((state) => state.workspaceInspection);
+
+  const showFruitOutcome = page !== "fruit" && fruitOperation !== null;
+  const showWorkspaceOutcome =
+    page !== "workspaces" &&
+    (workspaceActionBusy ||
+      workspaceInspecting ||
+      workspaceNotice !== null ||
+      workspaceInspection !== null);
+
+  if (!showFruitOutcome && !showWorkspaceOutcome) return null;
+
+  return (
+    <div className="lifecycle-navigation-feedback" aria-label="Lifecycle activity">
+      {showFruitOutcome && fruitOperation ? (
+        <section
+          className="lifecycle-navigation-notice"
+          data-testid="fruit-navigation-feedback"
+          aria-label="Fruit disposition outcome"
+        >
+          <p
+            className={
+              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                ? "lifecycle-unavailable"
+                : "lifecycle-notice-ok"
+            }
+            data-testid="fruit-navigation-notice"
+            data-phase={fruitOperation.phase}
+            role={
+              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                ? "alert"
+                : "status"
+            }
+            aria-live={fruitOperation.phase === "pending" ? "polite" : undefined}
+          >
+            {fruitOperation.message}
+            {fruitReconciling ? " Checking the recorded outcome…" : ""}
+          </p>
+          <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>
+            {fruitOperation.phase === "indeterminate" ? "Open Fruit to reconcile" : "Review Fruit outcome"}
+          </button>
+        </section>
+      ) : null}
+
+      {showWorkspaceOutcome ? (
+        <section
+          className="lifecycle-navigation-notice"
+          data-testid="workspace-navigation-feedback"
+          aria-label="Workspace activity"
+        >
+          <p
+            className={
+              workspaceNotice?.kind === "error"
+                ? "lifecycle-unavailable"
+                : "lifecycle-notice-ok"
+            }
+            data-testid="workspace-navigation-notice"
+            role={workspaceNotice?.kind === "error" ? "alert" : "status"}
+          >
+            {workspaceNotice?.message ||
+              (workspaceActionBusy
+                ? "A workspace lifecycle action is still in progress."
+                : workspaceInspecting
+                  ? "Workspace evidence inspection is still in progress."
+                  : "Workspace inspection evidence is retained and ready to review.")}
+          </p>
+          <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
+            Open Workspaces
+          </button>
+        </section>
+      ) : null}
+    </div>
+  );
+}
 
 export function CommandCenter() {
-  const boot = useStem((s) => s.boot);
-  const shutdown = useStem((s) => s.shutdown);
-  const wsStatus = useStem((s) => s.wsStatus);
-  const hydration = useStem((s) => s.hydration);
-  const hydrationError = useStem((s) => s.hydrationError);
-  const drilldown = useStem((s) => s.drilldown);
-  const operatorName = useConnection((s) => s.operatorName);
-  const resetConnection = useConnection((s) => s.reset);
+  const boot = useStem((state) => state.boot);
+  const shutdown = useStem((state) => state.shutdown);
+  const wsStatus = useStem((state) => state.wsStatus);
+  const hydration = useStem((state) => state.hydration);
+  const hydrationError = useStem((state) => state.hydrationError);
+  const drilldown = useStem((state) => state.drilldown);
+  const operatorName = useConnection((state) => state.operatorName);
+  const resetConnection = useConnection((state) => state.reset);
+  const [page, setPage] = useState<PrimaryPage>("home");
+  const [workVisited, setWorkVisited] = useState(false);
 
   useEffect(() => {
     boot();
@@ -30,30 +129,53 @@ export function CommandCenter() {
       ? "EventBus live"
       : wsStatus === "connecting"
         ? "Reaching Stem…"
-        : "EventBus dormant: reconnecting";
+        : "EventBus reconnecting";
+
+  function navigate(next: PrimaryPage) {
+    setPage(next);
+    if (next === "work") setWorkVisited(true);
+  }
 
   return (
-    <div className={drilldown ? "shell reviewing" : "shell"}>
-      <div className="brand glass">
-        <TendrilMark className="brand-mark" />
-        <span className="brand-name">
-          Open<em>Tendril</em>
-        </span>
-      </div>
+    <div
+      className={page === "work" && drilldown ? "greenhouse-shell reviewing" : "greenhouse-shell"}
+    >
+      <aside className="greenhouse-sidebar">
+        <div className="app-brand">
+          <TendrilMark className="brand-mark" />
+          <span className="brand-name">
+            Open<em>Tendril</em>
+          </span>
+        </div>
+        <nav className="primary-nav" aria-label="Primary navigation">
+          {navigation.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={page === item.id ? "page" : undefined}
+              onClick={() => navigate(item.id)}
+            >
+              <span className="nav-indicator" aria-hidden="true" />
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <p className="sidebar-note">Observe, review, and manage retained state.</p>
+      </aside>
 
-      <header className="topbar glass">
-        <span className="conn-badge">
-          <span className={`conn-dot ${wsStatus}`} />
-          {connLabel}
+      <header className="greenhouse-topbar">
+        <div className="topbar-connection">
+          <span className={`conn-dot ${wsStatus}`} aria-hidden="true" />
+          <strong>Stem</strong>
+          <span className="connection-label">{connLabel}</span>
           {hydration === "error" && hydrationError ? (
-            <span style={{ color: "var(--scorch)" }}>
-              · hydration failed: {hydrationError}
+            <span className="topbar-error" role="status">
+              History unavailable: {hydrationError}
             </span>
           ) : null}
-        </span>
-        <LifecycleInventory />
+        </div>
         <PendingConfirmations />
-        <span className="conn-badge">
+        <div className="topbar-account">
           {operatorName ? <span>{operatorName}</span> : null}
           <button
             className="btn-ghost"
@@ -65,24 +187,52 @@ export function CommandCenter() {
           >
             Uproot
           </button>
-        </span>
+        </div>
       </header>
 
-      <SessionRail />
+      <main className="primary-stage">
+        <LifecycleNavigationFeedback page={page} onNavigate={navigate} />
+        <div className="primary-content">
+          <div className="page-host home-host" hidden={page !== "home"}>
+            <HomeDashboard onNavigate={navigate} />
+          </div>
 
-      <main className={drilldown ? "garden-zone reviewing" : "garden-zone"}>
-        {drilldown ? <DrilldownDrawer /> : <GardenCanvas />}
-        <EventTicker collapsed={Boolean(drilldown)} />
+          {workVisited ? (
+            <section className="page-host work-host" hidden={page !== "work"} aria-label="Work">
+              <header className="work-page-heading">
+                <div>
+                  <p className="page-eyebrow">Observe and continue</p>
+                  <h1>Work</h1>
+                  <p>
+                    The active Phytomer for new work stays independent from any historical Sprout
+                    run selected for review.
+                  </p>
+                </div>
+              </header>
+              <div className="work-layout">
+                <SessionRail />
+                <section className="garden-zone" aria-label="Work observation">
+                  {drilldown ? <DrilldownDrawer /> : <GardenCanvas />}
+                  <EventTicker collapsed={Boolean(drilldown)} />
+                </section>
+                <ChatPanel />
+              </div>
+            </section>
+          ) : null}
+
+          <LifecycleInventory
+            view={page === "fruit" ? "fruit" : "workspaces"}
+            hidden={page !== "fruit" && page !== "workspaces"}
+          />
+        </div>
       </main>
-
-      <ChatPanel />
 
       {hydration === "hydrating" ? (
         <div className="hydrating-veil">
-          <span className="frond" style={{ display: "inline-block" }}>
+          <span className="frond" style={{ display: "inline-block" }} aria-hidden="true">
             🌱
           </span>
-          re-growing state from history…
+          Reading observed work…
         </div>
       ) : null}
     </div>

@@ -22,6 +22,7 @@ set -euo pipefail
 sprout_python=false
 stem_go=false
 sprout_typescript=false
+greenhouse_qualification=false
 
 while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -37,6 +38,7 @@ while IFS= read -r path; do
             sprout_python=true
             stem_go=true
             sprout_typescript=true
+            greenhouse_qualification=true
             ;;
 
         # The Python sprout, including its image and packaging: the audit job
@@ -54,6 +56,7 @@ while IFS= read -r path; do
         # microVM Stoma — is covered rather than silently unbuilt.
         cmd/*|roots/*|go.mod|go.sum)
             stem_go=true
+            greenhouse_qualification=true
             ;;
 
         # Fail closed: an unclassified path has an unknown blast radius.
@@ -61,6 +64,7 @@ while IFS= read -r path; do
             sprout_python=true
             stem_go=true
             sprout_typescript=true
+            greenhouse_qualification=true
             ;;
     esac
 done
@@ -68,3 +72,4 @@ done
 echo "sprout-python=$sprout_python"
 echo "stem-go=$stem_go"
 echo "sprout-typescript=$sprout_typescript"
+echo "greenhouse-qualification=$greenhouse_qualification"

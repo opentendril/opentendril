@@ -6,6 +6,7 @@
 // mirrors the Go Stem's documented REST + WebSocket surface 1:1.
 
 import { test, expect, type Page, type Request, type WebSocketRoute } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { readSSEFrames } from "../src/lib/sse";
 import { seedStatusIsTerminal } from "../src/lib/seed";
 import type {
@@ -125,6 +126,7 @@ async function mockStemBackend(
   holdEvents: (sessionId: string) => () => void;
   emit: (event: Record<string, unknown>) => void;
   disconnectSocket: () => Promise<void>;
+  socketConnections: () => number;
   pendingGetStarts: () => number;
   pendingGetSettled: () => number;
   maxConcurrentPendingReads: () => number;
@@ -156,6 +158,7 @@ async function mockStemBackend(
   let maxRunReads = 0;
   let sessionsReadCount = 0;
   let currentSocket: WebSocketRoute | null = null;
+  let socketConnectionCount = 0;
   const livePending = pending.map((item) => ({ ...item }));
   const pendingExchanges: PendingExchange[] = [];
   let pendingGetStarts = 0;
@@ -280,6 +283,7 @@ async function mockStemBackend(
   // means Playwright mocks the socket entirely: the page's WebSocket opens
   // (onopen fires) without ever reaching a real server.
   await page.routeWebSocket("**/ws*", (ws) => {
+    socketConnectionCount += 1;
     currentSocket = ws;
     ws.send(JSON.stringify({ type: "connected" }));
   });
@@ -450,6 +454,7 @@ async function mockStemBackend(
     disconnectSocket: async () => {
       await currentSocket?.close({ code: 1001, reason: "Reconnect hydration case" });
     },
+    socketConnections: () => socketConnectionCount,
     pendingGetStarts: () => pendingGetStarts,
     pendingGetSettled: () => pendingGetSettled,
     maxConcurrentPendingReads: () => maxPendingGets,
@@ -523,6 +528,26 @@ async function completeOnboarding(page: Page, apiKey: string): Promise<void> {
   await expect(page.getByRole("button", { name: "Uproot" })).toBeVisible();
 }
 
+async function openHomePage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Home", exact: true, level: 1 })).toBeVisible();
+}
+
+async function openWorkPage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+}
+
+async function openFruitPage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Fruit", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Fruit", exact: true, level: 1 })).toBeVisible();
+}
+
+async function openWorkspacesPage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Workspaces", exact: true, level: 1 })).toBeVisible();
+}
+
 test.describe("Command Center onboarding", () => {
   test("loads and passes onboarding with a valid API key", async ({ page }) => {
     const backend = await mockStemBackend(page, { sessions: [] });
@@ -531,9 +556,10 @@ test.describe("Command Center onboarding", () => {
 
     // The onboarding form is gone and the shell is in its place.
     await expect(page.getByRole("button", { name: "Take root" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Home", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
-    await expect(page.getByText("No work observed yet")).toBeVisible();
+    await expect(page.getByText("No work has been observed yet.")).toBeVisible();
 
     // The key collected during onboarding is the one actually sent.
     expect(backend.lastSessionsAuthHeader()).toBe(`Bearer ${testApiKey}`);
@@ -658,6 +684,207 @@ test.describe("Command Center onboarding", () => {
   });
 });
 
+test.describe("Greenhouse application shell", () => {
+  test("starts at Home and keeps one connection and one lifecycle observation across page navigation", async ({
+    page,
+  }, testInfo) => {
+    const session = makeSession({ sessionId: "tendril-nav-context" });
+    const run: SproutRun = {
+      runId: "run-nav-review",
+      sessionId: session.sessionId,
+      transcript: "review the navigation state",
+      status: "matured",
+      startedAt: "2026-12-29T00:00:00Z",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [
+      {
+        fruitId: "fruit-nav-review",
+        producerKind: "sprout",
+        producerIdentity: "sprout-nav-review",
+        repository: "owner/repo",
+        branch: "feature/nav-review",
+        commit: "abc123",
+        reviewState: "outstanding",
+        disposition: "unreviewed",
+        visibility: "active",
+      },
+    ];
+    let lifecycleReads = 0;
+    let fruitReads = 0;
+    const requestStarts = new Map<Request, number>();
+    const requestDurations: Array<{ method: string; path: string; durationMs: number }> = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/v1/lifecycle" || path === "/v1/fruit") {
+        requestStarts.set(request, Date.now());
+      }
+    });
+    page.on("requestfinished", (request) => {
+      const startedAt = requestStarts.get(request);
+      if (startedAt === undefined) return;
+      requestStarts.delete(request);
+      requestDurations.push({
+        method: request.method(),
+        path: new URL(request.url()).pathname,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      });
+    });
+    const backend = await mockStemBackend(page, {
+      sessions: [session],
+      runsBySession: { [session.sessionId]: [run] },
+      lifecycle,
+    });
+    await page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+    await page.route("**/v1/fruit", async (route) => {
+      fruitReads += 1;
+      await route.fulfill({
+        status: 200,
+        json: {
+          items: lifecycle.fruit ?? [],
+          counts: { outstanding: 1, unknown: 0, closedUnmerged: 0, merged: 0, total: 1 },
+        },
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Home", exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect.poll(() => lifecycleReads).toBe(1);
+    expect(backend.socketConnections()).toBe(1);
+
+    await openWorkPage(page);
+    const activeContext = await page.locator(".chat-head .mono").textContent();
+    await page.locator(".session-run-row").click();
+    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toBeVisible();
+
+    await openFruitPage(page);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toBeVisible();
+    await openWorkspacesPage(page);
+    await openHomePage(page);
+    await openWorkPage(page);
+
+    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toBeVisible();
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeContext ?? "");
+    expect(lifecycleReads).toBe(1);
+    expect(fruitReads).toBe(0);
+    expect(backend.socketConnections()).toBe(1);
+    await expect.poll(() => requestDurations.length).toBe(1);
+    const metricsPath = testInfo.outputPath("lifecycle-navigation-metrics.json");
+    const metrics = JSON.stringify(
+      {
+        fixture: "Playwright mock Stem; not a real-runtime measurement",
+        navigation: ["Home", "Work", "Fruit", "Workspaces", "Home", "Work"],
+        requests: requestDurations,
+        counts: {
+          lifecycleInventoryReads: lifecycleReads,
+          separateFruitInventoryReads: fruitReads,
+          eventBusConnections: backend.socketConnections(),
+        },
+      },
+      null,
+      2,
+    );
+    await writeFile(metricsPath, metrics);
+    await testInfo.attach("lifecycle-navigation-metrics.json", {
+      path: metricsPath,
+      contentType: "application/json",
+    });
+  });
+
+  test("captures primary pages, lifecycle confirmation, stale evidence, and narrow viewport", async (
+    { page },
+    testInfo,
+  ) => {
+    const session = makeSession({ sessionId: "tendril-shell-screenshots" });
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources = [
+      { source: "fruit", state: "available", itemCount: 1 },
+      { source: "run-workspace", state: "available", itemCount: 0 },
+      { source: "delegated-workspace", state: "available", itemCount: 0 },
+    ];
+    lifecycle.fruit = [
+      {
+        fruitId: "fruit-shell-screenshot",
+        producerKind: "sprout",
+        producerIdentity: "sprout-shell-screenshot",
+        repository: "opentendril/example",
+        branch: "feature/greenhouse-shell",
+        commit: "abc1234",
+        reviewState: "outstanding",
+        disposition: "unreviewed",
+        visibility: "active",
+      },
+    ];
+    lifecycle.fruitCounts = {
+      outstanding: 1,
+      unknown: 0,
+      closedUnmerged: 0,
+      merged: 0,
+      total: 1,
+    };
+
+    let lifecycleReads = 0;
+    let failNextRead = false;
+    await mockStemBackend(page, {
+      sessions: [session],
+      runsBySession: { [session.sessionId]: [makeRun(session.sessionId, "run-shell-screenshot")] },
+      lifecycle,
+    });
+    await page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (failNextRead) {
+        failNextRead = false;
+        await route.fulfill({ status: 503, body: "fixture history unavailable" });
+        return;
+      }
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await page.screenshot({ path: testInfo.outputPath("home-page.png"), fullPage: true });
+
+    await openWorkPage(page);
+    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("work-page.png"), fullPage: true });
+
+    await openFruitPage(page);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("fruit-page.png"), fullPage: true });
+
+    await page.getByTestId("archive-fruit-fruit-shell-screenshot").click();
+    await expect(page.getByTestId("fruit-disposition-panel")).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.screenshot({
+      path: testInfo.outputPath("lifecycle-confirmation.png"),
+      fullPage: true,
+    });
+    await page.getByTestId("fruit-disposition-panel").getByRole("button", { name: "Cancel" }).click();
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    await openWorkspacesPage(page);
+    await page.screenshot({ path: testInfo.outputPath("workspaces-page.png"), fullPage: true });
+
+    await openFruitPage(page);
+    failNextRead = true;
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
+    await expect(page.getByTestId("lifecycle-stale-inventory")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("stale-evidence.png"), fullPage: true });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openWorkPage(page);
+    await page.screenshot({ path: testInfo.outputPath("narrow-viewport.png"), fullPage: true });
+  });
+});
+
 test.describe("Command Center sprout-run observation", () => {
   test("renders structured auth-failure facts without reading the raw error", async ({
     page,
@@ -689,6 +916,7 @@ test.describe("Command Center sprout-run observation", () => {
 
     await mockStemBackend(page, { sessions: [session], sproutRuns: [run] });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page.locator(".run-row").click();
     const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
@@ -741,6 +969,7 @@ test.describe("Command Center sprout-run observation", () => {
 
     await mockStemBackend(page, { sessions: [session], sproutRuns: [run] });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await page.locator(".run-row").click();
 
     const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
@@ -805,6 +1034,7 @@ test.describe("Command Center sprout-run observation", () => {
 
     await mockStemBackend(page, { sessions: [session], sproutRuns: [run], events });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page.locator(".run-row").click();
     const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
@@ -852,6 +1082,7 @@ test.describe("Command Center sprout-run observation", () => {
 
     await mockStemBackend(page, { sessions: [session], sproutRuns: [run], events });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page.locator(".run-row").click();
     const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
@@ -874,11 +1105,12 @@ test.describe("Command Center EventBus connection", () => {
     await mockStemBackend(page, { sessions: [] });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     // wsStatus starts "connecting" and flips to "open" on the mocked
     // socket's onopen. See ui/src/state/store.ts boot() / ui/src/lib/ws.ts.
     await expect(page.getByText("EventBus live")).toBeVisible();
-    await expect(page.locator(".conn-dot.open")).toBeVisible();
+    await expect(page.locator(".greenhouse-topbar .conn-dot.open")).toBeVisible();
   });
 });
 
@@ -891,6 +1123,7 @@ test.describe("Command Center session rail", () => {
     await mockStemBackend(page, { sessions });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     const cards = page.locator(".session-card");
     await expect(cards).toHaveCount(2);
@@ -909,9 +1142,10 @@ test.describe("Command Center session rail", () => {
     await mockStemBackend(page, { sessions: [] });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await expect(page.locator(".session-card")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
     await expect(
       page.getByText(
@@ -965,6 +1199,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await expect(page.locator(".session-run-row")).toHaveCount(4);
     await expect(page.locator(".runs .run-row")).toHaveCount(1);
@@ -1022,6 +1257,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await expect(page.locator(".session-run-row")).toHaveCount(10);
     expect(backend.runReads()).toHaveLength(10);
@@ -1056,6 +1292,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     );
     const backend = await mockStemBackend(page, { sessions, runsBySession });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.locator(".session-run-row")).toHaveCount(0);
 
     const canonicalRun = makeRun(outside.sessionId, "canonical-live-run", "running");
@@ -1091,6 +1328,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       runsBySession: { [active.sessionId]: [] },
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     backend.setSessions([active, newlyObserved]);
     backend.setRuns(newlyObserved.sessionId, [
@@ -1128,6 +1366,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       },
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect
       .poll(() => backend.completedEventReads().filter((id) => id === active.sessionId).length)
       .toBe(1);
@@ -1195,6 +1434,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     });
     const release = backend.holdEvents(background.sessionId);
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page
       .getByRole("button", {
@@ -1233,6 +1473,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     });
     backend.failEvents(background.sessionId);
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page
       .getByRole("button", {
@@ -1274,6 +1515,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     const releaseFirst = backend.holdEvents(first.sessionId);
     const releaseSecond = backend.holdEvents(second.sessionId);
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page
       .getByRole("button", {
@@ -1324,6 +1566,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     });
     const release = backend.holdEvents(background.sessionId);
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await page
       .getByRole("button", {
@@ -1358,11 +1601,12 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       },
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.locator(".session-run-row")).toHaveCount(1);
     const initialRunReads = backend.runReads().length;
 
     await backend.disconnectSocket();
-    await expect(page.locator(".conn-dot.closed")).toBeVisible();
+    await expect(page.locator(".greenhouse-topbar .conn-dot.closed")).toBeVisible();
     await expect(page.getByText("EventBus live")).toBeVisible({ timeout: 8_000 });
     await expect
       .poll(() => backend.runReads().length, { timeout: 8_000 })
@@ -1398,6 +1642,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       },
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect
       .poll(() => backend.completedEventReads().filter((id) => id === cached.sessionId).length)
       .toBe(1);
@@ -1422,7 +1667,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     const priorRunReadCount = backend.runReads().filter((id) => id === cached.sessionId).length;
 
     await backend.disconnectSocket();
-    await expect(page.locator(".conn-dot.closed")).toBeVisible();
+    await expect(page.locator(".greenhouse-topbar .conn-dot.closed")).toBeVisible();
     await expect(page.getByText("EventBus live")).toBeVisible({ timeout: 8_000 });
     await expect
       .poll(
@@ -1467,6 +1712,7 @@ test.describe("Command Center Substrate binding", () => {
     });
     const backend = await mockStemBackend(page, { sessions: [session] });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
 
     await expect(page.getByText("no substrate", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Substrate")).toBeVisible();
@@ -1697,6 +1943,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await expect(page.locator(".verifier-fields")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Add argument" })).toHaveCount(0);
@@ -1813,6 +2060,7 @@ test.describe("Canonical Seed workbench", () => {
     );
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("opentendril");
     await page.getByLabel("Task").fill("first task");
@@ -1850,6 +2098,7 @@ test.describe("Canonical Seed workbench", () => {
       iterations: 2,
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-goal")).toHaveText("finish the bounded task");
     await expect(page.getByTestId("seed-status")).toHaveText("settled");
     await expect(page.getByTestId("execution-outcome")).toHaveText("completed");
@@ -1882,6 +2131,7 @@ test.describe("Canonical Seed workbench", () => {
       terrariumProvider: "host",
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("terrarium-provider")).toContainText("Host execution");
     await expect(page.getByTestId("terrarium-provider-note")).toHaveText(
       "Host execution bypasses Terrarium isolation.",
@@ -1912,6 +2162,7 @@ test.describe("Canonical Seed workbench", () => {
       omitTerrarium: true,
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("terrarium-provider")).toContainText("Unknown");
     await expect(page.getByTestId("terrarium-provider-note")).toHaveCount(0);
     await expect(page.getByTestId("terrarium-provider")).not.toContainText("Docker");
@@ -1973,6 +2224,7 @@ test.describe("Canonical Seed workbench", () => {
     );
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-goal")).toHaveText("keep the public API stable");
     await page
       .getByRole("button", {
@@ -2061,6 +2313,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-goal")).toHaveText("refresh the docs");
     await expect(page.getByTestId("phytomer-label")).toHaveText("refresh the docs");
     await expect(page.getByTestId("seed-status")).toHaveText("settled");
@@ -2085,6 +2338,7 @@ test.describe("Canonical Seed workbench", () => {
     expect(stored).not.toContain("refresh the docs");
 
     await page.reload();
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-goal")).toHaveText("refresh the docs", { timeout: 10000 });
     await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
     const readsBeforeReconnect = backend.sessionListReads();
@@ -2144,6 +2398,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-status")).toHaveText("exhausted");
     await expect(page.getByTestId("execution-outcome")).toHaveText(
       "Unknown (historical or not reported)",
@@ -2194,6 +2449,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-status")).toHaveText("settled");
     await expect(page.getByTestId("execution-outcome")).toHaveText("completed");
     await expect(page.getByTestId("verification-outcome")).toHaveText("passed");
@@ -2225,6 +2481,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-status")).toHaveText("settled");
     await expect(page.getByTestId("execution-outcome")).toHaveText("completed");
     await expect(page.getByTestId("verification-outcome")).toHaveText("not-requested");
@@ -2265,6 +2522,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("fruit-repository")).toHaveText("opentendril/opentendril");
     await expect(page.getByTestId("fruit-branch")).toHaveText("tendril/seed-inventory-fruit");
     await expect(page.getByTestId("fruit-commit")).toHaveText("f00dbabe");
@@ -2289,6 +2547,7 @@ test.describe("Canonical Seed workbench", () => {
       },
     });
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("fruit-status")).toHaveText("fruit-publication-failed");
     await expect(page.getByTestId("publication-diagnostic")).toContainText(
       "remote rejected the update",
@@ -2334,6 +2593,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("opentendril");
     await page.getByLabel("Task").fill("retry the same seed");
@@ -2391,6 +2651,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("docs");
     await page.getByLabel("Task").fill("a rejected task");
@@ -2502,6 +2763,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("opentendril");
     await page.getByLabel("Task").fill(sharedGoal);
@@ -2579,6 +2841,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "docs" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("docs");
     await page.getByLabel("Task").fill("survive the reload");
@@ -2598,6 +2861,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await page.reload();
+    await openWorkPage(page);
     await expect(page.getByTestId("dispatch-idempotency-key")).toHaveText(retained ?? "", {
       timeout: 10000,
     });
@@ -2655,6 +2919,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("dispatch-ambiguous")).toBeVisible();
     await expect(page.getByTestId("dispatch-idempotency-key")).toHaveText(
       legacyRequest.idempotencyKey,
@@ -2668,6 +2933,7 @@ test.describe("Canonical Seed workbench", () => {
     await expect.poll(() => posts.length).toBe(0);
 
     await page.reload();
+    await openWorkPage(page);
     await expect(page.getByTestId("dispatch-idempotency-key")).toHaveText(
       legacyRequest.idempotencyKey,
       { timeout: 10000 },
@@ -2710,6 +2976,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByRole("option", { name: "opentendril" })).toBeAttached();
     await page.getByLabel("Substrate").selectOption("opentendril");
     await page.getByLabel("Task").fill("repair the response");
@@ -2745,6 +3012,7 @@ test.describe("Canonical Seed workbench", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-workbench")).toHaveAttribute("data-watch-phase", "not-seed");
     await expect(page.getByTestId("new-work-form")).toBeVisible();
     await expect(page.getByTestId("watch-error")).toHaveCount(0);
@@ -2778,6 +3046,7 @@ test.describe("Canonical Seed workbench", () => {
     );
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-workbench")).toHaveAttribute("data-watch-phase", "error");
     await expect(page.getByTestId("watch-error")).toContainText("not an event stream");
     await expect(page.getByTestId("new-work-form")).toHaveCount(0);
@@ -2802,6 +3071,7 @@ test.describe("Canonical Seed workbench", () => {
     );
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("seed-workbench")).toHaveAttribute("data-watch-phase", "error");
     await expect(page.getByTestId("watch-error")).toContainText(
       "Phytomer watch observation was not valid JSON",
@@ -3279,6 +3549,7 @@ test.describe("Botanist pending confirmations", () => {
     });
     backend.failPendingReads(503, "pending unavailable");
     await openGreenhouse(page, backend, { clock: true });
+    await openWorkPage(page);
 
     await expect(page.getByText("hydration failed")).toHaveCount(0);
     await expect(page.getByText("EventBus live")).toBeVisible();
@@ -3333,7 +3604,8 @@ test.describe("Workbench information architecture", () => {
     });
 
     await completeOnboarding(page, testApiKey);
-    await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+    await openWorkPage(page);
+    await expect(page.getByRole("heading", { name: "Work", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole("button", { name: "+ Sprout" })).toHaveCount(0);
     await expect(page.getByText("No work observed yet")).toHaveCount(0);
 
@@ -3352,6 +3624,291 @@ test.describe("Workbench information architecture", () => {
 });
 
 test.describe("lifecycle inventory", () => {
+  test("Home distinguishes first observation, unavailable sources, and stale retained counts", async ({ page }) => {
+    const unavailable = emptyLifecycleInventory();
+    unavailable.sources = [
+      { source: "fruit", state: "unavailable", reason: "history database unavailable", itemCount: 0 },
+      { source: "run-workspace", state: "unavailable", reason: "workspace root unavailable", itemCount: 0 },
+      {
+        source: "delegated-workspace",
+        state: "unavailable",
+        reason: "delegated workspace root unavailable",
+        itemCount: 0,
+      },
+    ];
+    unavailable.fruit = null;
+    unavailable.fruitCounts = { outstanding: 98, unknown: 1, closedUnmerged: 0, merged: 0, total: 99 };
+    unavailable.runWorkspaces = [];
+    unavailable.delegatedWorkspaces = [];
+
+    const available = emptyLifecycleInventory();
+    available.fruitCounts = { outstanding: 2, unknown: 1, closedUnmerged: 0, merged: 0, total: 3 };
+    available.runWorkspaces = [];
+    available.delegatedWorkspaces = [];
+    let lifecycleReads = 0;
+    let releaseFirstRead: () => void = () => {};
+    let signalFirstRead: () => void = () => {};
+    const firstReadGate = new Promise<void>((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstRead = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle: unavailable });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (lifecycleReads === 1) {
+        signalFirstRead();
+        await firstReadGate;
+        await route.fulfill({ status: 200, json: unavailable });
+      } else if (lifecycleReads === 2) {
+        await route.fulfill({ status: 200, json: available });
+      } else {
+        await route.fulfill({ status: 503, contentType: "text/plain", body: "observation unavailable" });
+      }
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await openHomePage(page);
+    await firstReadStarted;
+    await expect(page.getByTestId("home-fruit-observation")).toContainText("Loading");
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Loading");
+    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+
+    releaseFirstRead();
+    await expect(page.getByTestId("home-fruit-observation")).toContainText("Unavailable");
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Unavailable");
+    await expect(page.getByTestId("home-delegated-workspace-count")).toHaveText("Unavailable");
+    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+
+    await openWorkspacesPage(page);
+    await page.getByTestId("refresh-lifecycle-inventory").click();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await openHomePage(page);
+    await expect(page.getByText("3 total claims reported")).toBeVisible();
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("0 reported");
+
+    await openWorkspacesPage(page);
+    await page.getByTestId("refresh-lifecycle-inventory").click();
+    await expect.poll(() => lifecycleReads).toBe(3);
+    await openHomePage(page);
+    await expect(page.getByText("3 total claims reported · stale observation")).toBeVisible();
+    await expect(
+      page.getByText("Previously observed; refresh failed, so this evidence is stale.").first(),
+    ).toBeVisible();
+  });
+
+  test("keeps successful and indeterminate Fruit dispositions visible across navigation without retries", async ({ page }) => {
+    const firstId = "fruit-navigation-success";
+    const secondId = "fruit-navigation-indeterminate";
+    const firstItem = {
+      fruitId: firstId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-navigation-success",
+      repository: "owner/repo",
+      branch: "feature/navigation-success",
+      commit: "abc123",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const secondItem = {
+      ...firstItem,
+      fruitId: secondId,
+      producerIdentity: "sprout-navigation-indeterminate",
+      branch: "feature/navigation-indeterminate",
+      commit: "def456",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 2 };
+    lifecycle.fruit = [firstItem, secondItem];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let dispositionCalls = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      const body = route.request().postDataJSON() as {
+        disposition: "keep" | "archive";
+        expected: { lastEventId: number };
+      };
+      const id = /\/v1\/lifecycle\/fruit\/([^/]+)\/disposition$/.exec(route.request().url())?.[1];
+      const item = current.fruit?.find((candidate) => candidate.fruitId === id);
+      if (!item) throw new Error("fixture Fruit was not found");
+      const visibility = body.disposition === "archive" ? "archived" : "active";
+      const event = {
+        eventId: body.expected.lastEventId + 1,
+        fruitId: item.fruitId,
+        previousEventId: body.expected.lastEventId,
+        identity: {
+          producerKind: item.producerKind,
+          producerIdentity: item.producerIdentity,
+          repository: item.repository,
+          branch: item.branch,
+          commit: item.commit,
+        },
+        disposition: body.disposition,
+        visibility,
+        recordedAt: "2026-12-25T00:00:00Z",
+        acknowledgeGitStateUnverified: false,
+        observedReviewState: item.reviewState,
+        observedAt: "2026-12-25T00:00:00Z",
+      };
+      const updated = { ...item, disposition: body.disposition, visibility, dispositionEvent: event };
+      current = {
+        ...current,
+        fruit: current.fruit?.map((candidate) => candidate.fruitId === item.fruitId ? updated : candidate) ?? null,
+      };
+      if (item.fruitId === secondId) {
+        await route.fulfill({ status: 504, contentType: "text/plain", body: "response outcome unavailable" });
+      } else {
+        await route.fulfill({ status: 200, json: { item: updated, event, changed: true } });
+      }
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await openFruitPage(page);
+    await page.getByTestId(`archive-fruit-${firstId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "successful");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+
+    await openWorkPage(page);
+    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "successful");
+    await expect(page.getByTestId("fruit-navigation-notice")).toContainText("visibility: archived");
+    await page.getByRole("button", { name: "Review Fruit outcome" }).click();
+    await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
+    expect(lifecycleReads).toBe(1);
+    expect(dispositionCalls).toBe(1);
+
+    await page.getByTestId(`archive-fruit-${secondId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("outcome is indeterminate");
+
+    await openWorkspacesPage(page);
+    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByRole("button", { name: "Open Fruit to reconcile" })).toBeVisible();
+    await page.getByRole("button", { name: "Open Fruit to reconcile" }).click();
+    await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("Persisted Archive state is confirmed");
+    expect(dispositionCalls).toBe(2);
+    expect(lifecycleReads).toBe(2);
+  });
+
+  test("distinguishes Home release loading from unavailable evidence", async ({ page }) => {
+    const lifecycle = emptyLifecycleInventory();
+    let releaseInitial: () => void = () => {};
+    let signalInitial: () => void = () => {};
+    const initialStarted = new Promise<void>((resolve) => {
+      signalInitial = resolve;
+    });
+    const initialGate = new Promise<void>((resolve) => {
+      releaseInitial = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      signalInitial();
+      await initialGate;
+      await route.fulfill({
+        status: 503,
+        contentType: "text/plain",
+        body: "private release check response",
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await initialStarted;
+    const status = page.getByTestId("home-release-observation");
+    await expect(status).toHaveAttribute("data-state", "loading");
+    await expect(status).toContainText("Loading release information.");
+
+    releaseInitial();
+    await expect(status).toHaveAttribute("data-state", "unavailable");
+    await expect(status).toContainText("no previous observation");
+    await expect(status).not.toContainText("private release check response");
+  });
+
+  test("labels previously observed Home release information stale after a failed refresh", async ({ page }) => {
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.release = {
+      installedVersion: "0.5.4",
+      availableVersion: "0.5.5",
+      state: "available",
+      checkedAt: "2026-12-19T00:00:00Z",
+      lastSuccessfulCheck: "2026-12-19T00:00:00Z",
+    };
+    let lifecycleReads = 0;
+    let holdRefresh = false;
+    let failRefresh = false;
+    let releaseRefresh: () => void = () => {};
+    let signalRefresh: () => void = () => {};
+    const refreshStarted = new Promise<void>((resolve) => {
+      signalRefresh = resolve;
+    });
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (holdRefresh) {
+        holdRefresh = false;
+        signalRefresh();
+        await refreshGate;
+      }
+      if (failRefresh) {
+        failRefresh = false;
+        await route.fulfill({
+          status: 504,
+          contentType: "text/plain",
+          body: "private release check response",
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    const release = page.getByTestId("release-availability");
+    const status = page.getByTestId("home-release-observation");
+    await expect(status).toHaveAttribute("data-state", "observed");
+    await expect(release).toContainText("0.5.4");
+    await expect(release).toContainText("0.5.5");
+
+    await openWorkspacesPage(page);
+    holdRefresh = true;
+    failRefresh = true;
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
+    await refreshStarted;
+    await openHomePage(page);
+    await expect(status).toHaveAttribute("data-state", "refreshing");
+    await expect(status).toContainText("Previously observed release information; refresh in progress.");
+
+    releaseRefresh();
+    await expect(status).toHaveAttribute("data-state", "stale");
+    await expect(status).toContainText("Previously observed release information is stale");
+    await expect(status).not.toContainText("private release check response");
+    await expect(release).toContainText("0.5.4");
+    await expect(release).toContainText("0.5.5");
+    expect(lifecycleReads).toBe(2);
+  });
+
   test("shows read-only release availability without installation controls", async ({ page }) => {
     const lifecycle = emptyLifecycleInventory();
     lifecycle.release = {
@@ -3363,13 +3920,13 @@ test.describe("lifecycle inventory", () => {
     };
     await mockStemBackend(page, { sessions: [], lifecycle });
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
-
     const release = page.getByTestId("release-availability");
     await expect(release).toContainText("0.5.4");
     await expect(release).toContainText("0.5.5");
     await expect(release).toContainText("available");
     await expect(release.getByRole("button")).toHaveCount(0);
+    await expect(page.getByTestId("home-release-observation")).toHaveAttribute("data-state", "observed");
+    await expect(page.getByTestId("home-release-observation")).toContainText("Release information observed.");
   });
 
   test("shows unavailable evidence separately from an observed empty source", async ({ page }) => {
@@ -3389,25 +3946,18 @@ test.describe("lifecycle inventory", () => {
     lifecycle.delegatedWorkspaces = null;
     await mockStemBackend(page, { sessions: [], lifecycle });
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
 
-    await expect(page.getByRole("heading", { name: "Fruit" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "RunWorkspaces" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Delegated workspaces" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fruit", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByTestId("lifecycle-unavailable-fruit")).toContainText(
       "history database unavailable",
     );
+    await openWorkspacesPage(page);
     await expect(page.getByTestId("lifecycle-empty-run-workspace")).toHaveText(
       "No RunWorkspace entries were reported.",
     );
     await expect(page.getByTestId("lifecycle-unavailable-delegated-workspace")).toContainText(
       "delegated workspace root is unavailable",
-    );
-    await expect(page.getByTestId("lifecycle-panel")).not.toContainText(
-      "No Fruit entries were reported.",
-    );
-    await expect(page.getByTestId("lifecycle-panel")).not.toContainText(
-      "No delegated workspace entries were reported.",
     );
     await expect(page.getByRole("button", { name: /abandon|reconcile|delete|archive/i })).toHaveCount(0);
   });
@@ -3461,16 +4011,20 @@ test.describe("lifecycle inventory", () => {
     ];
     await mockStemBackend(page, { sessions: [], lifecycle });
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
 
-    const panel = page.getByTestId("lifecycle-panel");
-    await expect(panel.getByTestId("lifecycle-fruit-row")).toContainText("repository-unavailable");
-    await expect(panel.getByTestId("lifecycle-fruit-row")).toContainText("unknown");
-    await expect(panel.getByTestId("lifecycle-run-workspace-row")).toContainText("allocation-retained");
-    await expect(panel.getByTestId("lifecycle-run-workspace-row")).toContainText("Reported reclaimable");
-    await expect(panel.getByTestId("lifecycle-run-workspace-row")).toContainText("false");
-    await expect(panel.getByTestId("lifecycle-delegated-row")).toContainText("it is retained");
-    await expect(panel.getByRole("button", { name: /\b(abandon|reconcile|delete|archive)\b/i })).toHaveCount(0);
+    const fruitPage = page.getByTestId("fruit-page");
+    await expect(fruitPage.getByTestId("lifecycle-fruit-row")).toContainText("repository-unavailable");
+    await expect(fruitPage.getByTestId("lifecycle-fruit-row")).toContainText("unknown");
+    await expect(fruitPage.getByRole("button", { name: /\b(abandon|reconcile|delete)\b/i })).toHaveCount(0);
+
+    await openWorkspacesPage(page);
+    const workspacesPage = page.getByTestId("workspaces-page");
+    await expect(workspacesPage.getByTestId("lifecycle-run-workspace-row")).toContainText("allocation-retained");
+    await expect(workspacesPage.getByTestId("lifecycle-run-workspace-row")).toContainText("Reported reclaimable");
+    await expect(workspacesPage.getByTestId("lifecycle-run-workspace-row")).toContainText("false");
+    await expect(workspacesPage.getByTestId("lifecycle-delegated-row")).toContainText("it is retained");
+    await expect(workspacesPage.getByRole("button", { name: /\b(abandon|reconcile|delete)\b/i })).toHaveCount(0);
   });
 
   test("inspects a clean RunWorkspace, requires confirmation, reconciles, and refreshes", async ({ page }) => {
@@ -3524,7 +4078,7 @@ test.describe("lifecycle inventory", () => {
     });
 
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openWorkspacesPage(page);
     const beforeReads = inventoryReads;
 
     await page.getByTestId("inspect-run-workspace-alloc-clean").click();
@@ -3608,7 +4162,7 @@ test.describe("lifecycle inventory", () => {
     });
 
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openWorkspacesPage(page);
     await page.getByTestId("inspect-run-workspace-alloc-fruit").click();
     await page.getByTestId("workspace-confirm-checkbox").check();
     const beforeStaleReads = inventoryReads;
@@ -3691,7 +4245,7 @@ test.describe("lifecycle inventory", () => {
     });
 
     await completeOnboarding(page, testApiKey);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openWorkspacesPage(page);
     await page.getByTestId("inspect-delegated-workspace-demo-claude").click();
     await expect(page.getByTestId("workspace-abandon-blocked")).toContainText("dirty");
     await expect(page.getByTestId("confirm-abandon-workspace")).toBeDisabled();
@@ -3825,8 +4379,9 @@ test.describe("lifecycle inventory", () => {
     });
 
     await completeOnboarding(page, testApiKey);
+    await openWorkPage(page);
     await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 outstanding, 1 unknown");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
 
@@ -3958,7 +4513,7 @@ test.describe("lifecycle inventory", () => {
 
     await completeOnboarding(page, testApiKey);
     await expect.poll(() => lifecycleReads).toBe(1);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await page.getByTestId("archive-fruit-" + fruitId).click();
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
@@ -4068,9 +4623,9 @@ test.describe("lifecycle inventory", () => {
 
     await completeOnboarding(page, testApiKey);
     await expect.poll(() => lifecycleReads).toBe(1);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     holdNextLifecycle = true;
-    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
     await heldStarted;
 
     await page.getByTestId("archive-fruit-" + fruitId).click();
@@ -4086,7 +4641,7 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
 
     failNextLifecycle = true;
-    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
     await expect(page.getByTestId("lifecycle-stale-inventory")).toContainText("previously observed information (stale)");
     await expect(page.getByTestId("lifecycle-stale-inventory")).not.toContainText("private gateway body");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveAttribute("data-visibility", "archived");
@@ -4127,7 +4682,7 @@ test.describe("lifecycle inventory", () => {
 
     await completeOnboarding(page, testApiKey);
     await expect.poll(() => lifecycleReads).toBe(1);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await page.getByTestId("archive-fruit-" + fruitId).click();
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
@@ -4245,7 +4800,7 @@ test.describe("lifecycle inventory", () => {
 
     await completeOnboarding(page, testApiKey);
     await expect.poll(() => lifecycleReads).toBe(1);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await page.getByTestId("archive-fruit-" + fruitId).click();
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
@@ -4318,7 +4873,7 @@ test.describe("lifecycle inventory", () => {
 
     await completeOnboarding(page, testApiKey);
     await expect.poll(() => lifecycleReads).toBe(1);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await page.getByTestId("archive-fruit-" + fruitId).click();
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
@@ -4331,7 +4886,7 @@ test.describe("lifecycle inventory", () => {
     await page.reload();
     releasePost();
     await expect.poll(() => lifecycleReads).toBe(2);
-    await page.getByTestId("lifecycle-toggle").click();
+    await openFruitPage(page);
     await expect(page.getByTestId("lifecycle-request-error")).toBeVisible();
     await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
@@ -4340,7 +4895,7 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).not.toContainText("private unavailable response");
 
     lifecycleUnavailable = false;
-    await page.getByRole("button", { name: "Refresh retained state" }).click();
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
     await expect.poll(() => lifecycleReads).toBe(3);
     await expect(page.getByTestId("lifecycle-fruit-row")).toBeVisible();
     await expect(page.getByTestId("archive-fruit-" + fruitId)).toBeDisabled();

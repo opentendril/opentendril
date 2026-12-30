@@ -1,0 +1,313 @@
+import { expect, test, type Request } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+type RequestEvidence = {
+  method: string;
+  path: string;
+  status: number | null;
+  durationMs: number | null;
+  failed: boolean;
+};
+
+test("qualifies the packaged Greenhouse against a disposable Stem", async ({ page }) => {
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs);
+  const baseUrl = process.env.GREENHOUSE_QUALIFICATION_BASE_URL;
+  const apiKey = process.env.GREENHOUSE_QUALIFICATION_API_KEY;
+  const evidenceDir = path.resolve(
+    process.env.GREENHOUSE_QUALIFICATION_EVIDENCE_DIR || "test-results/greenhouse-qualification",
+  );
+  test.skip(!baseUrl || !apiKey, "requires the disposable packaged Greenhouse fixture");
+  await mkdir(evidenceDir, { recursive: true });
+  const requests: RequestEvidence[] = [];
+  const requestTasks: Promise<void>[] = [];
+  const websocketPaths: string[] = [];
+  const checks: string[] = [];
+  let outcome = "running";
+  let failureScreenshotCaptured = false;
+  let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
+  const pageHeading = (name: string) =>
+    page.getByRole("region", { name, exact: true }).locator("h1");
+
+  const observeRequest = (request: Request, failed: boolean) => {
+    const requestTask = (async () => {
+      const response = failed ? null : await request.response();
+      const timing = request.timing();
+      const durationMs = timing.responseEnd >= 0 ? Math.round(timing.responseEnd) : null;
+      const requestPath = new URL(request.url()).pathname;
+      if (requestPath === "/health" || requestPath.startsWith("/v1/")) {
+        requests.push({
+          method: request.method(),
+          path: requestPath,
+          status: response?.status() ?? null,
+          durationMs,
+          failed,
+        });
+      }
+    })();
+    requestTasks.push(requestTask);
+  };
+
+  page.on("requestfinished", (request) => observeRequest(request, false));
+  page.on("requestfailed", (request) => observeRequest(request, true));
+  page.on("websocket", (socket) => {
+    const socketPath = new URL(socket.url()).pathname;
+    if (socketPath === "/ws") websocketPaths.push(socketPath);
+  });
+
+  const flushRequests = async () => {
+    await Promise.all(requestTasks);
+  };
+  const requestCount = (requestPath: string, method = "GET") =>
+    requests.filter((request) => request.path === requestPath && request.method === method).length;
+
+  try {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: /OpenTendril.*Command Center/ })).toBeVisible();
+    await page.getByLabel("Botanist key").fill(apiKey || "");
+    await page.getByRole("button", { name: "Take root" }).click();
+    await expect(pageHeading("Home")).toHaveText("Home");
+    await expect(page.getByText("Qualification Fruit alpha", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Live feed ready", { exact: true })).toBeVisible();
+    await page.screenshot({
+      path: path.join(evidenceDir, "home-desktop.png"),
+      fullPage: true,
+    });
+    checks.push("onboarding opens Home by default with observed work and a live Stem feed");
+
+    const primaryNavigation = page.getByRole("navigation", { name: "Primary navigation" });
+    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
+    await expect(pageHeading("Work")).toHaveText("Work");
+    await expect(page.getByTestId("phytomer-label")).toHaveCount(2);
+    await expect(
+      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-alpha"]'),
+    ).toHaveCount(1);
+    await expect(
+      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-beta"]'),
+    ).toHaveCount(1);
+    const alphaPhytomerCard = page.locator(
+      '.session-group[aria-label="Phytomer greenhouse-qualification-alpha"] .session-card',
+    );
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    await page.screenshot({
+      path: path.join(evidenceDir, "work-desktop.png"),
+      fullPage: true,
+    });
+    checks.push("Work retains both observed Phytomers and both non-empty disposable Substrates");
+
+    await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    await page.screenshot({
+      path: path.join(evidenceDir, "fruit-desktop.png"),
+      fullPage: true,
+    });
+
+    await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
+    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
+    await page.screenshot({
+      path: path.join(evidenceDir, "workspaces-desktop.png"),
+      fullPage: true,
+    });
+    await flushRequests();
+    const lifecycleReadsBeforeNavigation = requestCount("/v1/lifecycle");
+    const fruitReadsBeforeNavigation = requestCount("/v1/fruit");
+    expect(lifecycleReadsBeforeNavigation).toBe(1);
+
+    await primaryNavigation.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(pageHeading("Home")).toHaveText("Home");
+    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
+    await expect(pageHeading("Work")).toHaveText("Work");
+    await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
+    await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
+    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
+    await flushRequests();
+    expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeNavigation);
+    expect(requestCount("/v1/fruit")).toBe(fruitReadsBeforeNavigation);
+    expect(websocketPaths).toHaveLength(1);
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    checks.push("page transitions add no lifecycle or Fruit reads, reconnects, or active-Phytomer changes");
+
+    await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    const alphaRow = page
+      .getByTestId("lifecycle-fruit-row")
+      .filter({ hasText: "sprout-greenhouse-qualification-alpha" });
+    const alphaFruitId = await alphaRow.getAttribute("data-fruit-id");
+    expect(alphaFruitId).toMatch(/^fruit-[0-9a-f]{64}$/);
+    await alphaRow.getByTestId("archive-fruit-" + alphaFruitId).click();
+    await expect(page.getByTestId("fruit-disposition-panel")).toBeVisible();
+    await expect(page.getByTestId("fruit-disposition-panel")).toContainText(alphaFruitId || "");
+    await page.screenshot({
+      path: path.join(evidenceDir, "lifecycle-confirmation.png"),
+      fullPage: true,
+    });
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (1)");
+    await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
+    await expect(page.getByTestId("fruit-view-all")).toContainText("All (2)");
+    expect(requestCount("/v1/lifecycle/fruit/" + alphaFruitId + "/disposition", "POST")).toBe(1);
+    checks.push("exact-target Fruit confirmation records a real disposition and preserves all visibility views");
+
+    let failNextLifecycleRead = true;
+    await page.getByTestId("fruit-view-archived").click();
+    await expect(
+      page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
+    ).toHaveAttribute("data-visibility", "archived");
+    await page.route("**/v1/lifecycle", async (route) => {
+      if (failNextLifecycleRead && route.request().method() === "GET") {
+        failNextLifecycleRead = false;
+        await route.fulfill({ status: 503, body: "temporary qualification observation failure" });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+    await expect(page.getByTestId("lifecycle-stale-inventory")).toBeVisible();
+    await expect(
+      page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
+    ).toHaveAttribute("data-visibility", "archived");
+    await page.screenshot({
+      path: path.join(evidenceDir, "stale-evidence.png"),
+      fullPage: true,
+    });
+    checks.push("a later failed observation retains the successful disposition and labels prior evidence stale");
+    await page.getByTestId("fruit-view-all").click();
+
+    const betaRow = page
+      .getByTestId("lifecycle-fruit-row")
+      .filter({ hasText: "sprout-greenhouse-qualification-beta" });
+    const betaFruitId = await betaRow.getAttribute("data-fruit-id");
+    expect(betaFruitId).toMatch(/^fruit-[0-9a-f]{64}$/);
+    let abortedDispositionRequests = 0;
+    await page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      if (route.request().url().endsWith("/" + betaFruitId + "/disposition")) {
+        abortedDispositionRequests += 1;
+        await route.abort("failed");
+        return;
+      }
+      await route.continue();
+    });
+    await betaRow.getByTestId("archive-fruit-" + betaFruitId).click();
+    await expect(page.getByTestId("fruit-disposition-panel")).toBeVisible();
+    await page.screenshot({
+      path: path.join(evidenceDir, "indeterminate-confirmation.png"),
+      fullPage: true,
+    });
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    expect(abortedDispositionRequests).toBe(1);
+
+    await primaryNavigation.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
+    await page.screenshot({
+      path: path.join(evidenceDir, "indeterminate-navigation-feedback.png"),
+      fullPage: true,
+    });
+    await page.reload();
+    await expect(pageHeading("Home")).toHaveText("Home");
+    await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
+    await page.getByRole("button", { name: "Open Fruit to reconcile", exact: true }).click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("reconcile-fruit-disposition")).toBeVisible();
+    await expect(page.getByTestId("archive-fruit-" + betaFruitId)).toBeDisabled();
+    await page.screenshot({
+      path: path.join(evidenceDir, "indeterminate-after-reload.png"),
+      fullPage: true,
+    });
+    expect(requestCount("/v1/lifecycle/fruit/" + betaFruitId + "/disposition", "POST")).toBe(1);
+    checks.push("an indeterminate disposition remains discoverable and blocks retry across navigation and reload");
+
+    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(pageHeading("Work")).toHaveText("Work");
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({
+      path: path.join(evidenceDir, "work-narrow-viewport.png"),
+      fullPage: true,
+    });
+    checks.push("the Work area remains usable at a narrow viewport without horizontal overflow");
+    outcome = "passed";
+  } catch (error) {
+    outcome = "failed";
+    try {
+      failureState = await page.evaluate(() => ({
+        currentNavigation:
+          document
+            .querySelector('nav[aria-label="Primary navigation"] [aria-current="page"]')
+            ?.textContent?.trim() ?? null,
+        headings: Array.from(document.querySelectorAll("h1")).map((heading) => {
+          const text = heading.textContent?.trim() ?? "";
+          return heading.closest("[hidden]") ? `${text} (hidden)` : text;
+        }),
+      }));
+      const passwordInputs = page.locator('input[type="password"]');
+      if (await passwordInputs.count() > 0) await passwordInputs.fill("");
+      await page.screenshot({ path: path.join(evidenceDir, "failure-state.png"), fullPage: true });
+      failureScreenshotCaptured = true;
+    } catch {
+      // Keep best-effort diagnostics from replacing the acceptance failure.
+    }
+    console.error("Qualification UI state: " + JSON.stringify(failureState));
+    throw error;
+  } finally {
+    await flushRequests();
+    const groups = new Map<string, number[]>();
+    for (const request of requests) {
+      const key = request.method + " " + request.path + " " + String(request.status);
+      const timings = groups.get(key) || [];
+      if (request.durationMs !== null) timings.push(request.durationMs);
+      groups.set(key, timings);
+    }
+    const requestSummary = [...groups.entries()].map(([route, timings]) => ({
+      route,
+      count: requests.filter(
+        (request) => request.method + " " + request.path + " " + String(request.status) === route,
+      ).length,
+      durationsMs: timings,
+      averageDurationMs:
+        timings.length === 0
+          ? null
+          : Math.round(timings.reduce((total, value) => total + value, 0) / timings.length),
+      maxDurationMs: timings.length === 0 ? null : Math.max(...timings),
+    }));
+    await writeFile(
+      path.join(evidenceDir, "qualification.json"),
+      JSON.stringify(
+        {
+          outcome,
+          startedAt: startedAt.toISOString(),
+          durationMs: Date.now() - startedAtMs,
+          requestCount: requests.length,
+          requests: requestSummary,
+          eventBusConnections: websocketPaths.length,
+          checks,
+          failureState,
+          screenshots: [
+            "home-desktop.png",
+            "work-desktop.png",
+            "fruit-desktop.png",
+            "workspaces-desktop.png",
+            "lifecycle-confirmation.png",
+            "stale-evidence.png",
+            "indeterminate-confirmation.png",
+            "indeterminate-navigation-feedback.png",
+            "indeterminate-after-reload.png",
+            "work-narrow-viewport.png",
+            ...(failureScreenshotCaptured ? ["failure-state.png"] : []),
+          ],
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+  }
+});
