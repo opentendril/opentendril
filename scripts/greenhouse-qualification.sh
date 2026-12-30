@@ -92,6 +92,10 @@ PY
       printf '\n--- %s ---\n' "$(basename "$evidence_log")" >&2
       tail -n 100 "$evidence_log" >&2
     done
+    if [ -f "$evidence_dir/qualification.json" ]; then
+      printf '\n--- qualification.json ---\n' >&2
+      cat "$evidence_dir/qualification.json" >&2
+    fi
   fi
   if ! rm -rf -- "$work_dir" 2>/dev/null; then
     if ! command -v sudo >/dev/null || ! sudo -n -- rm -rf -- "$work_dir"; then
