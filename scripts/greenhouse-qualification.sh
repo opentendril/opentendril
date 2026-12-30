@@ -92,7 +92,12 @@ PY
       tail -n 100 "$evidence_log" >&2
     done
   fi
-  rm -rf "$work_dir"
+  if ! rm -rf -- "$work_dir"; then
+    if ! command -v sudo >/dev/null || ! sudo -n -- rm -rf -- "$work_dir"; then
+      printf 'qualification cleanup could not remove its temporary workspace\n' >&2
+      result=1
+    fi
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -192,7 +197,7 @@ stem_pid=$!
 
 stem_ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-  if curl --fail --silent --show-error --max-time 2 "http://127.0.0.1:$stem_port/health" >/dev/null 2>&1; then
+  if curl --fail --silent --show-error --max-time 2 "http://127.0.0.1:$stem_port/live" >/dev/null 2>&1; then
     stem_ready=1
     break
   fi
