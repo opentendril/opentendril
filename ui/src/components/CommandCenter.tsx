@@ -20,6 +20,93 @@ const navigation: Array<{ id: PrimaryPage; label: string }> = [
   { id: "workspaces", label: "Workspaces" },
 ];
 
+function LifecycleNavigationFeedback({
+  page,
+  onNavigate,
+}: {
+  page: PrimaryPage;
+  onNavigate: (next: PrimaryPage) => void;
+}) {
+  const fruitOperation = useStem((state) => state.fruitDispositionOperation);
+  const fruitReconciling = useStem((state) => state.fruitDispositionReconciling);
+  const workspaceActionBusy = useStem((state) => state.workspaceActionBusy);
+  const workspaceInspecting = useStem((state) => state.workspaceInspecting);
+  const workspaceNotice = useStem((state) => state.workspaceNotice);
+  const workspaceInspection = useStem((state) => state.workspaceInspection);
+
+  const showFruitOutcome = page !== "fruit" && fruitOperation !== null;
+  const showWorkspaceOutcome =
+    page !== "workspaces" &&
+    (workspaceActionBusy ||
+      workspaceInspecting ||
+      workspaceNotice !== null ||
+      workspaceInspection !== null);
+
+  if (!showFruitOutcome && !showWorkspaceOutcome) return null;
+
+  return (
+    <div className="lifecycle-navigation-feedback" aria-label="Lifecycle activity">
+      {showFruitOutcome && fruitOperation ? (
+        <section
+          className="lifecycle-navigation-notice"
+          data-testid="fruit-navigation-feedback"
+          aria-label="Fruit disposition outcome"
+        >
+          <p
+            className={
+              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                ? "lifecycle-unavailable"
+                : "lifecycle-notice-ok"
+            }
+            data-testid="fruit-navigation-notice"
+            data-phase={fruitOperation.phase}
+            role={
+              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                ? "alert"
+                : "status"
+            }
+            aria-live={fruitOperation.phase === "pending" ? "polite" : undefined}
+          >
+            {fruitOperation.message}
+            {fruitReconciling ? " Checking the recorded outcome…" : ""}
+          </p>
+          <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>
+            {fruitOperation.phase === "indeterminate" ? "Open Fruit to reconcile" : "Review Fruit outcome"}
+          </button>
+        </section>
+      ) : null}
+
+      {showWorkspaceOutcome ? (
+        <section
+          className="lifecycle-navigation-notice"
+          data-testid="workspace-navigation-feedback"
+          aria-label="Workspace activity"
+        >
+          <p
+            className={
+              workspaceNotice?.kind === "error"
+                ? "lifecycle-unavailable"
+                : "lifecycle-notice-ok"
+            }
+            data-testid="workspace-navigation-notice"
+            role={workspaceNotice?.kind === "error" ? "alert" : "status"}
+          >
+            {workspaceNotice?.message ||
+              (workspaceActionBusy
+                ? "A workspace lifecycle action is still in progress."
+                : workspaceInspecting
+                  ? "Workspace evidence inspection is still in progress."
+                  : "Workspace inspection evidence is retained and ready to review.")}
+          </p>
+          <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
+            Open Workspaces
+          </button>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 export function CommandCenter() {
   const boot = useStem((state) => state.boot);
   const shutdown = useStem((state) => state.shutdown);
@@ -104,37 +191,40 @@ export function CommandCenter() {
       </header>
 
       <main className="primary-stage">
-        <div className="page-host home-host" hidden={page !== "home"}>
-          <HomeDashboard onNavigate={navigate} />
-        </div>
+        <LifecycleNavigationFeedback page={page} onNavigate={navigate} />
+        <div className="primary-content">
+          <div className="page-host home-host" hidden={page !== "home"}>
+            <HomeDashboard onNavigate={navigate} />
+          </div>
 
-        {workVisited ? (
-          <section className="page-host work-host" hidden={page !== "work"} aria-label="Work">
-            <header className="work-page-heading">
-              <div>
-                <p className="page-eyebrow">Observe and continue</p>
-                <h1>Work</h1>
-                <p>
-                  The active Phytomer for new work stays independent from any historical Sprout
-                  run selected for review.
-                </p>
+          {workVisited ? (
+            <section className="page-host work-host" hidden={page !== "work"} aria-label="Work">
+              <header className="work-page-heading">
+                <div>
+                  <p className="page-eyebrow">Observe and continue</p>
+                  <h1>Work</h1>
+                  <p>
+                    The active Phytomer for new work stays independent from any historical Sprout
+                    run selected for review.
+                  </p>
+                </div>
+              </header>
+              <div className="work-layout">
+                <SessionRail />
+                <section className="garden-zone" aria-label="Work observation">
+                  {drilldown ? <DrilldownDrawer /> : <GardenCanvas />}
+                  <EventTicker collapsed={Boolean(drilldown)} />
+                </section>
+                <ChatPanel />
               </div>
-            </header>
-            <div className="work-layout">
-              <SessionRail />
-              <section className="garden-zone" aria-label="Work observation">
-                {drilldown ? <DrilldownDrawer /> : <GardenCanvas />}
-                <EventTicker collapsed={Boolean(drilldown)} />
-              </section>
-              <ChatPanel />
-            </div>
-          </section>
-        ) : null}
+            </section>
+          ) : null}
 
-        <LifecycleInventory
-          view={page === "fruit" ? "fruit" : "workspaces"}
-          hidden={page !== "fruit" && page !== "workspaces"}
-        />
+          <LifecycleInventory
+            view={page === "fruit" ? "fruit" : "workspaces"}
+            hidden={page !== "fruit" && page !== "workspaces"}
+          />
+        </div>
       </main>
 
       {hydration === "hydrating" ? (

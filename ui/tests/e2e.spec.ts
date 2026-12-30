@@ -3624,6 +3624,190 @@ test.describe("Workbench information architecture", () => {
 });
 
 test.describe("lifecycle inventory", () => {
+  test("Home distinguishes first observation, unavailable sources, and stale retained counts", async ({ page }) => {
+    const unavailable = emptyLifecycleInventory();
+    unavailable.sources = [
+      { source: "fruit", state: "unavailable", reason: "history database unavailable", itemCount: 0 },
+      { source: "run-workspace", state: "unavailable", reason: "workspace root unavailable", itemCount: 0 },
+      {
+        source: "delegated-workspace",
+        state: "unavailable",
+        reason: "delegated workspace root unavailable",
+        itemCount: 0,
+      },
+    ];
+    unavailable.fruit = null;
+    unavailable.fruitCounts = { outstanding: 98, unknown: 1, closedUnmerged: 0, merged: 0, total: 99 };
+    unavailable.runWorkspaces = [];
+    unavailable.delegatedWorkspaces = [];
+
+    const available = emptyLifecycleInventory();
+    available.fruitCounts = { outstanding: 2, unknown: 1, closedUnmerged: 0, merged: 0, total: 3 };
+    available.runWorkspaces = [];
+    available.delegatedWorkspaces = [];
+    let lifecycleReads = 0;
+    let releaseFirstRead: () => void = () => {};
+    let signalFirstRead: () => void = () => {};
+    const firstReadGate = new Promise<void>((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstRead = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle: unavailable });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (lifecycleReads === 1) {
+        signalFirstRead();
+        await firstReadGate;
+        await route.fulfill({ status: 200, json: unavailable });
+      } else if (lifecycleReads === 2) {
+        await route.fulfill({ status: 200, json: available });
+      } else {
+        await route.fulfill({ status: 503, contentType: "text/plain", body: "observation unavailable" });
+      }
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await openHomePage(page);
+    await firstReadStarted;
+    await expect(page.getByTestId("home-fruit-observation")).toContainText("Loading");
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Loading");
+    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+
+    releaseFirstRead();
+    await expect(page.getByTestId("home-fruit-observation")).toContainText("Unavailable");
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Unavailable");
+    await expect(page.getByTestId("home-delegated-workspace-count")).toHaveText("Unavailable");
+    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+
+    await openWorkspacesPage(page);
+    await page.getByTestId("refresh-lifecycle-inventory").click();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await openHomePage(page);
+    await expect(page.getByText("3 total claims reported")).toBeVisible();
+    await expect(page.getByTestId("home-run-workspace-count")).toHaveText("0 reported");
+
+    await openWorkspacesPage(page);
+    await page.getByTestId("refresh-lifecycle-inventory").click();
+    await expect.poll(() => lifecycleReads).toBe(3);
+    await openHomePage(page);
+    await expect(page.getByText("3 total claims reported · stale observation")).toBeVisible();
+    await expect(
+      page.getByText("Previously observed; refresh failed, so this evidence is stale.").first(),
+    ).toBeVisible();
+  });
+
+  test("keeps successful and indeterminate Fruit dispositions visible across navigation without retries", async ({ page }) => {
+    const firstId = "fruit-navigation-success";
+    const secondId = "fruit-navigation-indeterminate";
+    const firstItem = {
+      fruitId: firstId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-navigation-success",
+      repository: "owner/repo",
+      branch: "feature/navigation-success",
+      commit: "abc123",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const secondItem = {
+      ...firstItem,
+      fruitId: secondId,
+      producerIdentity: "sprout-navigation-indeterminate",
+      branch: "feature/navigation-indeterminate",
+      commit: "def456",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 2 };
+    lifecycle.fruit = [firstItem, secondItem];
+    let current = lifecycle;
+    let lifecycleReads = 0;
+    let dispositionCalls = 0;
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      dispositionCalls += 1;
+      const body = route.request().postDataJSON() as {
+        disposition: "keep" | "archive";
+        expected: { lastEventId: number };
+      };
+      const id = /\/v1\/lifecycle\/fruit\/([^/]+)\/disposition$/.exec(route.request().url())?.[1];
+      const item = current.fruit?.find((candidate) => candidate.fruitId === id);
+      if (!item) throw new Error("fixture Fruit was not found");
+      const visibility = body.disposition === "archive" ? "archived" : "active";
+      const event = {
+        eventId: body.expected.lastEventId + 1,
+        fruitId: item.fruitId,
+        previousEventId: body.expected.lastEventId,
+        identity: {
+          producerKind: item.producerKind,
+          producerIdentity: item.producerIdentity,
+          repository: item.repository,
+          branch: item.branch,
+          commit: item.commit,
+        },
+        disposition: body.disposition,
+        visibility,
+        recordedAt: "2026-12-25T00:00:00Z",
+        acknowledgeGitStateUnverified: false,
+        observedReviewState: item.reviewState,
+        observedAt: "2026-12-25T00:00:00Z",
+      };
+      const updated = { ...item, disposition: body.disposition, visibility, dispositionEvent: event };
+      current = {
+        ...current,
+        fruit: current.fruit?.map((candidate) => candidate.fruitId === item.fruitId ? updated : candidate) ?? null,
+      };
+      if (item.fruitId === secondId) {
+        await route.fulfill({ status: 504, contentType: "text/plain", body: "response outcome unavailable" });
+      } else {
+        await route.fulfill({ status: 200, json: { item: updated, event, changed: true } });
+      }
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    await openFruitPage(page);
+    await page.getByTestId(`archive-fruit-${firstId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "successful");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
+
+    await openWorkPage(page);
+    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "successful");
+    await expect(page.getByTestId("fruit-navigation-notice")).toContainText("visibility: archived");
+    await page.getByRole("button", { name: "Review Fruit outcome" }).click();
+    await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
+    expect(lifecycleReads).toBe(1);
+    expect(dispositionCalls).toBe(1);
+
+    await page.getByTestId(`archive-fruit-${secondId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("outcome is indeterminate");
+
+    await openWorkspacesPage(page);
+    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByRole("button", { name: "Open Fruit to reconcile" })).toBeVisible();
+    await page.getByRole("button", { name: "Open Fruit to reconcile" }).click();
+    await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
+    await page.getByTestId("reconcile-fruit-disposition").click();
+    await expect.poll(() => lifecycleReads).toBe(2);
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId("fruit-action-notice")).toContainText("Persisted Archive state is confirmed");
+    expect(dispositionCalls).toBe(2);
+    expect(lifecycleReads).toBe(2);
+  });
+
   test("shows read-only release availability without installation controls", async ({ page }) => {
     const lifecycle = emptyLifecycleInventory();
     lifecycle.release = {

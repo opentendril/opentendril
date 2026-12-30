@@ -28,18 +28,46 @@ function sourceState(
   lifecycleStatus: string,
   source: { state: string; reason?: string } | undefined,
   items: unknown[] | null | undefined,
+  hasObservedInventory: boolean,
+  lifecycleError: string | null,
 ): { label: string; detail?: string; available: boolean } {
-  if (source?.state !== "available" || items == null) {
+  if (source?.state === "available" && items != null) {
+    return {
+      label: `${items.length} reported`,
+      detail:
+        lifecycleStatus === "error"
+          ? "Previously observed; refresh failed, so this evidence is stale."
+          : lifecycleStatus === "loading"
+            ? "Previously observed; refresh in progress."
+            : undefined,
+      available: true,
+    };
+  }
+  if (hasObservedInventory) {
     return {
       label: "Unavailable",
       detail: source?.reason || "The Stem did not report this evidence source.",
       available: false,
     };
   }
+  if (lifecycleStatus === "loading") {
+    return {
+      label: "Loading",
+      detail: "Awaiting the first lifecycle observation.",
+      available: false,
+    };
+  }
+  if (lifecycleStatus === "idle") {
+    return {
+      label: "Waiting",
+      detail: "The first lifecycle observation has not started.",
+      available: false,
+    };
+  }
   return {
-    label: `${items.length} reported`,
-    detail: lifecycleStatus === "error" ? "Previously observed; refresh is stale." : undefined,
-    available: true,
+    label: "Unavailable",
+    detail: source?.reason || lifecycleError || "The Stem did not report this evidence source.",
+    available: false,
   };
 }
 
@@ -76,11 +104,22 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
     lifecycleStatus,
     runWorkspaceSource,
     lifecycleInventory?.runWorkspaces,
+    lifecycleInventory !== null,
+    lifecycleError,
   );
   const delegatedWorkspaces = sourceState(
     lifecycleStatus,
     delegatedWorkspaceSource,
     lifecycleInventory?.delegatedWorkspaces,
+    lifecycleInventory !== null,
+    lifecycleError,
+  );
+  const fruitObservation = sourceState(
+    lifecycleStatus,
+    fruitSource,
+    lifecycleInventory?.fruit,
+    lifecycleInventory !== null,
+    lifecycleError,
   );
 
   const recentSessions = [...sessions]
@@ -197,16 +236,22 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
               <span>unknown</span>
             </div>
           ) : (
-            <p className="dashboard-empty" role="status">
-              {fruitSource?.state === "available"
+            <p className="dashboard-empty" role="status" data-testid="home-fruit-observation">
+              {fruitAvailability
                 ? "Review pressure was not reported by the Stem."
-                : "Fruit evidence is unavailable; no count is inferred."}
+                : `${fruitObservation.label}${
+                    fruitObservation.detail ? ` · ${fruitObservation.detail}` : ""
+                  }`}
             </p>
           )}
-          {lifecycleInventory?.fruitCounts ? (
+          {fruitAvailability && lifecycleInventory?.fruitCounts ? (
             <p className="dashboard-detail">
               {lifecycleInventory.fruitCounts.total} total claims reported
-              {lifecycleStatus === "error" ? " · stale observation" : ""}
+              {lifecycleStatus === "error"
+                ? " · stale observation"
+                : lifecycleStatus === "loading"
+                  ? " · previously observed; refresh in progress"
+                  : ""}
             </p>
           ) : null}
           <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>

@@ -892,10 +892,14 @@ export function LifecycleInventory({
             >
               <div className="lifecycle-section-heading">
                 <h2>{section.title}</h2>
-                {section.source === "run-workspace" && inventory?.runWorkspaces ? (
+                {section.source === "run-workspace" &&
+                sourceStatus(inventory, section.source).state === "available" &&
+                inventory?.runWorkspaces != null ? (
                   <span>{inventory.runWorkspaces.length} reported</span>
                 ) : null}
-                {section.source === "delegated-workspace" && inventory?.delegatedWorkspaces ? (
+                {section.source === "delegated-workspace" &&
+                sourceStatus(inventory, section.source).state === "available" &&
+                inventory?.delegatedWorkspaces != null ? (
                   <span>{inventory.delegatedWorkspaces.length} reported</span>
                 ) : null}
                 {section.source === "fruit" && fruitAvailable ? (
