@@ -20,7 +20,7 @@ check() {
     shift 4
 
     local actual
-    actual="$(printf '%s\n' "$@" | bash "$filter")"
+    actual="$(printf '%s\n' "$@" | bash "$filter" | sed '$d')"
 
     local want
     want="$(printf 'sprout-python=%s\nstem-go=%s\nsprout-typescript=%s' "$want_python" "$want_go" "$want_ts")"
@@ -67,6 +67,35 @@ check "scripts are not silently inert"                  true   true  true  scrip
 check "mixed Go and Python change runs both"            true   true  false cmd/stem/main.go sprouts/python/src/main.py
 check "documentation alongside code still runs the job" false  true  false docs/README.md cmd/stem/main.go
 check "documentation alongside an unknown path"         true   true  true  docs/README.md some-other-unknown-file.txt
+
+
+check_greenhouse() {
+    local description="$1" want="$2"
+    shift 2
+
+    local actual
+    actual="$(printf '%s\n' "$@" | bash "$filter" | awk -F= '$1 == "greenhouse-qualification" { print $2 }')"
+
+    if [ "$actual" != "$want" ]; then
+        echo "FAIL: ${description}"
+        echo "  paths:    $*"
+        echo "  expected: greenhouse-qualification=${want}"
+        echo "  actual:   greenhouse-qualification=${actual:-<missing>}"
+        failures=$((failures + 1))
+    else
+        echo "ok: ${description}"
+    fi
+}
+
+check_greenhouse "CI changes run the packaged qualification" true .github/workflows/ci.yml
+check_greenhouse "Go kernel changes run the packaged qualification" true cmd/stem/main.go
+check_greenhouse "Go module changes run the packaged qualification" true go.mod
+check_greenhouse "Greenhouse UI changes run the packaged qualification" true ui/src/App.tsx
+check_greenhouse "unknown paths fail closed into qualification" true some-new-thing.yaml
+check_greenhouse "Python Sprout-only changes skip Greenhouse qualification" false sprouts/python/src/main.py
+check_greenhouse "documentation-only changes skip Greenhouse qualification" false docs/DESIGN-SPROUTS.md
+check_greenhouse "no changes skip Greenhouse qualification" false ""
+
 
 if [ "$failures" -gt 0 ]; then
     echo

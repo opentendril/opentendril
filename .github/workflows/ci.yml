@@ -38,6 +38,7 @@ jobs:
       sprout-python: ${{ steps.filter.outputs['sprout-python'] }}
       stem-go: ${{ steps.filter.outputs['stem-go'] }}
       sprout-typescript: ${{ steps.filter.outputs['sprout-typescript'] }}
+      greenhouse-qualification: ${{ steps.filter.outputs['greenhouse-qualification'] }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -445,6 +446,61 @@ jobs:
         shell: bash
         run: bash scripts/dev-deploy-test.sh
 
+  greenhouse-qualification:
+    name: Greenhouse Runtime Qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs:
+      - changes
+      - installer-contract
+    if: ${{ needs.changes.outputs['greenhouse-qualification'] == 'true' }}
+    env:
+      GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          check-latest: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Greenhouse and Playwright dependencies
+        working-directory: ui
+        run: npm ci
+        timeout-minutes: 10
+
+      - name: Install Chromium runtime
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 10
+
+      - name: Check container runtime
+        run: |
+          docker version >/dev/null
+          docker compose version
+
+      - name: Run disposable Greenhouse qualification
+        run: bash scripts/greenhouse-qualification.sh
+        timeout-minutes: 35
+
+      - name: Upload sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: greenhouse-qualification
+          path: ${{ runner.temp }}/greenhouse-qualification-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
   # This job's NAME is a required status check in the "Protect Default"
   # ruleset. Renaming it makes the required context never report and leaves
   # every pull request unmergeable.
@@ -459,6 +515,7 @@ jobs:
       - sprout-typescript-tests
       - version-contract
       - installer-contract
+      - greenhouse-qualification
     if: ${{ always() }}
     steps:
       - name: Finalize Required Check
@@ -512,6 +569,10 @@ jobs:
           require "installer-contract" \
             "true" \
             "${{ needs.installer-contract.result }}"
+
+          require "greenhouse-qualification" \
+            "${{ needs.changes.outputs['greenhouse-qualification'] }}" \
+            "${{ needs.greenhouse-qualification.result }}"
 
           require "sprout-python" \
             "${{ needs.changes.outputs['sprout-python'] }}" \
