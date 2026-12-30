@@ -104,10 +104,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     const review = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(review).toBeVisible();
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
-    await expect(page.getByTestId("review-active-context")).toContainText("Qualification Fruit alpha");
     await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
     await page.screenshot({ path: path.join(evidenceDir, "engineering-summary-desktop.png"), fullPage: true });
-    checks.push("historical review presents captured Seed facts without replacing active Workbench context");
+    checks.push("historical beta review presents captured Seed facts while active alpha remains unchanged");
 
     await flushRequests();
     const evidenceRequestsBeforeTabs = requests.length;
@@ -123,6 +122,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.screenshot({ path: path.join(evidenceDir, "engineering-events-desktop.png"), fullPage: true });
     await page.getByTestId("engineering-tab-verification").click();
     await expect(page.getByTestId("engineering-panel-verification")).toContainText("passed");
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     await page.screenshot({ path: path.join(evidenceDir, "engineering-verification-desktop.png"), fullPage: true });
     await flushRequests();
     expect(requests.length).toBe(evidenceRequestsBeforeTabs);

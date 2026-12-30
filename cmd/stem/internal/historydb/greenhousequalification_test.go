@@ -91,22 +91,24 @@ func TestWriteGreenhouseQualificationFixture(t *testing.T) {
 		if output, err := exec.Command("git", "-C", fixture.path, "show", "--check", "--format=", "HEAD").CombinedOutput(); err != nil {
 			t.Fatalf("verify disposable Substrate commit: %s: %v", strings.TrimSpace(string(output)), err)
 		}
-		if err := store.RecordSeedRun(ctx, SeedRun{
-			Handle:                  "seed-greenhouse-qualification-" + fixture.name,
-			PhytomerID:              phytomer,
-			Substrate:               substrate,
-			Goal:                    "Review disposable qualification evidence",
-			Status:                  "settled",
-			ExecutionOutcome:        "completed",
-			VerificationOutcome:     "passed",
-			Iterations:              1,
-			Diff:                    diff,
-			Logs:                    "Disposable qualification: git show --check --format= HEAD passed.",
-			VerificationDiagnostics: []SeedVerificationDiagnostic{{Iteration: 1, Outcome: "passed", TimedOut: false, Message: "git show --check --format= HEAD"}},
-			StartedAt:               fixture.lastSeen,
-			FinishedAt:              fixture.lastSeen,
-		}); err != nil {
-			t.Fatalf("save disposable Seed evidence for %s: %v", fixture.name, err)
+		if fixture.name == "beta" {
+			if err := store.RecordSeedRun(ctx, SeedRun{
+				Handle:                  "seed-greenhouse-qualification-" + fixture.name,
+				PhytomerID:              phytomer,
+				Substrate:               substrate,
+				Goal:                    "Review disposable qualification evidence",
+				Status:                  "settled",
+				ExecutionOutcome:        "completed",
+				VerificationOutcome:     "passed",
+				Iterations:              1,
+				Diff:                    diff,
+				Logs:                    "Disposable qualification: git show --check --format= HEAD passed.",
+				VerificationDiagnostics: []SeedVerificationDiagnostic{{Iteration: 1, Outcome: "passed", TimedOut: false, Message: "git show --check --format= HEAD"}},
+				StartedAt:               fixture.lastSeen,
+				FinishedAt:              fixture.lastSeen,
+			}); err != nil {
+				t.Fatalf("save disposable Seed evidence for %s: %v", fixture.name, err)
+			}
 		}
 		if err := store.RecordEvent(ctx, eventbus.Event{
 			Type:      eventbus.EventSproutMatured,
