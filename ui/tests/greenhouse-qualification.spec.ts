@@ -176,6 +176,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     checks.push("a later failed observation retains the successful disposition and labels prior evidence stale");
+    await page.getByTestId("fruit-view-all").click();
 
     const betaRow = page
       .getByTestId("lifecycle-fruit-row")
