@@ -86,9 +86,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(
       page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-beta"]'),
     ).toHaveCount(1);
-    const alphaPhytomerCard = page
-      .getByRole("group", { name: "Phytomer greenhouse-qualification-alpha", exact: true })
-      .locator(".session-card");
+    const alphaPhytomerCard = page.locator(
+      '.session-group[aria-label="Phytomer greenhouse-qualification-alpha"] .session-card',
+    );
     await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
     await page.screenshot({
       path: path.join(evidenceDir, "work-desktop.png"),
