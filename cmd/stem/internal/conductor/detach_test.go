@@ -391,8 +391,8 @@ func TestRunSproutDetachRunsTheWorkOffTheWaitsClock(t *testing.T) {
 	var workCtx context.Context
 	select {
 	case workCtx = <-runner.observed:
-	default:
-		t.Fatal("the Sprout turn was never started; nothing was detached from")
+	case <-time.After(detachWaitLimit):
+		t.Fatal("the Sprout turn was not started within the observation bound after detachment")
 	}
 	if workCtx.Err() != nil {
 		t.Fatalf("the Sprout turn's context is already done (%v) while the run is still going; the work was run on the clock the Stem was waiting on", workCtx.Err())

@@ -3808,6 +3808,107 @@ test.describe("lifecycle inventory", () => {
     expect(lifecycleReads).toBe(2);
   });
 
+  test("distinguishes Home release loading from unavailable evidence", async ({ page }) => {
+    const lifecycle = emptyLifecycleInventory();
+    let releaseInitial: () => void = () => {};
+    let signalInitial: () => void = () => {};
+    const initialStarted = new Promise<void>((resolve) => {
+      signalInitial = resolve;
+    });
+    const initialGate = new Promise<void>((resolve) => {
+      releaseInitial = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      signalInitial();
+      await initialGate;
+      await route.fulfill({
+        status: 503,
+        contentType: "text/plain",
+        body: "private release check response",
+      });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await initialStarted;
+    const status = page.getByTestId("home-release-observation");
+    await expect(status).toHaveAttribute("data-state", "loading");
+    await expect(status).toContainText("Loading release information.");
+
+    releaseInitial();
+    await expect(status).toHaveAttribute("data-state", "unavailable");
+    await expect(status).toContainText("no previous observation");
+    await expect(status).not.toContainText("private release check response");
+  });
+
+  test("labels previously observed Home release information stale after a failed refresh", async ({ page }) => {
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.release = {
+      installedVersion: "0.5.4",
+      availableVersion: "0.5.5",
+      state: "available",
+      checkedAt: "2026-12-19T00:00:00Z",
+      lastSuccessfulCheck: "2026-12-19T00:00:00Z",
+    };
+    let lifecycleReads = 0;
+    let holdRefresh = false;
+    let failRefresh = false;
+    let releaseRefresh: () => void = () => {};
+    let signalRefresh: () => void = () => {};
+    const refreshStarted = new Promise<void>((resolve) => {
+      signalRefresh = resolve;
+    });
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    page.route("**/v1/lifecycle", async (route) => {
+      lifecycleReads += 1;
+      if (holdRefresh) {
+        holdRefresh = false;
+        signalRefresh();
+        await refreshGate;
+      }
+      if (failRefresh) {
+        failRefresh = false;
+        await route.fulfill({
+          status: 504,
+          contentType: "text/plain",
+          body: "private release check response",
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await expect.poll(() => lifecycleReads).toBe(1);
+    const release = page.getByTestId("release-availability");
+    const status = page.getByTestId("home-release-observation");
+    await expect(status).toHaveAttribute("data-state", "observed");
+    await expect(release).toContainText("0.5.4");
+    await expect(release).toContainText("0.5.5");
+
+    await openWorkspacesPage(page);
+    holdRefresh = true;
+    failRefresh = true;
+    await page.getByRole("button", { name: "Refresh evidence" }).click();
+    await refreshStarted;
+    await openHomePage(page);
+    await expect(status).toHaveAttribute("data-state", "refreshing");
+    await expect(status).toContainText("Previously observed release information; refresh in progress.");
+
+    releaseRefresh();
+    await expect(status).toHaveAttribute("data-state", "stale");
+    await expect(status).toContainText("Previously observed release information is stale");
+    await expect(status).not.toContainText("private release check response");
+    await expect(release).toContainText("0.5.4");
+    await expect(release).toContainText("0.5.5");
+    expect(lifecycleReads).toBe(2);
+  });
+
   test("shows read-only release availability without installation controls", async ({ page }) => {
     const lifecycle = emptyLifecycleInventory();
     lifecycle.release = {
@@ -3824,6 +3925,8 @@ test.describe("lifecycle inventory", () => {
     await expect(release).toContainText("0.5.5");
     await expect(release).toContainText("available");
     await expect(release.getByRole("button")).toHaveCount(0);
+    await expect(page.getByTestId("home-release-observation")).toHaveAttribute("data-state", "observed");
+    await expect(page.getByTestId("home-release-observation")).toContainText("Release information observed.");
   });
 
   test("shows unavailable evidence separately from an observed empty source", async ({ page }) => {

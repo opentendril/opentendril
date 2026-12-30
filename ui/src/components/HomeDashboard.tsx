@@ -71,6 +71,46 @@ function sourceState(
   };
 }
 
+type ReleaseObservationStatus = {
+  state: "waiting" | "loading" | "refreshing" | "unavailable" | "stale" | "observed";
+  label: string;
+};
+
+function releaseObservationStatus(
+  lifecycleStatus: string,
+  release: { state: string } | undefined,
+): ReleaseObservationStatus {
+  if (lifecycleStatus === "error") {
+    return release
+      ? {
+          state: "stale",
+          label: "Previously observed release information is stale; the latest refresh failed.",
+        }
+      : {
+          state: "unavailable",
+          label: "Release information is unavailable; there is no previous observation.",
+        };
+  }
+  if (lifecycleStatus === "loading") {
+    return release
+      ? {
+          state: "refreshing",
+          label: "Previously observed release information; refresh in progress.",
+        }
+      : { state: "loading", label: "Loading release information." };
+  }
+  if (lifecycleStatus === "idle") {
+    return { state: "waiting", label: "Waiting for the first release observation." };
+  }
+  if (!release || release.state === "unavailable") {
+    return { state: "unavailable", label: "Release information is unavailable." };
+  }
+  if (release.state === "stale") {
+    return { state: "stale", label: "The Stem reports this release information as stale." };
+  }
+  return { state: "observed", label: "Release information observed." };
+}
+
 function eventLabel(timestamp?: string): string {
   if (!timestamp) return "";
   const parsed = Date.parse(timestamp);
@@ -126,6 +166,8 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
     .sort((left, right) => Date.parse(right.lastActiveAt) - Date.parse(left.lastActiveAt))
     .slice(0, 3);
   const recentEvents = ticker.slice(-4).reverse();
+  const release = lifecycleInventory?.release;
+  const releaseStatus = releaseObservationStatus(lifecycleStatus, release);
 
   return (
     <section className="home-dashboard" aria-labelledby="home-title">
@@ -317,31 +359,33 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
               <h2 id="home-release-title">Release</h2>
             </div>
           </div>
-          {lifecycleInventory?.release ? (
+          {release ? (
             <dl className="dashboard-release">
               <div>
                 <dt>Installed</dt>
-                <dd>{lifecycleInventory.release.installedVersion || "Unreported"}</dd>
+                <dd>{release.installedVersion || "Unreported"}</dd>
               </div>
               <div>
                 <dt>Latest stable</dt>
                 <dd>
-                  {lifecycleInventory.release.availableVersion ||
-                    (lifecycleInventory.release.state === "unavailable"
-                      ? "Unavailable"
-                      : "Not reported")}
+                  {release.availableVersion ||
+                    (release.state === "unavailable" ? "Unavailable" : "Not reported")}
                 </dd>
               </div>
               <div>
                 <dt>Discovery</dt>
-                <dd>{lifecycleInventory.release.state}</dd>
+                <dd>{release.state}</dd>
               </div>
             </dl>
-          ) : (
-            <p className="dashboard-empty" role="status">
-              Release availability is not reported by this Stem.
-            </p>
-          )}
+          ) : null}
+          <p
+            className="dashboard-empty"
+            role="status"
+            data-testid="home-release-observation"
+            data-state={releaseStatus.state}
+          >
+            {releaseStatus.label}
+          </p>
         </section>
       </div>
     </section>
