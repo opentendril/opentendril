@@ -1,0 +1,77 @@
+# Part of OpenTendril
+# SPDX-License-Identifier: Apache-2.0
+# Purpose: qualify the production Greenhouse package on an isolated Linux runner.
+
+name: Greenhouse Runtime Qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/greenhouse-qualification.yml"
+      - "Makefile"
+      - "docker-compose.yml"
+      - "cmd/stem/**"
+      - "scripts/dev-deploy-test.sh"
+      - "scripts/greenhouse-qualification.sh"
+      - "ui/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greenhouse-qualification-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    name: Packaged Greenhouse against disposable Stem
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          check-latest: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Greenhouse and Playwright dependencies
+        working-directory: ui
+        run: npm ci
+        timeout-minutes: 10
+
+      - name: Install Chromium runtime
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 10
+
+      - name: Check container runtime
+        run: |
+          docker version >/dev/null
+          docker compose version
+
+      - name: Run disposable Greenhouse qualification
+        run: bash scripts/greenhouse-qualification.sh
+        timeout-minutes: 35
+
+      - name: Upload sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: greenhouse-qualification
+          path: ${{ runner.temp }}/greenhouse-qualification-evidence/
+          if-no-files-found: warn
+          retention-days: 14
