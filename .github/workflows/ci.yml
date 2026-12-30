@@ -465,6 +465,11 @@ jobs:
           check-latest: true
           cache-dependency-path: go.sum
 
+      - name: Install bubblewrap
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+        timeout-minutes: 10
+
       - name: Run make check-all
         run: make check-all
 
