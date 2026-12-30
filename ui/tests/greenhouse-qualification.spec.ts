@@ -86,10 +86,10 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(
       page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-beta"]'),
     ).toHaveCount(1);
-    const activePhytomerBeforeNavigation = await page
-      .locator(".session-card.active")
-      .getAttribute("title");
-    expect(activePhytomerBeforeNavigation).toBe("tendril-greenhouse-qualification-alpha");
+    const alphaPhytomerCard = page
+      .getByRole("group", { name: "Phytomer greenhouse-qualification-alpha", exact: true })
+      .locator(".session-card");
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
     await page.screenshot({
       path: path.join(evidenceDir, "work-desktop.png"),
       fullPage: true,
@@ -127,9 +127,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeNavigation);
     expect(requestCount("/v1/fruit")).toBe(fruitReadsBeforeNavigation);
     expect(websocketPaths).toHaveLength(1);
-    expect(await page.locator(".session-card.active").getAttribute("title")).toBe(
-      activePhytomerBeforeNavigation,
-    );
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
     checks.push("page transitions add no lifecycle or Fruit reads, reconnects, or active-Phytomer changes");
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
