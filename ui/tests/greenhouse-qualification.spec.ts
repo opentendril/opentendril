@@ -154,6 +154,10 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("exact-target Fruit confirmation records a real disposition and preserves all visibility views");
 
     let failNextLifecycleRead = true;
+    await page.getByTestId("fruit-view-archived").click();
+    await expect(
+      page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
+    ).toHaveAttribute("data-visibility", "archived");
     await page.route("**/v1/lifecycle", async (route) => {
       if (failNextLifecycleRead && route.request().method() === "GET") {
         failNextLifecycleRead = false;
