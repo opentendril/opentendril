@@ -98,15 +98,16 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
 
     await page
       .getByRole("button", {
-        name: "Open Sprout run Qualification Fruit beta in Phytomer greenhouse-qualification-beta",
+        name: "Open Sprout run Qualification Fruit alpha in Phytomer greenhouse-qualification-alpha",
       })
       .click();
     const review = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(review).toBeVisible();
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    await expect(page.getByTestId("review-active-context")).toContainText("Qualification Fruit alpha");
     await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
     await page.screenshot({ path: path.join(evidenceDir, "engineering-summary-desktop.png"), fullPage: true });
-    checks.push("historical beta review presents captured Seed facts while active alpha remains unchanged");
+    checks.push("historical alpha review presents captured Seed facts while active Workbench context remains unchanged");
 
     await flushRequests();
     const evidenceRequestsBeforeTabs = requests.length;

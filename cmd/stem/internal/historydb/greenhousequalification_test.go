@@ -91,12 +91,12 @@ func TestWriteGreenhouseQualificationFixture(t *testing.T) {
 		if output, err := exec.Command("git", "-C", fixture.path, "show", "--check", "--format=", "HEAD").CombinedOutput(); err != nil {
 			t.Fatalf("verify disposable Substrate commit: %s: %v", strings.TrimSpace(string(output)), err)
 		}
-		if fixture.name == "beta" {
+		if fixture.name == "alpha" {
 			if err := store.RecordSeedRun(ctx, SeedRun{
 				Handle:                  "seed-greenhouse-qualification-" + fixture.name,
 				PhytomerID:              phytomer,
 				Substrate:               substrate,
-				Goal:                    "Review disposable qualification evidence",
+				Goal:                    "Qualification Fruit " + fixture.name,
 				Status:                  "settled",
 				ExecutionOutcome:        "completed",
 				VerificationOutcome:     "passed",
