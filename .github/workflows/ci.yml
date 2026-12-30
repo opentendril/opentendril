@@ -486,6 +486,11 @@ jobs:
           docker version >/dev/null
           docker compose version
 
+      - name: Install bubblewrap
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+        timeout-minutes: 10
+
       - name: Run disposable Greenhouse qualification
         env:
           GREENHOUSE_QUALIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/greenhouse-qualification-evidence
