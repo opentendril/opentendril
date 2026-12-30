@@ -84,6 +84,14 @@ pathlib.Path(sys.argv[2]).write_text(
     encoding="utf-8",
 )
 PY
+  if [ "$result" -ne 0 ]; then
+    printf 'Sanitized qualification logs from failed run:\n' >&2
+    for evidence_log in "$evidence_dir"/*.log; do
+      [ -f "$evidence_log" ] || continue
+      printf '\n--- %s ---\n' "$(basename "$evidence_log")" >&2
+      tail -n 100 "$evidence_log" >&2
+    done
+  fi
   rm -rf "$work_dir"
   exit "$result"
 }
