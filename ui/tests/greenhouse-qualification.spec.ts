@@ -80,16 +80,19 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await expect(page.getByTestId("phytomer-label")).toHaveCount(2);
-    await expect(
-      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-alpha"]'),
-    ).toHaveCount(1);
-    await expect(
-      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-beta"]'),
-    ).toHaveCount(1);
     const alphaPhytomerCard = page.locator(
       '.session-group[aria-label="Phytomer greenhouse-qualification-alpha"] .session-card',
     );
+    const betaPhytomerCard = page.locator(
+      '.session-group[aria-label="Phytomer greenhouse-qualification-beta"] .session-card',
+    );
     await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    await expect(alphaPhytomerCard.locator(".substrate-chip")).toHaveText(
+      "greenhouse-qualification-alpha",
+    );
+    await expect(betaPhytomerCard.locator(".substrate-chip")).toHaveText(
+      "greenhouse-qualification-beta",
+    );
     await page.screenshot({
       path: path.join(evidenceDir, "cultivation-desktop.png"),
       fullPage: true,
