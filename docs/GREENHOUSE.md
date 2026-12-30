@@ -168,7 +168,29 @@ the Stem before its review is marked complete. The active Phytomer and workbench
 remain unchanged when reviewing a run from another Phytomer. Continuation stays
 on the running Seed, not on the Sprout run open for review.
 
-The left rail is headed Work. It lists observed Phytomers and the Sprout runs discovered for them. It does not offer a separate Sprout button, and the Botanist does not create an empty Phytomer before meaningful work. Normal new work starts from the Workbench. An empty rail says that no work has been observed yet, and that new work starts in the Workbench while activity from CLI, MCP, and REST still appears here. The preferred label is the durable Seed goal, then the persisted Sprout transcript, then Phytomer. The opaque Phytomer id stays secondary. Reviewing a historical Sprout does not retarget active Seed continuation.
+The Greenhouse shell keeps Home, Work, Fruit, and Workspaces in persistent
+navigation. Home is the initial page and summarizes only already-observed Stem
+state. Work owns the Phytomer rail, Garden, workbench, event ticker, and
+historical run review. Its rail lists observed Phytomers and discovered Sprout
+runs; it does not offer a separate Sprout button, and the Botanist does not
+create an empty Phytomer before meaningful work. An empty rail says that no work
+has been observed yet, and that new work starts in the Workbench while activity
+from CLI, MCP, and REST still appears here. The preferred label is the durable
+Seed goal, then the persisted Sprout transcript, then Phytomer. The opaque
+Phytomer id stays secondary. Reviewing a historical Sprout does not retarget
+active Seed continuation.
+
+Fruit and Workspaces are dedicated pages over the same authoritative lifecycle
+observation. Switching pages does not start another application connection or
+refresh the inventory. The initial lifecycle read is shared with the shell;
+later reads are explicit Botanist refreshes or the existing required
+post-mutation reconciliation. Fruit keeps review state independent from
+Botanist disposition and inventory visibility. Workspace controls remain
+Core-authoritative, require fresh evidence and confirmation where specified,
+and preserve Fruit branches. A loading, failed, stale, or unavailable read is
+not represented as an observed empty inventory. Existing observed rows remain
+visible when a later refresh fails, and confirmed action outcomes remain
+separate from refresh status.
 
 There is no pending-confirmation EventBus event. While Greenhouse is open it reads `GET /v1/delegation/pending` on one repeating timer, every 5 seconds, and also during initial hydration and EventBus reconnect hydration. Those reads share one in-flight list request. A failed read keeps the previous list and is reported on the attention surface. It does not fail Phytomer, Seed, Fruit, run, Garden, or EventBus hydration, and it does not clear the list. The list is not written to browser storage. When the list is empty and the attention surface has no error, Greenhouse does not show an attention badge.
 

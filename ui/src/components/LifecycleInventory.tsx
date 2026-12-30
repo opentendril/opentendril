@@ -86,47 +86,68 @@ function FruitRow({
   const event = item.dispositionEvent;
   return (
     <article
-      className="lifecycle-row"
+      className="lifecycle-row fruit-row"
       data-testid="lifecycle-fruit-row"
       data-fruit-id={item.fruitId || undefined}
       data-visibility={item.visibility || undefined}
     >
-      <dl className="lifecycle-facts">
-        {item.fruitId ? <Fact label="Fruit ID" value={item.fruitId} /> : null}
-        <Fact label="Producer" value={`${item.producerKind} ${item.producerIdentity}`.trim()} />
-        <Fact label="Repository" value={item.repository || "unreported"} />
-        <Fact label="Branch" value={item.branch} />
-        <Fact label="Commit" value={item.commit} />
-        <Fact label="Git review" value={item.reviewState} />
-        {item.unknownReason ? <Fact label="Unknown" value={item.unknownReason} /> : null}
-        {item.pullRequest ? <Fact label="Pull request" value={`#${item.pullRequest}`} /> : null}
-        {item.disposition ? <Fact label="Disposition" value={item.disposition} /> : null}
-        {item.visibility ? <Fact label="Visibility" value={item.visibility} /> : null}
-        {event ? (
-          <>
-            <Fact label="Recorded at" value={event.recordedAt} />
-            <Fact label="Decision event" value={String(event.eventId)} />
-            {event.actor ? <Fact label="Actor" value={event.actor} /> : null}
-            <Fact
-              label="Decision review"
-              value={
-                event.observedUnknownReason
-                  ? `${event.observedReviewState} (${event.observedUnknownReason})`
-                  : event.observedReviewState
-              }
-            />
-            {event.acknowledgeGitStateUnverified ? (
-              <Fact label="Unverified ack" value="acknowledged" />
-            ) : null}
-          </>
-        ) : null}
-      </dl>
+      <div className="lifecycle-row-summary">
+        <div>
+          <h3>{item.repository || "Fruit claim"}</h3>
+          <p>
+            {item.branch || "Branch not reported"} · Git review {item.reviewState}
+          </p>
+        </div>
+        <span className={`review-pill review-${item.reviewState}`}>{item.reviewState}</span>
+      </div>
+      <p className="lifecycle-row-reason">
+        {item.disposition === "unreviewed"
+          ? "This claim remains active for Botanist review."
+          : item.visibility === "archived"
+            ? "This claim is archived from the active inventory and remains available in the Archived and All views."
+            : item.disposition === "keep"
+              ? "This claim is kept in the active inventory."
+              : "The Stem did not report a disposition or visibility reason."}
+      </p>
+      <details className="lifecycle-technical">
+        <summary>Review evidence and technical details</summary>
+        <dl className="lifecycle-facts">
+          {item.fruitId ? <Fact label="Fruit ID" value={item.fruitId} /> : null}
+          <Fact label="Producer" value={`${item.producerKind} ${item.producerIdentity}`.trim()} />
+          <Fact label="Repository" value={item.repository || "unreported"} />
+          <Fact label="Branch" value={item.branch} />
+          <Fact label="Commit" value={item.commit} />
+          <Fact label="Git review" value={item.reviewState} />
+          {item.unknownReason ? <Fact label="Unknown" value={item.unknownReason} /> : null}
+          {item.pullRequest ? <Fact label="Pull request" value={`#${item.pullRequest}`} /> : null}
+          {item.disposition ? <Fact label="Disposition" value={item.disposition} /> : null}
+          {item.visibility ? <Fact label="Visibility" value={item.visibility} /> : null}
+          {event ? (
+            <>
+              <Fact label="Recorded at" value={event.recordedAt} />
+              <Fact label="Decision event" value={String(event.eventId)} />
+              {event.actor ? <Fact label="Actor" value={event.actor} /> : null}
+              <Fact
+                label="Decision review"
+                value={
+                  event.observedUnknownReason
+                    ? `${event.observedReviewState} (${event.observedUnknownReason})`
+                    : event.observedReviewState
+                }
+              />
+              {event.acknowledgeGitStateUnverified ? (
+                <Fact label="Unverified ack" value="acknowledged" />
+              ) : null}
+            </>
+          ) : null}
+        </dl>
+      </details>
       {canMutate ? (
         <div className="lifecycle-actions">
           {item.visibility !== "archived" ? (
             <button
               type="button"
-              className="btn-ghost"
+              className="btn"
               disabled={busy}
               data-testid={`archive-fruit-${item.fruitId}`}
               onClick={() => onSelectDisposition(item, "archive")}
@@ -137,7 +158,7 @@ function FruitRow({
           {item.visibility === "archived" || item.disposition === "unreviewed" ? (
             <button
               type="button"
-              className="btn-ghost"
+              className="btn"
               disabled={busy}
               data-testid={`keep-fruit-${item.fruitId}`}
               onClick={() => onSelectDisposition(item, "keep")}
@@ -232,7 +253,7 @@ function FruitDispositionPanel({
       <div className="lifecycle-actions">
         <button
           type="button"
-          className="btn-ghost"
+          className="btn-primary"
           data-testid="confirm-fruit-disposition"
           disabled={busy || !confirmed || (requiresUnknownAck && !ackUnverified)}
           onClick={() =>
@@ -636,28 +657,32 @@ function SectionRows({
   ));
 }
 
-export function LifecycleInventory() {
-  const inventory = useStem((s) => s.lifecycleInventory);
-  const status = useStem((s) => s.lifecycleStatus);
-  const error = useStem((s) => s.lifecycleError);
-  const refresh = useStem((s) => s.loadLifecycleInventory);
-  const inspection = useStem((s) => s.workspaceInspection);
-  const inspecting = useStem((s) => s.workspaceInspecting);
-  const busy = useStem((s) => s.workspaceActionBusy);
-  const notice = useStem((s) => s.workspaceNotice);
-  const fruitOperation = useStem((s) => s.fruitDispositionOperation);
-  const fruitNotice = fruitOperation;
+export function LifecycleInventory({
+  view,
+  hidden = false,
+}: {
+  view: "fruit" | "workspaces";
+  hidden?: boolean;
+}) {
+  const inventory = useStem((state) => state.lifecycleInventory);
+  const status = useStem((state) => state.lifecycleStatus);
+  const error = useStem((state) => state.lifecycleError);
+  const refresh = useStem((state) => state.loadLifecycleInventory);
+  const inspection = useStem((state) => state.workspaceInspection);
+  const inspecting = useStem((state) => state.workspaceInspecting);
+  const busy = useStem((state) => state.workspaceActionBusy);
+  const notice = useStem((state) => state.workspaceNotice);
+  const fruitOperation = useStem((state) => state.fruitDispositionOperation);
   const fruitBusy = fruitOperation?.phase === "pending" || fruitOperation?.phase === "indeterminate";
-  const fruitReconciling = useStem((s) => s.fruitDispositionReconciling);
-  const recordFruitDisposition = useStem((s) => s.recordFruitDisposition);
-  const reconcileFruitDisposition = useStem((s) => s.reconcileFruitDisposition);
-  const inspectRun = useStem((s) => s.inspectRunWorkspace);
-  const reconcileRun = useStem((s) => s.reconcileRunWorkspace);
-  const abandonRun = useStem((s) => s.abandonRunWorkspace);
-  const inspectDelegated = useStem((s) => s.inspectDelegatedWorkspace);
-  const abandonDelegated = useStem((s) => s.abandonDelegatedWorkspace);
-  const clearInspection = useStem((s) => s.clearWorkspaceInspection);
-  const [open, setOpen] = useState(false);
+  const fruitReconciling = useStem((state) => state.fruitDispositionReconciling);
+  const recordFruitDisposition = useStem((state) => state.recordFruitDisposition);
+  const reconcileFruitDisposition = useStem((state) => state.reconcileFruitDisposition);
+  const inspectRun = useStem((state) => state.inspectRunWorkspace);
+  const reconcileRun = useStem((state) => state.reconcileRunWorkspace);
+  const abandonRun = useStem((state) => state.abandonRunWorkspace);
+  const inspectDelegated = useStem((state) => state.inspectDelegatedWorkspace);
+  const abandonDelegated = useStem((state) => state.abandonDelegatedWorkspace);
+  const clearInspection = useStem((state) => state.clearWorkspaceInspection);
   const [fruitFilter, setFruitFilter] = useState<FruitVisibilityFilter>("active");
   const [fruitSelection, setFruitSelection] = useState<FruitDispositionSelection | null>(null);
 
@@ -678,40 +703,151 @@ export function LifecycleInventory() {
       : null;
   }, [fruitOperation, fruitSelection]);
 
+  const isFruitPage = view === "fruit";
   const fruitItems = inventory?.fruit ?? null;
-  const activeCount = fruitItems ? filterFruitItems(fruitItems, "active").length : 0;
-  const archivedCount = fruitItems ? filterFruitItems(fruitItems, "archived").length : 0;
-  const allCount = fruitItems ? fruitItems.length : 0;
-  const fruitCounts = inventory?.fruitCounts;
+  const fruitSource = sourceStatus(inventory, "fruit");
+  const fruitAvailable = fruitSource.state === "available" && fruitItems !== null;
+  const activeCount = fruitAvailable ? filterFruitItems(fruitItems ?? [], "active").length : null;
+  const archivedCount = fruitAvailable ? filterFruitItems(fruitItems ?? [], "archived").length : null;
+  const allCount = fruitAvailable ? fruitItems.length : null;
+  const pageSections = isFruitPage ? [sections[0]] : [sections[1], sections[2]];
 
   return (
-    <div className="lifecycle-attention">
-      <button
-        type="button"
-        className="lifecycle-toggle"
-        data-testid="lifecycle-toggle"
-        aria-expanded={open}
-        aria-controls="lifecycle-inventory-panel"
-        onClick={() => setOpen((current) => !current)}
-      >
-        Retained state
-      </button>
-      {open ? (
-        <div
-          className="lifecycle-panel glass"
-          id="lifecycle-inventory-panel"
-          role="region"
-          aria-label="Retained workspaces and Fruit"
-          data-testid="lifecycle-panel"
+    <section
+      className="page-host lifecycle-page"
+      hidden={hidden}
+      aria-labelledby={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}
+      data-testid={isFruitPage ? "fruit-page" : "workspaces-page"}
+    >
+      <header className="lifecycle-page-heading">
+        <div>
+          <p className="page-eyebrow">{isFruitPage ? "Review" : "Retained state"}</p>
+          <h1 id={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}>
+            {isFruitPage ? "Fruit" : "Workspaces"}
+          </h1>
+          <p>
+            {isFruitPage
+              ? "Review the Stem-reported Git state and manage inventory visibility without changing Git."
+              : "Inspect distinct RunWorkspaces and delegated workspaces using the Stem's reported evidence."}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          data-testid="refresh-lifecycle-inventory"
+          onClick={() => void refresh()}
         >
-          <button type="button" className="btn-ghost" onClick={() => void refresh()}>
-            Refresh retained state
-          </button>
+          Refresh evidence
+        </button>
+      </header>
+
+      {status === "idle" ? (
+        <p className="lifecycle-status" role="status">
+          Waiting for the first lifecycle observation from the Stem.
+        </p>
+      ) : null}
+      {status === "loading" ? (
+        <p className="lifecycle-status" role="status">
+          {inventory
+            ? "Refreshing lifecycle evidence. Previously observed information remains visible."
+            : "Reading lifecycle evidence from the Stem…"}
+        </p>
+      ) : null}
+      {status === "error" ? (
+        <p
+          className="lifecycle-unavailable"
+          data-testid={inventory ? "lifecycle-stale-inventory" : "lifecycle-request-error"}
+          role="alert"
+        >
+          {inventory
+            ? "Lifecycle refresh failed. Showing previously observed information (stale). "
+            : "Lifecycle inventory is unavailable. "}
+          {error}
+        </p>
+      ) : null}
+
+      {isFruitPage ? (
+        <>
+          {fruitOperation ? (
+            <div className="lifecycle-operation-feedback" data-testid="fruit-disposition-feedback">
+              <p
+                className={
+                  fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                    ? "lifecycle-unavailable"
+                    : "lifecycle-notice-ok"
+                }
+                data-testid="fruit-action-notice"
+                data-phase={fruitOperation.phase}
+                role={
+                  fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
+                    ? "alert"
+                    : "status"
+                }
+              >
+                {fruitOperation.message}
+              </p>
+              {fruitOperation.phase === "indeterminate" ? (
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="reconcile-fruit-disposition"
+                  disabled={fruitReconciling}
+                  onClick={() => void reconcileFruitDisposition()}
+                >
+                  {fruitReconciling
+                    ? "Checking disposition outcome…"
+                    : "Reconcile disposition outcome"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {fruitAvailable && inventory?.fruitCounts ? (
+            <p className="lifecycle-review-pressure" data-testid="fruit-review-pressure">
+              All claims review pressure: {inventory.fruitCounts.outstanding} outstanding,{" "}
+              {inventory.fruitCounts.unknown} unknown, {inventory.fruitCounts.closedUnmerged}{" "}
+              closed-unmerged, {inventory.fruitCounts.merged} merged (
+              {inventory.fruitCounts.total} total)
+              {status === "error" ? " · stale observation" : ""}
+            </p>
+          ) : null}
+          <div className="lifecycle-filter-bar" role="group" aria-label="Fruit inventory visibility view">
+            {(
+              [
+                { id: "active", label: activeCount === null ? "Active" : `Active (${activeCount})` },
+                { id: "archived", label: archivedCount === null ? "Archived" : `Archived (${archivedCount})` },
+                { id: "all", label: allCount === null ? "All" : `All (${allCount})` },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={fruitFilter === option.id ? "btn lifecycle-filter-active" : "btn-quiet"}
+                aria-pressed={fruitFilter === option.id}
+                data-testid={`fruit-view-${option.id}`}
+                onClick={() => setFruitFilter(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {fruitSelection ? (
+            <FruitDispositionPanel
+              selection={fruitSelection}
+              busy={fruitBusy}
+              onSubmit={(fruitId, input) => {
+                void recordFruitDisposition(fruitId, input).then((ok) => {
+                  if (ok) setFruitSelection(null);
+                });
+              }}
+              onClose={() => setFruitSelection(null)}
+            />
+          ) : null}
+        </>
+      ) : (
+        <>
           {notice ? (
             <p
-              className={
-                notice.kind === "error" ? "lifecycle-unavailable" : "lifecycle-notice-ok"
-              }
+              className={notice.kind === "error" ? "lifecycle-unavailable" : "lifecycle-notice-ok"}
               data-testid="workspace-action-notice"
               role={notice.kind === "error" ? "alert" : "status"}
             >
@@ -719,8 +855,8 @@ export function LifecycleInventory() {
             </p>
           ) : null}
           {inspecting ? (
-            <p className="lifecycle-consequences" role="status">
-              Inspecting workspace evidence...
+            <p className="lifecycle-status" role="status">
+              Inspecting the exact workspace evidence…
             </p>
           ) : null}
           {inspection ? (
@@ -742,152 +878,55 @@ export function LifecycleInventory() {
               onClose={clearInspection}
             />
           ) : null}
-          {status === "error" ? (
-            <p
-              className="lifecycle-unavailable"
-              data-testid={inventory ? "lifecycle-stale-inventory" : "lifecycle-request-error"}
-              role="alert"
+        </>
+      )}
+
+      {status !== "error" || inventory ? (
+        <div className="lifecycle-section-grid">
+          {pageSections.map((section) => (
+            <section
+              className="lifecycle-section"
+              key={section.source}
+              aria-label={section.title}
+              data-testid={`lifecycle-section-${section.source}`}
             >
-              {inventory
-                ? "Lifecycle refresh failed. Showing previously observed information (stale). "
-                : "Lifecycle inventory is unavailable. "}
-              {error}
-            </p>
-          ) : null}
-          {fruitNotice ? (
-            <div data-testid="fruit-disposition-feedback">
-              <p
-                className={
-                  fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
-                    ? "lifecycle-unavailable"
-                    : "lifecycle-notice-ok"
-                }
-                data-testid="fruit-action-notice"
-                data-phase={fruitNotice.phase}
-                role={
-                  fruitNotice.phase === "rejected" || fruitNotice.phase === "indeterminate"
-                    ? "alert"
-                    : "status"
-                }
-              >
-                {fruitNotice.message}
-              </p>
-              {fruitNotice.phase === "indeterminate" ? (
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  data-testid="reconcile-fruit-disposition"
-                  disabled={fruitReconciling}
-                  onClick={() => {
-                    void reconcileFruitDisposition();
+              <div className="lifecycle-section-heading">
+                <h2>{section.title}</h2>
+                {section.source === "run-workspace" && inventory?.runWorkspaces ? (
+                  <span>{inventory.runWorkspaces.length} reported</span>
+                ) : null}
+                {section.source === "delegated-workspace" && inventory?.delegatedWorkspaces ? (
+                  <span>{inventory.delegatedWorkspaces.length} reported</span>
+                ) : null}
+                {section.source === "fruit" && fruitAvailable ? (
+                  <span>{inventory?.fruit?.length ?? 0} reported</span>
+                ) : null}
+              </div>
+              <div className="lifecycle-list">
+                <SectionRows
+                  source={section.source}
+                  inventory={inventory}
+                  busy={busy || inspecting || fruitBusy}
+                  fruitFilter={fruitFilter}
+                  onSelectFruitDisposition={(item, action) => {
+                    if (!item.fruitId) return;
+                    setFruitSelection({
+                      fruitId: item.fruitId,
+                      action,
+                      item,
+                      expected: fruitExpectedSnapshot(item),
+                    });
                   }}
-                >
-                  {fruitReconciling
-                    ? "Checking disposition outcome..."
-                    : "Reconcile disposition outcome"}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {status !== "error" || inventory ? (
-            <>
-              <section aria-label="Release availability" data-testid="release-availability">
-                <h2>Release availability</h2>
-                {inventory?.release ? (
-                  <article className="lifecycle-row">
-                    <dl className="lifecycle-facts">
-                      <Fact label="Installed" value={inventory.release.installedVersion || "unreported"} />
-                      <Fact label="Latest stable" value={inventory.release.availableVersion || "unavailable"} />
-                      <Fact label="Discovery" value={inventory.release.state} />
-                      <Fact label="Last successful check" value={inventory.release.lastSuccessfulCheck || "never"} />
-                      {inventory.release.diagnostic ? <Fact label="Diagnostic" value={inventory.release.diagnostic} /> : null}
-                    </dl>
-                  </article>
-                ) : (
-                  <p className="lifecycle-unavailable" role="status">
-                    Release availability is not reported by this Stem.
-                  </p>
-                )}
-              </section>
-              {sections.map((section) => (
-                <section key={section.source} aria-label={section.title}>
-                  <h2>{section.title}</h2>
-                  {section.source === "fruit" ? (
-                    <>
-                      {fruitCounts ? (
-                        <p className="lifecycle-consequences" data-testid="fruit-review-pressure">
-                          All claims review pressure: {fruitCounts.outstanding} outstanding,{" "}
-                          {fruitCounts.unknown} unknown, {fruitCounts.closedUnmerged}{" "}
-                          closed-unmerged, {fruitCounts.merged} merged ({fruitCounts.total} total)
-                        </p>
-                      ) : null}
-                      {fruitItems && fruitItems.length > 0 ? (
-                        <div
-                          className="lifecycle-filter-bar"
-                          role="group"
-                          aria-label="Fruit inventory visibility view"
-                        >
-                          {(
-                            [
-                              { id: "active", label: `Active (${activeCount})` },
-                              { id: "archived", label: `Archived (${archivedCount})` },
-                              { id: "all", label: `All (${allCount})` },
-                            ] as const
-                          ).map((option) => (
-                            <button
-                              key={option.id}
-                              type="button"
-                              className={
-                                fruitFilter === option.id
-                                  ? "btn-ghost lifecycle-filter-active"
-                                  : "btn-ghost"
-                              }
-                              aria-pressed={fruitFilter === option.id}
-                              data-testid={`fruit-view-${option.id}`}
-                              onClick={() => setFruitFilter(option.id)}
-                            >
-                              {option.label}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                      {fruitSelection ? (
-                        <FruitDispositionPanel
-                          selection={fruitSelection}
-                          busy={fruitBusy}
-                          onSubmit={(fruitId, input) => {
-                            void recordFruitDisposition(fruitId, input).then((ok) => {
-                              if (ok) setFruitSelection(null);
-                            });
-                          }}
-                          onClose={() => setFruitSelection(null)}
-                        />
-                      ) : null}
-                    </>
-                  ) : null}
-                  <SectionRows
-                    source={section.source}
-                    inventory={inventory}
-                    busy={busy || inspecting || fruitBusy}
-                    fruitFilter={fruitFilter}
-                    onSelectFruitDisposition={(item, action) => {
-                      if (!item.fruitId) return;
-                      setFruitSelection({
-                        fruitId: item.fruitId,
-                        action,
-                        item,
-                        expected: fruitExpectedSnapshot(item),
-                      });
-                    }}
-                    onInspectRun={(id) => void inspectRun(id)}
-                    onInspectDelegated={(pollen, substrate) => void inspectDelegated(pollen, substrate)}
-                  />
-                </section>
-              ))}
-            </>
-          ) : null}
+                  onInspectRun={(id) => void inspectRun(id)}
+                  onInspectDelegated={(pollen, substrate) =>
+                    void inspectDelegated(pollen, substrate)
+                  }
+                />
+              </div>
+            </section>
+          ))}
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }
