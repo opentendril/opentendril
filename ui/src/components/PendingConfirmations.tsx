@@ -433,7 +433,6 @@ export function ActivityCenter({
     ...outcomes.map((entry) => ({ entry, elapsed: null as string | null })),
   ];
   const activeSummary = activeWithElapsed[0];
-  const activeSummary = activeWithElapsed[0];
   const statusIndicators = [
     { phase: "working", label: "waiting", count: activeOperations.length },
     { phase: "attention", label: "pending approval", count: items.length },
