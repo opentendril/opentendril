@@ -3608,7 +3608,7 @@ test.describe("Shared Greenhouse navigation and activity", () => {
     const backend = await mockStemBackend(page, { sessions: [], pending: [item] });
     await openGreenhouse(page, backend, { clock: true });
 
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     const pendingReads = backend.pendingGetStarts();
     await page.getByTestId("pending-attention").click();
     await expect(page.getByTestId("pending-confirmation")).toBeVisible();
