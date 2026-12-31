@@ -93,8 +93,8 @@ export function CommandCenter() {
   }
 
   function openFruitReview(item: FruitInventoryItem) {
-    if (item.producerKind === "seed" && item.phytomerId) {
-      openSeedReview(item.phytomerId);
+    if (item.producerKind === "seed" && item.phytomerId && item.producerIdentity.trim()) {
+      openSeedReview(item.phytomerId, item.producerIdentity);
       navigate("work");
       return;
     }

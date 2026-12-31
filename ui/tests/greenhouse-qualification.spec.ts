@@ -830,7 +830,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
                 ),
               },
               {
-                operation: "Delete clean disposable Plot",
+                operation: "UI-level simulated Delete of a clean disposable Plot",
+                evidenceLayer: "browser confirmation and request path; response is route-fulfilled",
+                notProofOfStemRemoval: true,
                 attemptedCount: successfulPlotDeleteCount,
                 requests: requests.filter(
                   (request) => request.path === "/v1/lifecycle/run-workspaces/qualification-run-clean/abandon",
@@ -840,6 +842,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             blocked: [
               {
                 operation: "Delete dirty disposable Plot",
+                evidenceLayer: "browser fail-closed control; no request reaches the Stem",
                 attemptedCount: attemptedBlockedPlotDeleteCount,
                 buttonDisabled: true,
                 mutationRequestCount: requestCount(
@@ -854,6 +857,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             indeterminate: requests.filter(
               (request) => request.method === "POST" && request.path.startsWith("/v1/lifecycle/fruit/") && request.failed,
             ),
+            indeterminateBoundary: "the browser request is aborted before the disposable Stem; the Greenhouse reports unknown outcome and blocks retry",
           },
           checks,
           failureState,

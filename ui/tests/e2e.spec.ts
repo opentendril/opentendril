@@ -633,7 +633,7 @@ test("reviews captured engineering evidence without changing the active Workbenc
   const fruit: FruitInventoryItem = {
     fruitId: "fruit-engineering-review",
     producerKind: "seed",
-    producerIdentity: seedRun.handle,
+    producerIdentity: "seed-fruit-exact",
     phytomerId: sessionId,
     repository: "example/project",
     branch: seedRun.branch || "",
@@ -673,6 +673,13 @@ test("reviews captured engineering evidence without changing the active Workbenc
     (url) => /\/v1\/seeds\/runs\/[^/]+$/.test(new URL(url).pathname),
     async (route) => {
       if (!new URL(route.request().url()).pathname.endsWith(`/seeds/runs/${seedRun.handle}`)) {
+        if (new URL(route.request().url()).pathname.endsWith("/seeds/runs/seed-fruit-exact")) {
+          await route.fulfill({
+            status: 200,
+            json: { ...seedRun, handle: "seed-fruit-exact", goal: "Exact Fruit Seed evidence" },
+          });
+          return;
+        }
         await route.continue();
         return;
       }
@@ -693,6 +700,7 @@ test("reviews captured engineering evidence without changing the active Workbenc
       pathname === "/v1/fruit" ||
       pathname.endsWith(`/phytomers/${sessionId}/watch`) ||
       pathname.endsWith(`/seeds/runs/${seedRun.handle}`) ||
+      pathname.endsWith("/seeds/runs/seed-fruit-exact") ||
       pathname.endsWith(`/sessions/${sessionId}/events`)
     ) {
       evidenceRequests.push(pathname);
@@ -717,10 +725,6 @@ test("reviews captured engineering evidence without changing the active Workbenc
     "href",
     `https://github.com/example/project/commit/${seedRun.commit}`,
   );
-  await expect(review.getByRole("link", { name: /Open pull request #42/ })).toHaveAttribute(
-    "href",
-    "https://github.com/example/project/pull/42",
-  );
 
   await page.getByTestId("engineering-tab-changes").click();
   await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
@@ -737,12 +741,11 @@ test("reviews captured engineering evidence without changing the active Workbenc
   await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
   expect(evidenceRequests).toHaveLength(requestCountBeforeReturn);
 
-  await page.getByTestId("open-associated-fruit").click();
+  await page.getByRole("dialog", { name: "Engineering output review" }).getByRole("button", { name: "Close review" }).click();
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("button", { name: "Fruit", exact: true }).click();
   await expect(page.getByTestId("fruit-page")).toBeVisible();
   const exactFruit = page.locator('[data-testid="lifecycle-fruit-row"][data-fruit-id="fruit-engineering-review"]');
   await expect(exactFruit).toHaveCount(1);
-  await expect(exactFruit).toHaveAttribute("data-focused", "true");
-  await expect(exactFruit).toBeFocused();
   await expect(page.getByTestId("lifecycle-evidence-freshness")).toContainText("Last received from the Stem");
   await expect(exactFruit.getByTestId("fruit-evidence-freshness")).toContainText("Created");
   await expect(exactFruit.getByTestId("fruit-evidence-freshness")).toContainText("Started");
@@ -766,6 +769,11 @@ test("reviews captured engineering evidence without changing the active Workbenc
   await page.getByTestId("review-fruit-fruit-engineering-review").click();
   const fruitReview = page.getByRole("dialog", { name: "Engineering output review" });
   await expect(fruitReview).toBeVisible();
+  await expect(page.getByTestId("seed-review-goal")).toHaveText("Exact Fruit Seed evidence");
+  await expect(fruitReview.getByRole("link", { name: /Open pull request #42/ })).toHaveAttribute(
+    "href",
+    "https://github.com/example/project/pull/42",
+  );
   await page.getByTestId("engineering-tab-changes").click();
   await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
   await page.getByTestId("engineering-tab-logs").click();
@@ -4749,9 +4757,14 @@ test.describe("lifecycle inventory", () => {
     }
   });
 
-  test("selects a clean execution workspace, confirms reconciliation only when requested, and refreshes", async ({ page }) => {
+  test("selects a clean execution workspace, confirms reconciliation only when requested, and ignores a closed inspection response", async ({ page }) => {
     let inventoryReads = 0;
+    let inspectionReads = 0;
     let reconcileCalls = 0;
+    let releaseReconcile = () => {};
+    const heldReconciliation = new Promise<void>((resolve) => {
+      releaseReconcile = resolve;
+    });
     const report = {
       allocationRunId: "alloc-clean",
       repository: "/repo/demo",
@@ -4782,42 +4795,55 @@ test.describe("lifecycle inventory", () => {
       await route.fulfill({ status: 200, json: current });
     });
     await page.route("**/v1/lifecycle/run-workspaces/alloc-clean", async (route) => {
+      inspectionReads += 1;
       await route.fulfill({ status: 200, json: report });
     });
     await page.route("**/v1/lifecycle/run-workspaces/alloc-clean/reconcile", async (route) => {
       reconcileCalls += 1;
-      current = emptyLifecycleInventory();
+      await heldReconciliation;
       await route.fulfill({
         status: 200,
         json: {
           report,
-          workspaceRemoved: true,
-          branchDeleted: true,
-          branchPreserved: false,
-          branchReason: "owned branch had no commits beyond its recorded base",
+          workspaceRemoved: false,
+          branchDeleted: false,
+          branchPreserved: true,
+          branchReason: "the workspace is retained for this observation",
         },
       });
     });
 
-    await completeOnboarding(page, testApiKey);
-    await openWorkspacesPage(page);
-    const beforeReads = inventoryReads;
+    try {
+      await completeOnboarding(page, testApiKey);
+      await openWorkspacesPage(page);
+      const beforeReads = inventoryReads;
 
-    await page.getByTestId("inspect-run-workspace-alloc-clean").click();
-    const inspectPanel = page.getByTestId("workspace-inspection-panel");
-    await expect(inspectPanel).toContainText("alloc-clean");
-    await expect(inspectPanel).toContainText("Delete removes only this exact linked workspace");
-    await expect(page.getByTestId("workspace-confirm-checkbox")).toHaveCount(0);
-    await expect(page.getByTestId("begin-delete-workspace")).toBeEnabled();
+      await page.getByTestId("inspect-run-workspace-alloc-clean").click();
+      const inspectPanel = page.getByTestId("workspace-inspection-panel");
+      await expect(inspectPanel).toContainText("alloc-clean");
+      await expect(inspectPanel).toContainText("Delete removes only this exact linked workspace");
+      await expect(page.getByTestId("workspace-confirm-checkbox")).toHaveCount(0);
+      await expect(page.getByTestId("begin-delete-workspace")).toBeEnabled();
 
-    await page.getByTestId("begin-reconcile-workspace").click();
-    await page.getByTestId("workspace-confirm-checkbox").check();
-    await page.getByTestId("confirm-reconcile-workspace").click();
+      await page.getByTestId("begin-reconcile-workspace").click();
+      await page.getByTestId("workspace-confirm-checkbox").check();
+      await page.getByTestId("confirm-reconcile-workspace").click();
+      await expect.poll(() => reconcileCalls).toBe(1);
+      await inspectPanel.getByRole("button", { name: "Close Plot details" }).click();
+      await expect(inspectPanel).toHaveCount(0);
+      releaseReconcile();
 
-    await expect(page.getByTestId("workspace-action-notice")).toContainText("worktree removed");
-    await expect(page.getByTestId("lifecycle-empty-run-workspace")).toBeVisible();
-    expect(reconcileCalls).toBe(1);
-    expect(inventoryReads).toBeGreaterThan(beforeReads);
+      await expect(page.getByTestId("workspace-action-notice")).toContainText("worktree retained");
+      await expect(inspectPanel).toHaveCount(0);
+      expect(reconcileCalls).toBe(1);
+      expect(inventoryReads).toBeGreaterThan(beforeReads);
+
+      await page.getByTestId("inspect-run-workspace-alloc-clean").click();
+      await expect(inspectPanel).toContainText("alloc-clean");
+      await expect.poll(() => inspectionReads).toBe(2);
+    } finally {
+      releaseReconcile();
+    }
   });
 
   test("surfaces stale confirmation refusal, blocks dirty abandonment, and preserves Fruit", async ({ page }) => {
@@ -5113,6 +5139,11 @@ test.describe("lifecycle inventory", () => {
 
     // Archive unknown Fruit: must require explicit unverified acknowledgement.
     await page.getByTestId(`archive-fruit-${unknownId}`).click();
+    const confirmation = page.getByTestId("fruit-disposition-panel");
+    await expect(confirmation).toContainText("Git review unknown");
+    await expect(confirmation).toContainText("Not yet reviewed");
+    await expect(confirmation).toContainText("Active");
+    await expect(confirmation).not.toContainText("unreviewed");
     await expect(page.getByTestId("fruit-unknown-warning")).toContainText("repository-unavailable");
     await page.getByTestId("fruit-confirm-checkbox").check();
     await expect(page.getByTestId("confirm-fruit-disposition")).toBeDisabled();
@@ -5543,6 +5574,95 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("keep-fruit-" + fruitId)).toBeDisabled();
     expect(dispositionCalls).toBe(1);
     expect(lifecycleReads).toBe(2);
+  });
+
+  test("does not offer Seed review when a Fruit record has no exact producer identity", async ({ page }) => {
+    const session = makeSession({ sessionId: "tendril-fruit-missing-seed-identity", origin: "rest" });
+    const fruit = {
+      fruitId: "fruit-missing-seed-identity",
+      producerKind: "seed",
+      producerIdentity: "",
+      phytomerId: session.sessionId,
+      repository: "example/project",
+      branch: "feature/missing-seed-identity",
+      commit: "abc123",
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
+    lifecycle.fruit = [fruit];
+
+    await mockStemBackend(page, { sessions: [session], lifecycle });
+    await completeOnboarding(page, testApiKey);
+    await openFruitPage(page);
+
+    const row = page.getByTestId("lifecycle-fruit-row");
+    await expect(row).toHaveCount(1);
+    await expect(row.getByTestId("review-fruit-fruit-missing-seed-identity")).toHaveCount(0);
+    await expect(row).toContainText("Captured engineering evidence is not linked to this Fruit record.");
+  });
+
+  test("keeps Plot inspection available while a Fruit outcome remains indeterminate", async ({ page }) => {
+    const fruitId = "fruit-indeterminate-plot-selection";
+    const item = {
+      fruitId,
+      producerKind: "sprout",
+      producerIdentity: "sprout-indeterminate-plot-selection",
+      repository: "owner/repo",
+      branch: "feature/indeterminate-plot-selection",
+      commit: "c".repeat(40),
+      reviewState: "outstanding",
+      disposition: "unreviewed",
+      visibility: "active",
+    };
+    const plot = {
+      allocationRunId: "alloc-indeterminate-fruit",
+      repository: "/repo/indeterminate-fruit",
+      path: "/tmp/run-workspaces/indeterminate-fruit",
+      branch: "sprout/indeterminate-fruit",
+      ownershipState: "matched",
+      historyState: "matched",
+      clean: false,
+      cleanKnown: true,
+      autoReconcileable: false,
+      reason: "uncommitted workspace is retained",
+    };
+    const lifecycle = emptyLifecycleInventory();
+    lifecycle.sources = [
+      { source: "fruit", state: "available", itemCount: 1 },
+      { source: "run-workspace", state: "available", itemCount: 1 },
+      { source: "delegated-workspace", state: "available", itemCount: 0 },
+    ];
+    lifecycle.fruit = [item];
+    lifecycle.runWorkspaces = [plot];
+
+    await mockStemBackend(page, { sessions: [], lifecycle });
+    await page.route("**/v1/lifecycle", async (route) => {
+      await route.fulfill({ status: 200, json: lifecycle });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-indeterminate-fruit", async (route) => {
+      await route.fulfill({ status: 200, json: plot });
+    });
+    await page.route("**/v1/lifecycle/fruit/*/disposition", async (route) => {
+      await route.abort("failed");
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await openFruitPage(page);
+    await page.getByTestId(`archive-fruit-${fruitId}`).click();
+    await page.getByTestId("fruit-confirm-checkbox").check();
+    await page.getByTestId("confirm-fruit-disposition").click();
+    await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await expect(page.getByTestId(`archive-fruit-${fruitId}`)).toBeDisabled();
+
+    await openWorkspacesPage(page);
+    const row = page.getByTestId("inspect-run-workspace-alloc-indeterminate-fruit");
+    await expect(row).toBeEnabled();
+    await row.click();
+    await expect(page.getByTestId("workspace-inspection-panel")).toContainText("alloc-indeterminate-fruit");
+    await expect(page.getByTestId("workspace-abandon-blocked")).toContainText("uncommitted changes");
   });
 
   test("keeps an unresolved disposition blocked across reload and shows feedback without inventory", async ({ page }) => {

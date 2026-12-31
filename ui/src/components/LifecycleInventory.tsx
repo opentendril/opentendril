@@ -102,6 +102,40 @@ function dispositionLabel(disposition?: string): string {
   }
 }
 
+function ownershipLabel(state?: string): string {
+  switch (state?.trim().toLowerCase()) {
+    case "matched":
+      return "Verified match";
+    case "missing-registry":
+      return "Ownership record unavailable";
+    case "mismatched":
+    case "missing":
+      return "Not matched";
+    case "unknown":
+    case "unverified":
+      return "Not verified";
+    default:
+      return state?.trim().replace(/[-_]+/g, " ") || "Not known";
+  }
+}
+
+function historyLabel(state?: string): string {
+  switch (state?.trim().toLowerCase()) {
+    case "matched":
+      return "Matches current history";
+    case "contradictory":
+      return "Evidence conflicts";
+    case "historical":
+      return "Older allocation";
+    case "unknown":
+      return "Not known";
+    case "missing":
+      return "Not available";
+    default:
+      return state?.trim().replace(/[-_]+/g, " ") || "Not reported";
+  }
+}
+
 function sameWorkspaceTarget(a: WorkspaceTarget | null, b: WorkspaceTarget | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
   return a.kind === "run-workspace"
@@ -337,10 +371,13 @@ function FruitDispositionPanel({
         <Fact label="Repository" value={expected.repository || "unreported"} />
         <Fact label="Branch" value={expected.branch} />
         <Fact label="Commit" value={expected.commit} />
-        <Fact label="Git review" value={expected.reviewState} />
+        <Fact label="Git review" value={reviewStateLabel(expected.reviewState)} />
         {expected.unknownReason ? <Fact label="Unknown" value={expected.unknownReason} /> : null}
-        <Fact label="Current disposition" value={expected.disposition} />
-        <Fact label="Current visibility" value={expected.visibility} />
+        <Fact label="Current disposition" value={dispositionLabel(expected.disposition)} />
+        <Fact
+          label="Current visibility"
+          value={expected.visibility === "archived" ? "Archived" : expected.visibility === "active" ? "Active" : "Not reported"}
+        />
         <Fact label="Last event" value={String(expected.lastEventId)} />
         <Fact label="Target action" value={actionLabel} />
       </dl>
@@ -440,7 +477,7 @@ function RunWorkspaceRow({
         <PlotFact label="Run" value={item.allocationRunId || "Not reported"} />
         <PlotFact label="Repository" value={item.repository || "Not reported"} />
         <PlotFact label="Branch" value={item.branch || "Not reported"} />
-        <PlotFact label="Ownership" value={item.ownershipState || "Not known"} />
+        <PlotFact label="Ownership" value={ownershipLabel(item.ownershipState)} />
         <PlotFact label="Workspace status" value={!item.cleanKnown ? "Cleanliness not known" : item.clean ? "Clean" : "Has uncommitted changes"} />
         <PlotFact label="Retention reason" value={item.reason || "Not reported"} />
       </span>
@@ -595,8 +632,8 @@ function WorkspaceInspectionPanel({
           <Fact label="Path" value={report.path || "Not reported"} />
           <Fact label="Branch" value={report.branch || "Not reported"} />
           <Fact label="Head commit" value={report.headKnown ? report.head || "Not reported" : "Not known"} />
-          <Fact label="Ownership" value={report.ownershipState || "Not known"} />
-          <Fact label="History" value={report.historyState || "Not reported"} />
+          <Fact label="Ownership" value={ownershipLabel(report.ownershipState)} />
+          <Fact label="History" value={historyLabel(report.historyState)} />
           <Fact label="Workspace status" value={!report.cleanKnown ? "Cleanliness not known" : report.clean ? "Clean" : "Has uncommitted changes"} />
           <Fact label="Created" value={formatTimestamp(report.createdAt)} />
           <Fact label="Unique commits" value={report.uniqueCommitsKnown ? String(report.uniqueCommits ?? 0) : "Not known"} />
@@ -767,7 +804,7 @@ function SectionRows({
         busy={busy}
         focused={Boolean(item.fruitId && item.fruitId === focusFruitId)}
         canReview={
-          (item.producerKind === "seed" && Boolean(item.phytomerId)) ||
+          (item.producerKind === "seed" && Boolean(item.phytomerId && item.producerIdentity.trim())) ||
           (item.producerKind === "sprout" &&
             Object.values(runsBySession).flat().filter((run) => run.runId === item.producerIdentity).length === 1)
         }
@@ -1199,7 +1236,7 @@ export function LifecycleInventory({
                 <SectionRows
                   source={section.source}
                   inventory={inventory}
-                  busy={busy || fruitBusy}
+                  busy={section.source === "fruit" ? busy || fruitBusy : busy}
                   fruitFilter={fruitFilter}
                   focusFruitId={focusFruitId}
                   runsBySession={runsBySession}
