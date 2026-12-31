@@ -29,6 +29,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
   const pageHeading = (name: string) =>
     page.getByRole("region", { name, exact: true }).locator("h1");
+  const contextualHelp = (topicId: string) =>
+    page.getByTestId("workspaces-page").getByTestId(`context-help-${topicId}`);
 
   const observeRequest = (request: Request, failed: boolean) => {
     const requestTask = (async () => {
@@ -86,8 +88,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     });
     checks.push("onboarding opens Canopy by default with observed work and a live Stem feed");
     await page.getByRole("button", { name: "Help with Canopy" }).click();
-    await expect(page.getByTestId("context-help-canopy")).toBeVisible();
-    await expect(page.getByTestId("context-help-canopy")).toContainText("Learn more: What is Canopy?");
+    await expect(contextualHelp("canopy")).toBeVisible();
+    await expect(contextualHelp("canopy")).toContainText("Learn more: What is Canopy?");
     await page.screenshot({ path: path.join(evidenceDir, "contextual-help-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Learn more: What is Canopy?" }).click();
     await expect(page.getByTestId("documentation-library")).toBeVisible();
@@ -95,7 +97,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.screenshot({ path: path.join(evidenceDir, "documentation-library-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
-    await expect(page.getByTestId("context-help-canopy")).toBeVisible();
+    await expect(contextualHelp("canopy")).toBeVisible();
     await page.getByRole("button", { name: "Close contextual help" }).click();
     checks.push("Canopy inline help opens its canonical section and returns to the unchanged Canopy view");
 
@@ -207,8 +209,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     await page.getByRole("button", { name: "Help with Fruit" }).click();
-    await expect(page.getByTestId("context-help-fruit-review")).toBeVisible();
-    await expect(page.getByTestId("context-help-fruit-review")).toContainText("Learn more: What does Fruit review show?");
+    await expect(contextualHelp("fruit-review")).toBeVisible();
+    await expect(contextualHelp("fruit-review")).toContainText("Learn more: What does Fruit review show?");
     await page.screenshot({ path: path.join(evidenceDir, "fruit-contextual-help-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Learn more: What does Fruit review show?" }).click();
     await expect(page.getByTestId("documentation-library")).toBeVisible();
@@ -216,7 +218,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.screenshot({ path: path.join(evidenceDir, "fruit-documentation-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
-    await expect(page.getByTestId("context-help-fruit-review")).toBeVisible();
+    await expect(contextualHelp("fruit-review")).toBeVisible();
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     await page.getByRole("button", { name: "Close contextual help" }).click();
     await page.screenshot({
@@ -228,8 +230,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
     await expect(pageHeading("Plots")).toHaveText("Plots");
     await page.getByRole("button", { name: "Help with Plots" }).click();
-    await expect(page.getByTestId("context-help-plots")).toBeVisible();
-    await expect(page.getByTestId("context-help-plots")).toContainText("Learn more: What are Plots?");
+    await expect(contextualHelp("plots")).toBeVisible();
+    await expect(contextualHelp("plots")).toContainText("Learn more: What are Plots?");
     await page.screenshot({ path: path.join(evidenceDir, "plots-contextual-help-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Learn more: What are Plots?" }).click();
     await expect(page.getByTestId("documentation-library")).toBeVisible();
@@ -237,7 +239,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.screenshot({ path: path.join(evidenceDir, "plots-documentation-desktop.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Plots")).toHaveText("Plots");
-    await expect(page.getByTestId("context-help-plots")).toBeVisible();
+    await expect(contextualHelp("plots")).toBeVisible();
     await page.getByRole("button", { name: "Close contextual help" }).click();
     await flushRequests();
     expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeContextHelp);
@@ -372,7 +374,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     await page.getByRole("button", { name: "Help with Cultivation" }).click();
-    await expect(page.getByTestId("context-help-cultivation")).toBeVisible();
+    await expect(contextualHelp("cultivation")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: path.join(evidenceDir, "contextual-help-narrow.png"), fullPage: true });
     await page.getByRole("button", { name: /Learn more: How does Cultivation work/ }).click();
@@ -381,7 +383,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.screenshot({ path: path.join(evidenceDir, "documentation-library-narrow.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
-    await expect(page.getByTestId("context-help-cultivation")).toBeVisible();
+    await expect(contextualHelp("cultivation")).toBeVisible();
     checks.push("Cultivation contextual and full Help remain usable at a narrow viewport and return to the same page");
     outcome = "passed";
   } catch (error) {
