@@ -422,9 +422,10 @@ branch, HEAD, the index, a worktree, a Tendril-owned ref, or any other ref
 changes, and the failure names that class. A Fruit branch is a local branch,
 so it stays under that check.
 
-`bash scripts/greenhouse-compose.sh --profile ui` supplies the checkout version
-and revision to the declarative Compose build. `make dev-deploy` is the supported local replacement
-from a checkout.
+`docker compose --profile ui` remains the declarative reference for this
+container contract. `bash scripts/greenhouse-compose.sh --profile ui` supplies
+the checkout version and revision to that build. `make dev-deploy` is the
+supported local replacement from a checkout.
 
 ## 7. Understanding retained work and Fruit
 
