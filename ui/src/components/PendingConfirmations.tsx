@@ -15,6 +15,8 @@ type ActivityEntry = {
   workspaceTarget?: WorkspaceTarget;
   actionLabel?: string;
   testId?: string;
+  detailTestId?: string;
+  detailPhase?: string;
 };
 
 function absoluteExpiry(iso: string): string {
