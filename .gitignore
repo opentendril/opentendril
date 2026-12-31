@@ -118,3 +118,6 @@ substrates.yaml
 *.pem
 *.private-key.pem
 *.swp
+
+# Generated, release-matched Greenhouse documentation bundle.
+ui/public/documentation-manifest.json

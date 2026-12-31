@@ -1082,6 +1082,7 @@ fi
 if grep -q 'docker buildx build' "${release_yml}" &&
   grep -q -- '--platform linux/amd64' "${release_yml}" &&
   grep -q -- '--build-arg "OT_VERSION=${version}"' "${release_yml}" &&
+  grep -q -- '--build-arg "OT_BUILD_KIND=release"' "${release_yml}" &&
   grep -q -- '--build-arg "OT_REVISION=${source_sha}"' "${release_yml}" &&
   grep -q -- '--build-context root=.' "${release_yml}" &&
   grep -q -- '--file ui/Dockerfile' "${release_yml}" &&
@@ -1093,10 +1094,12 @@ else
 fi
 
 if grep -q 'org.opencontainers.image.version="${OT_VERSION}"' "${repo_root}/ui/Dockerfile" &&
-  grep -q 'org.opencontainers.image.revision="${OT_REVISION}"' "${repo_root}/ui/Dockerfile"; then
-  pass "Greenhouse image labels expose canonical version and source revision"
+  grep -q 'org.opencontainers.image.revision="${OT_REVISION}"' "${repo_root}/ui/Dockerfile" &&
+  grep -q 'org.opentendril.greenhouse.build-kind="${OT_BUILD_KIND}"' "${repo_root}/ui/Dockerfile" &&
+  grep -q -- '--build-arg "OT_BUILD_KIND=release"' "${repo_root}/scripts/build-release-candidate.sh"; then
+  pass "Greenhouse image labels expose version, source revision, and release build kind"
 else
-  fail "Greenhouse image labels expose canonical version and source revision"
+  fail "Greenhouse image labels expose version, source revision, and release build kind"
 fi
 
 # Governed publication ends after the GitHub Release. The Greenhouse image is

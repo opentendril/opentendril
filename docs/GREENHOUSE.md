@@ -319,6 +319,12 @@ container, read-only, and does not create that path if it is missing. The
 Greenhouse does not use host networking and does not need
 `host.docker.internal`.
 
+Checkout-based Compose builds are always identified as development builds, even
+when they carry the canonical version and an exact checkout revision. The Help
+identity and OCI build-kind label are derived from the same build arguments.
+Release packaging explicitly selects the release build kind and verifies that
+its version, source revision, and build-kind labels match the release inputs.
+
 ```
    Operator's browser ── single origin, e.g. http://127.0.0.1:4173
          │
@@ -336,7 +342,7 @@ Greenhouse does not use host networking and does not need
 
 - **Opt-in:** the `ui` compose service sits behind the `ui` profile and never
   starts unless `--profile ui` is passed. One command brings it up alongside
-  the host Stem: `docker compose --profile ui up -d`.
+  the host Stem: `bash scripts/greenhouse-compose.sh --profile ui up -d`.
 - **Local Unix transport:** `/health`, `/v1*`, and `/ws` go through
   `/var/lib/opentendril-transport/stem.sock`: the same authenticated mux the
   Stem already serves on loopback TCP. Socket reachability is not
@@ -366,7 +372,7 @@ Greenhouse does not use host networking and does not need
   attributes keep `'unsafe-inline'` (`style-src-attr`): an XSS payload can
   no longer inject an arbitrary `<style>` element for CSS-based
   exfiltration or UI redress.
-- **Explicit TCP mode:** `STEM_HOST=stem.example docker compose --profile ui-tcp up -d`
+- **Explicit TCP mode:** `STEM_HOST=stem.example bash scripts/greenhouse-compose.sh --profile ui-tcp up -d`
   selects TCP only. That profile pins `STEM_TRANSPORT=tcp`, requires
   `STEM_HOST` at container start, and mounts no
   `/var/lib/opentendril-transport` bind. A missing local socket on
@@ -423,5 +429,79 @@ changes, and the failure names that class. A Fruit branch is a local branch,
 so it stays under that check.
 
 `docker compose --profile ui` remains the declarative reference for this
-container contract. `make dev-deploy` is the supported local replacement
-from a checkout.
+container contract. `bash scripts/greenhouse-compose.sh --profile ui` supplies
+the checkout version and revision to that build.
+`make dev-deploy` is the supported local replacement from a checkout.
+
+## 7. Understanding retained work and Fruit
+
+### Cultivation
+
+Cultivation keeps the active Phytomer context separate from historical work
+selected for review. Selecting a past result changes what evidence is being
+inspected; it does not retarget or restart the active Workbench. Canopy is the
+operational overview, Cultivation is the work surface, Fruit is the review and
+lifecycle inventory, and Plots is the retained workspace inventory.
+
+### Fruit review state
+
+Fruit is Git-reviewable output recorded by the Stem. Its Git review state and
+Botanist disposition are independent observations: an item can be unreviewed,
+unknown, outstanding, merged, or closed-unmerged while also being active or
+archived in the inventory. Archived items remain available through the
+Archived and All views and retain their observed Git review state. Review
+pressure describes all claims, not just the currently visible filter.
+
+### Fruit disposition and archival
+
+A Botanist can keep or archive a Fruit item through its exact opaque identity
+and the current observed evidence. Archiving changes inventory visibility and
+adds disposition history; it does not delete or rewrite a Git reference,
+commit, workspace, Fruit claim, or earlier audit entry. Keeping an archived
+item restores it to the active view. Fresh unknown Git review state requires
+explicit acknowledgement before archival; an unavailable or stale observation
+is not proof that a branch is safe to remove.
+
+### Retained workspaces
+
+Plots presents retained RunWorkspaces and delegated workspaces as distinct
+evidence sources. A workspace may be retained because its files or ownership
+still require review. Inspect the exact reported target and its current state
+before an action. Reclaiming a workspace is separate from archiving Fruit or
+deleting a Git reference.
+
+### RunWorkspaces
+
+RunWorkspaces are allocations associated with execution runs. Their inventory
+can be unavailable, empty, or populated; these states are not interchangeable.
+A fresh inspection reports the exact allocation, branch, cleanliness, and
+execution evidence available for that target. Core reconciliation removes
+state only after the Stem proves the workspace is clean and terminal, while
+preserving committed Fruit branches.
+
+### Delegated workspaces
+
+Delegated workspaces belong to a Pollinator Pollen working on a configured
+Substrate. Plots keeps them separate from RunWorkspaces because their identity
+and retention evidence have different sources. Inspection and any permitted
+abandonment target the exact reported Pollen and Substrate; the Greenhouse
+never infers ownership from a filesystem path.
+
+### Unknown or unavailable evidence
+
+Unavailable means a source did not provide evidence. Unknown means the Stem
+cannot establish a Git review outcome. Neither state means that the observed
+count is zero or that an action is safe. Loading and stale observations also
+remain distinct from fresh evidence. Greenhouse keeps previously observed
+rows visible after a failed refresh and labels that information stale instead
+of presenting it as a new empty inventory.
+
+### Workspace reconciliation and abandonment
+
+Reconciliation and abandonment are separate actions. Reconciliation asks the
+Stem to remove a RunWorkspace only when Core proves it clean and terminal.
+Abandonment requires a fresh inspection and confirmation of the exact target;
+the Stem refuses dirty, unverified, unknown-cleanliness, stale, active, or
+upgrade-quiescent targets as applicable. Delegated-workspace abandonment also
+preserves work branches that are unowned, open, closed-unmerged, unverified,
+or unique. These controls do not archive Fruit or delete Git references.

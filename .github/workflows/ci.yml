@@ -503,6 +503,11 @@ jobs:
         run: npm ci
         timeout-minutes: 10
 
+      - name: Audit production Greenhouse dependencies
+        working-directory: ui
+        run: npm audit --omit=dev --audit-level=high
+        timeout-minutes: 5
+
       - name: Install Chromium runtime
         working-directory: ui
         run: npx playwright install --with-deps chromium

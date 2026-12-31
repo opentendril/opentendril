@@ -68,13 +68,18 @@ no_checks="$(printf '%s\n' \
     'stem-go=false' \
     'sprout-typescript=false' \
     'greenhouse-qualification=false')"
+documentation_checks="$(printf '%s\n' \
+    'sprout-python=false' \
+    'stem-go=false' \
+    'sprout-typescript=false' \
+    'greenhouse-qualification=true')"
 all_checks="$(printf '%s\n' \
     'sprout-python=true' \
     'stem-go=true' \
     'sprout-typescript=true' \
     'greenhouse-qualification=true')"
 check_route "ordinary pull request keeps Go and Greenhouse path routing" pull_request false "$go_and_greenhouse" cmd/stem/main.go
-check_route "ordinary documentation pull request keeps no-check routing" pull_request false "$no_checks" docs/GREENHOUSE.md
+check_route "ordinary Greenhouse documentation pull request runs packaged qualification" pull_request false "$documentation_checks" docs/GREENHOUSE.md
 check_route "ordinary unknown path remains fail-closed" pull_request false "$all_checks" new-surface/config.yaml
 
 if printf '' | bash "$router" pull_request invalid >/dev/null 2>&1; then

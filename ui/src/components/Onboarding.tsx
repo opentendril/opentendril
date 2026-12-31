@@ -7,6 +7,7 @@ import { useState } from "react";
 import { stemApi, StemApiError } from "../lib/api";
 import { useConnection } from "../state/connection";
 import { TendrilMark } from "./TendrilMark";
+import { DocumentationLibrary, HelpEntry, type DocumentationTarget } from "./DocumentationLibrary";
 
 type Status =
   | { kind: "idle" }
@@ -31,6 +32,7 @@ export function Onboarding() {
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const [helpTarget, setHelpTarget] = useState<DocumentationTarget | null>(null);
 
   async function takeRoot() {
     const conn = { baseUrl: baseUrl.trim().replace(/\/+$/, ""), apiKey: apiKey.trim() };
@@ -71,8 +73,21 @@ export function Onboarding() {
 
   const busy = status.kind === "busy";
 
+  if (helpTarget) {
+    return (
+      <div className="onboard-stage onboard-help-stage">
+        <DocumentationLibrary
+          initialDocumentId={helpTarget.documentId}
+          initialSection={helpTarget.section}
+          onClose={() => setHelpTarget(null)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="onboard-stage">
+      <HelpEntry onClick={() => setHelpTarget({ documentId: "about" })} />
       <form
         className="onboard glass"
         onSubmit={(e) => {

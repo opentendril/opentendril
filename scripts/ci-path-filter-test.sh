@@ -91,6 +91,11 @@ check_greenhouse "CI changes run the packaged qualification" true .github/workfl
 check_greenhouse "Go kernel changes run the packaged qualification" true cmd/stem/main.go
 check_greenhouse "Go module changes run the packaged qualification" true go.mod
 check_greenhouse "Greenhouse UI changes run the packaged qualification" true ui/src/App.tsx
+check_greenhouse "the bundled top-level README runs Greenhouse qualification" true README.md
+check_greenhouse "bundled Greenhouse documentation runs qualification" true docs/GREENHOUSE.md
+check_greenhouse "bundled quick start runs qualification" true docs/GUIDE-QUICKSTART.md
+check_greenhouse "bundled glossary runs qualification" true GLOSSARY.md
+check_greenhouse "unbundled documentation stays inert" false docs/DESIGN-SPROUTS.md
 check_greenhouse "unknown paths fail closed into qualification" true some-new-thing.yaml
 check_greenhouse "Python Sprout-only changes skip Greenhouse qualification" false sprouts/python/src/main.py
 check_greenhouse "documentation-only changes skip Greenhouse qualification" false docs/DESIGN-SPROUTS.md

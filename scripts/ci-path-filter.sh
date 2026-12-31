@@ -19,6 +19,8 @@
 # Usage: scripts/ci-path-filter.sh < changed-paths
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 sprout_python=false
 stem_go=false
 sprout_typescript=false
@@ -31,6 +33,11 @@ while IFS= read -r path; do
     case "$path" in
         # Known inert: no executable surface.
         docs/*|*.md|LICENSE)
+            if [ -f "${script_dir}/../ui/documentation-manifest.txt" ] &&
+                awk -F'|' -v source_path="$path" '$1 == "document" && $4 == source_path { found = 1 } END { exit !found }' \
+                    "${script_dir}/../ui/documentation-manifest.txt"; then
+                greenhouse_qualification=true
+            fi
             ;;
 
         # The gate's own definition: re-run everything it can gate on.

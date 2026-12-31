@@ -11,10 +11,12 @@ import { LifecycleInventory } from "./LifecycleInventory";
 import { PendingConfirmations } from "./PendingConfirmations";
 import { TendrilMark } from "./TendrilMark";
 import { HomeDashboard } from "./HomeDashboard";
+import { ContextHelpButton, ContextualHelpPanel, DocumentationLibrary, HelpEntry, type DocumentationTarget } from "./DocumentationLibrary";
 
-type PrimaryPage = "home" | "work" | "fruit" | "workspaces";
+type ViewPage = "home" | "work" | "fruit" | "workspaces";
+type PrimaryPage = ViewPage | "help";
 
-const navigation: Array<{ id: PrimaryPage; label: string }> = [
+const navigation: Array<{ id: ViewPage; label: string }> = [
   { id: "home", label: "Canopy" },
   { id: "work", label: "Cultivation" },
   { id: "fruit", label: "Fruit" },
@@ -26,7 +28,7 @@ function LifecycleNavigationFeedback({
   onNavigate,
 }: {
   page: PrimaryPage;
-  onNavigate: (next: PrimaryPage) => void;
+  onNavigate: (next: ViewPage) => void;
 }) {
   const fruitOperation = useStem((state) => state.fruitDispositionOperation);
   const fruitReconciling = useStem((state) => state.fruitDispositionReconciling);
@@ -121,6 +123,9 @@ export function CommandCenter() {
   const [page, setPage] = useState<PrimaryPage>("home");
   const [workVisited, setWorkVisited] = useState(false);
   const [fruitFocusId, setFruitFocusId] = useState<string | null>(null);
+  const [helpReturnPage, setHelpReturnPage] = useState<ViewPage>("home");
+  const [helpTarget, setHelpTarget] = useState<DocumentationTarget>({ documentId: "about" });
+  const [contextHelp, setContextHelp] = useState<{ page: ViewPage; topicId: string } | null>(null);
 
   useEffect(() => {
     boot();
@@ -134,9 +139,28 @@ export function CommandCenter() {
         ? "Reaching Stem…"
         : "EventBus reconnecting";
 
-  function navigate(next: PrimaryPage) {
+  function navigate(next: ViewPage) {
     setPage(next);
     if (next === "work") setWorkVisited(true);
+  }
+
+  function openDocumentation(target: DocumentationTarget = { documentId: "about" }) {
+    if (page !== "help") setHelpReturnPage(page);
+    setHelpTarget(target);
+    setPage("help");
+  }
+
+  function openContextHelp(topicId: string) {
+    if (page === "help") return;
+    setContextHelp({ page, topicId });
+  }
+
+  function closeContextHelp() {
+    setContextHelp(null);
+  }
+
+  function closeDocumentation() {
+    setPage(helpReturnPage);
   }
 
   function openFruitEntry(fruitId: string) {
@@ -170,6 +194,7 @@ export function CommandCenter() {
             </button>
           ))}
         </nav>
+        <HelpEntry active={page === "help"} onClick={() => openDocumentation()} />
         <p className="sidebar-note">Observe, review, and manage retained state.</p>
       </aside>
 
@@ -204,7 +229,13 @@ export function CommandCenter() {
         <LifecycleNavigationFeedback page={page} onNavigate={navigate} />
         <div className="primary-content">
           <div className="page-host home-host" hidden={page !== "home"}>
-            <HomeDashboard onNavigate={navigate} />
+            <HomeDashboard
+              onNavigate={navigate}
+              contextualHelpOpen={contextHelp?.page === "home"}
+              onContextHelp={() => openContextHelp("canopy")}
+              onCloseContextHelp={closeContextHelp}
+              onLearnMore={openDocumentation}
+            />
           </div>
 
           {workVisited ? (
@@ -212,13 +243,23 @@ export function CommandCenter() {
               <header className="work-page-heading">
                 <div>
                   <p className="page-eyebrow">Observe and continue</p>
-                  <h1>Cultivation</h1>
+                  <div className="page-title-row">
+                    <h1>Cultivation</h1>
+                    <ContextHelpButton topic="Cultivation" onClick={() => openContextHelp("cultivation")} />
+                  </div>
                   <p>
                     The active Phytomer for new work stays independent from any historical Sprout
                     run selected for review.
                   </p>
                 </div>
               </header>
+              {contextHelp?.page === "work" ? (
+                <ContextualHelpPanel
+                  topicId={contextHelp.topicId}
+                  onLearnMore={openDocumentation}
+                  onClose={closeContextHelp}
+                />
+              ) : null}
               <div className="work-layout">
                 <SessionRail />
                 <section className="garden-zone" aria-label="Work observation">
@@ -240,7 +281,18 @@ export function CommandCenter() {
             view={page === "fruit" ? "fruit" : "workspaces"}
             hidden={page !== "fruit" && page !== "workspaces"}
             focusFruitId={fruitFocusId}
+            contextualTopic={contextHelp?.page === page ? contextHelp.topicId : null}
+            onContextHelp={openContextHelp}
+            onCloseContextHelp={closeContextHelp}
+            onLearnMore={openDocumentation}
           />
+          {page === "help" ? (
+            <DocumentationLibrary
+              initialDocumentId={helpTarget.documentId}
+              initialSection={helpTarget.section}
+              onClose={closeDocumentation}
+            />
+          ) : null}
         </div>
       </main>
 

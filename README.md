@@ -308,7 +308,7 @@ review.
 The repository Compose path is for development/reference use only:
 
 ```bash
-docker compose --profile ui up -d
+bash scripts/greenhouse-compose.sh --profile ui up -d
 ```
 
 With a governed Stem and Greenhouse already installed, this checkout can

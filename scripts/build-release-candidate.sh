@@ -118,19 +118,20 @@ BUILDX_CONFIG="$buildx_config" docker buildx build \
   --load \
   --tag "$image" \
   --build-arg "OT_VERSION=${candidate_version}" \
+  --build-arg "OT_BUILD_KIND=release" \
   --build-arg "OT_REVISION=${source_sha}" \
   --build-context "root=${repo_root}" \
   --file "${repo_root}/ui/Dockerfile" \
   "${repo_root}/ui"
-expected_metadata="linux/amd64|${candidate_version}|${source_sha}"
-image_metadata=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+expected_metadata="linux/amd64|${candidate_version}|${source_sha}|release"
+image_metadata=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "org.opentendril.greenhouse.build-kind"}}' "$image")
 if [ "$image_metadata" != "$expected_metadata" ]; then
   echo "built Greenhouse image metadata is incoherent: ${image_metadata}" >&2
   exit 1
 fi
 docker save "$image" | gzip -n >"$greenhouse_archive"
 docker load --input "$greenhouse_archive" >/dev/null
-loaded_metadata=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+loaded_metadata=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "org.opentendril.greenhouse.build-kind"}}' "$image")
 if [ "$loaded_metadata" != "$expected_metadata" ]; then
   echo "saved Greenhouse archive metadata is incoherent: ${loaded_metadata}" >&2
   exit 1
