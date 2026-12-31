@@ -174,7 +174,7 @@ export function DrilldownDrawer({ onOpenFruit }: { onOpenFruit: (fruitId: string
                 </div>
                 <div className="fact">
                   <div className="k">Terrarium provider</div>
-                  <div className="v" title={terrarium.note || terrarium.label}>{terrarium.label}</div>
+                  <div className="v" data-testid="run-terrarium-provider" title={terrarium.note || terrarium.label}>{terrarium.label}</div>
                 </div>
                 <div className="fact">
                   <div className="k">Duration</div>

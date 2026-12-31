@@ -987,7 +987,7 @@ test("withholds conflicting Fruit provenance and distinguishes missing evidence 
   await expect(page.getByTestId("engineering-panel-changes")).toContainText(
     "No changed-file paths were captured for this Seed.",
   );
-  await expect(page.getByTestId("seed-diff-unavailable")).toHaveText(
+  await expect(page.getByTestId("engineering-panel-changes").getByTestId("seed-diff-unavailable")).toHaveText(
     "Unified diff evidence was not captured.",
   );
   await page.getByTestId("engineering-tab-logs").click();
@@ -1383,7 +1383,7 @@ test.describe("Command Center sprout-run observation", () => {
     await expect(drawer.getByText("Diagnostic code", { exact: true })).toBeVisible();
     await expect(drawer.getByText("provider-preflight-rejected", { exact: true })).toBeVisible();
     await expect(drawer.getByText("openrouter", { exact: true })).toBeVisible();
-    await expect(drawer.getByText("attempted", { exact: true })).toBeVisible();
+    await expect(drawer.getByTestId("run-observation").getByText("attempted", { exact: true })).toBeVisible();
     await expect(drawer.getByText("HTTP 401 / User not found")).toBeVisible();
     await expect(drawer.getByText("Fruit", { exact: true })).toBeVisible();
     await expect(drawer.getByText("none", { exact: true })).toBeVisible();
@@ -1494,7 +1494,7 @@ test.describe("Command Center sprout-run observation", () => {
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.locator(".observation-lead")).toHaveText("Matured: matured");
-    await expect(drawer.getByText("complete", { exact: true })).toBeVisible();
+    await expect(drawer.getByTestId("run-observation").getByText("complete", { exact: true })).toBeVisible();
     await expect(drawer.getByTestId("run-observation").getByText("docs/GUIDE.md")).toBeVisible();
     await expect(drawer.getByText("add a clarifying sentence to the guide")).toBeVisible();
     await drawer.getByTestId("run-tool-activity").locator("summary").click();
@@ -2594,7 +2594,6 @@ test.describe("Canonical Seed workbench", () => {
     );
     await page.locator(".runs .run-row").click();
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
-    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByTestId("run-terrarium-provider")).toContainText("Docker");
     await expect(drawer.getByTestId("run-terrarium-provider")).not.toContainText(
       "bypasses Terrarium isolation",
@@ -2625,7 +2624,6 @@ test.describe("Canonical Seed workbench", () => {
     await expect(page.getByTestId("terrarium-provider")).not.toContainText("Docker");
     await page.locator(".runs .run-row").click();
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
-    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByTestId("run-terrarium-provider")).toContainText("Unknown");
   });
 
