@@ -4034,7 +4034,7 @@ test.describe("Botanist pending confirmations", () => {
         impact: "publish",
       },
     });
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await page.getByTestId("pending-attention").click();
     await expect(page.getByTestId("pending-pollen")).toHaveText(["from-rest"]);
     await expect(page.getByText("from-bus")).toHaveCount(0);
