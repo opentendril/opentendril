@@ -29,6 +29,7 @@ export function ActiveSeedWork() {
   const drilldownSessionId = useStem((s) => s.drilldown?.run.sessionId);
   const continueSeed = useStem((s) => s.continueSeed);
   const retryContinuation = useStem((s) => s.retryContinuation);
+  const openSeedReview = useStem((s) => s.openSeedReview);
 
   const [draft, setDraft] = useState("");
 
@@ -77,6 +78,18 @@ export function ActiveSeedWork() {
       <h3 className="workbench-goal" data-testid="seed-goal">
         {goal || (collectError ? "Seed goal unavailable" : "Reading the Seed goal from the Stem")}
       </h3>
+      {terminal && run && activeSessionId ? (
+        <div className="workbench-actions">
+          <button
+            type="button"
+            className="btn-quiet"
+            data-testid="review-completed-seed"
+            onClick={() => openSeedReview(activeSessionId)}
+          >
+            Review completed Seed
+          </button>
+        </div>
+      ) : null}
       {collectError && !goal ? (
         <p className="chat-error" data-testid="seed-collect-error">
           {collectError}

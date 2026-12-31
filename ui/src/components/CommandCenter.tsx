@@ -6,6 +6,7 @@ import { GardenCanvas } from "./Garden/GardenCanvas";
 import { EventTicker } from "./EventTicker";
 import { ChatPanel } from "./ChatPanel";
 import { DrilldownDrawer } from "./DrilldownDrawer";
+import { SeedOutputReview } from "./SeedOutputReview";
 import { LifecycleInventory } from "./LifecycleInventory";
 import { PendingConfirmations } from "./PendingConfirmations";
 import { TendrilMark } from "./TendrilMark";
@@ -114,10 +115,12 @@ export function CommandCenter() {
   const hydration = useStem((state) => state.hydration);
   const hydrationError = useStem((state) => state.hydrationError);
   const drilldown = useStem((state) => state.drilldown);
+  const seedReviewPhytomerId = useStem((state) => state.seedReviewPhytomerId);
   const operatorName = useConnection((state) => state.operatorName);
   const resetConnection = useConnection((state) => state.reset);
   const [page, setPage] = useState<PrimaryPage>("home");
   const [workVisited, setWorkVisited] = useState(false);
+  const [fruitFocusId, setFruitFocusId] = useState<string | null>(null);
 
   useEffect(() => {
     boot();
@@ -136,9 +139,16 @@ export function CommandCenter() {
     if (next === "work") setWorkVisited(true);
   }
 
+  function openFruitEntry(fruitId: string) {
+    setFruitFocusId(fruitId);
+    navigate("fruit");
+  }
+
+  const reviewing = Boolean(drilldown || seedReviewPhytomerId);
+
   return (
     <div
-      className={page === "work" && drilldown ? "greenhouse-shell reviewing" : "greenhouse-shell"}
+      className={page === "work" && reviewing ? "greenhouse-shell reviewing" : "greenhouse-shell"}
     >
       <aside className="greenhouse-sidebar">
         <div className="app-brand">
@@ -212,8 +222,14 @@ export function CommandCenter() {
               <div className="work-layout">
                 <SessionRail />
                 <section className="garden-zone" aria-label="Work observation">
-                  {drilldown ? <DrilldownDrawer /> : <GardenCanvas />}
-                  <EventTicker collapsed={Boolean(drilldown)} />
+                  {drilldown ? (
+                    <DrilldownDrawer onOpenFruit={openFruitEntry} />
+                  ) : seedReviewPhytomerId ? (
+                    <SeedOutputReview onOpenFruit={openFruitEntry} />
+                  ) : (
+                    <GardenCanvas />
+                  )}
+                  <EventTicker collapsed={reviewing} />
                 </section>
                 <ChatPanel />
               </div>
@@ -223,6 +239,7 @@ export function CommandCenter() {
           <LifecycleInventory
             view={page === "fruit" ? "fruit" : "workspaces"}
             hidden={page !== "fruit" && page !== "workspaces"}
+            focusFruitId={fruitFocusId}
           />
         </div>
       </main>

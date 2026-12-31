@@ -40,7 +40,10 @@ export function SessionRail() {
   const seedRunByPhytomer = useStem((s) => s.seedRunByPhytomer);
   const selectedRunId = useStem((s) => s.drilldown?.run.runId);
   const selectedRunSessionId = useStem((s) => s.drilldown?.run.sessionId);
+  const seedReviewPhytomerId = useStem((s) => s.seedReviewPhytomerId);
+  const seedReviewStatusByPhytomer = useStem((s) => s.seedReviewStatusByPhytomer);
   const selectSession = useStem((s) => s.selectSession);
+  const openSeedReview = useStem((s) => s.openSeedReview);
   const openDrilldown = useStem((s) => s.openDrilldown);
 
   return (
@@ -114,6 +117,21 @@ export function SessionRail() {
                     );
                   })}
                 </div>
+              ) : null}
+              {runs.length > 0 || seedRunByPhytomer[session.sessionId] ? (
+                <button
+                  type="button"
+                  className="btn-quiet seed-review-entry"
+                  data-testid="review-seed-output"
+                  aria-label={`Review Seed output for Phytomer ${shortId(session)}`}
+                  aria-pressed={seedReviewPhytomerId === session.sessionId}
+                  disabled={seedReviewStatusByPhytomer[session.sessionId]?.phase === "loading"}
+                  onClick={() => openSeedReview(session.sessionId)}
+                >
+                  {seedReviewStatusByPhytomer[session.sessionId]?.phase === "loading"
+                    ? "Reading Seed evidence…"
+                    : "Review Seed output"}
+                </button>
               ) : null}
             </div>
             );

@@ -41,7 +41,7 @@ function durationOf(start: string, end?: string): string {
   return seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
 }
 
-export function DrilldownDrawer() {
+export function DrilldownDrawer({ onOpenFruit }: { onOpenFruit: (fruitId: string) => void }) {
   const drilldown = useStem((state) => state.drilldown);
   const closeDrilldown = useStem((state) => state.closeDrilldown);
   const seedRun = useStem((state) => {
@@ -191,12 +191,96 @@ export function DrilldownDrawer() {
             </div>
 
             {relatedSeed ? (
-              <FruitResult run={relatedSeed} observation={relatedObservation} showCapturedContent={false} />
+              <FruitResult run={relatedSeed} observation={relatedObservation} showCapturedContent={false} onOpenFruit={onOpenFruit} />
             ) : (
               <p className="engineering-empty" data-testid="seed-result-unavailable">
                 No exact Seed result is attached to this Sprout. Git provenance and Seed-level verification are not inferred.
               </p>
             )}
+
+            <details className="run-observation" data-testid="run-observation">
+              <summary>Captured Sprout observations and diagnostics</summary>
+              <div className="drawer-section">
+                <p>{observationLead(run)}</p>
+                <div className="fact-grid">
+                  <div className="fact">
+                    <div className="k">Execution outcome</div>
+                    <div className="v">{run.outcome || "Not recorded"}</div>
+                  </div>
+                  <div className="fact">
+                    <div className="k">Provider request</div>
+                    <div className="v">{providerRequestLabel(run)}</div>
+                  </div>
+                  {run.failureCategory ? (
+                    <div className="fact">
+                      <div className="k">Failure category</div>
+                      <div className="v">{failureCategoryLabel(run.failureCategory)}</div>
+                    </div>
+                  ) : null}
+                  {run.failureStage ? (
+                    <div className="fact">
+                      <div className="k">Failure stage</div>
+                      <div className="v">{run.failureStage}</div>
+                    </div>
+                  ) : null}
+                  {run.diagnosticCode ? (
+                    <div className="fact">
+                      <div className="k">Diagnostic code</div>
+                      <div className="v">{run.diagnosticCode}</div>
+                    </div>
+                  ) : null}
+                </div>
+                {run.providerDiagnostic ? (
+                  <pre className="log-block diagnostic">{JSON.stringify(run.providerDiagnostic, null, 2)}</pre>
+                ) : null}
+                {diagnosticLine(run) ? <p>{diagnosticLine(run)}</p> : null}
+                {filesModified === undefined ? (
+                  <p className="engineering-empty">Changed-file paths were not captured for this Sprout.</p>
+                ) : filesModified.length === 0 ? (
+                  <p className="engineering-empty">Captured event evidence reports no changed files.</p>
+                ) : (
+                  <ul className="tool-list">
+                    {filesModified.map((file) => <li className="tool-row" key={file}>{file}</li>)}
+                  </ul>
+                )}
+              </div>
+            </details>
+
+            <details className="run-tool-activity" data-testid="run-tool-activity">
+              <summary>Captured tool activity ({tools.length})</summary>
+              {evidenceState === "loading" ? (
+                <p className="engineering-empty">Tool activity evidence is loading.</p>
+              ) : evidenceState === "error" ? (
+                <p className="engineering-empty">Tool activity evidence is unavailable.</p>
+              ) : tools.length === 0 ? (
+                <p className="engineering-empty">No tool activity was captured for this Sprout.</p>
+              ) : (
+                <ul className="tool-list">
+                  {tools.map((tool, index) => (
+                    <li className="tool-row" key={tool.name + ":" + index}>
+                      <span className="tool-name">{tool.name}</span>
+                      <span>{tool.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </details>
+
+            <details className="run-telemetry" data-testid="run-telemetry">
+              <summary>Raw telemetry and output (secondary)</summary>
+              {run.error ? (
+                <div>
+                  <h4>Raw error (secondary)</h4>
+                  <pre className="log-block scorched">{run.error}</pre>
+                </div>
+              ) : null}
+              {run.output !== undefined ? (
+                <pre className="log-block">{run.output || "Captured Sprout output is empty."}</pre>
+              ) : null}
+              {run.usage ? (
+                <pre className="log-block">{JSON.stringify(run.usage, null, 2)}</pre>
+              ) : null}
+            </details>
           </div>
         ) : null}
 

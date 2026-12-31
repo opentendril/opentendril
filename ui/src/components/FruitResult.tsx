@@ -6,10 +6,12 @@ export function FruitResult({
   run,
   observation,
   showCapturedContent = true,
+  onOpenFruit,
 }: {
   run?: SeedRun;
   observation?: PhytomerObservation;
   showCapturedContent?: boolean;
+  onOpenFruit?: (fruitId: string) => void;
 }) {
   const inventory = useStem((s) => s.fruitInventory);
   const fruitStatus = useStem((s) => s.fruitStatus);
@@ -18,8 +20,9 @@ export function FruitResult({
   const status = observation?.status || run?.status || "";
   const executionOutcome = observation?.executionOutcome ?? run?.executionOutcome ?? "";
   const verificationOutcome = observation?.verificationOutcome ?? run?.verificationOutcome ?? "";
-  const match = matchingSeedFruit(inventory, run);
-  const gitEvidence = seedGitEvidence(run, observation, match);
+  const candidateMatch = matchingSeedFruit(inventory, run);
+  const gitEvidence = seedGitEvidence(run, observation, candidateMatch);
+  const match = gitEvidence.conflicting ? null : candidateMatch;
   const branch = gitEvidence.branch;
   const commit = gitEvidence.commit;
   const repository = gitEvidence.repository;
@@ -156,6 +159,16 @@ export function FruitResult({
               ) : null}
               {match?.visibility ? (
                 <div data-testid="fruit-visibility">Visibility: {match.visibility}</div>
+              ) : null}
+              {match?.fruitId && onOpenFruit ? (
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  data-testid="open-associated-fruit"
+                  onClick={() => onOpenFruit(match.fruitId)}
+                >
+                  Open exact Fruit inventory entry
+                </button>
               ) : null}
             </div>
           ) : fruitStatus === "error" ? (

@@ -99,11 +99,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     });
     checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
 
-    await page
-      .getByRole("button", {
-        name: "Open Sprout run Qualification Fruit alpha in Phytomer greenhouse-qualification-alpha",
-      })
-      .click();
+    await expect(page.getByTestId("review-completed-seed")).toBeVisible();
+    await page.getByTestId("review-completed-seed").click();
     const review = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(review).toBeVisible();
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
@@ -132,6 +129,46 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(requests.length).toBe(evidenceRequestsBeforeTabs);
     checks.push("Summary, Changes, Logs, Events, and Verification use captured evidence with no requests from tab changes");
 
+    await page.getByTestId("engineering-tab-summary").click();
+    await page.getByTestId("open-associated-fruit").click();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
+    const exactAlphaSeedFruit = page
+      .getByTestId("lifecycle-fruit-row")
+      .filter({ hasText: "seed-greenhouse-qualification-alpha" });
+    await expect(exactAlphaSeedFruit).toHaveAttribute("data-focused", "true");
+    await page.screenshot({ path: path.join(evidenceDir, "seed-fruit-navigation-desktop.png"), fullPage: true });
+    checks.push("completed Seed opens its exact captured Fruit inventory entry");
+
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
+    await page
+      .getByRole("button", { name: "Review Seed output for Phytomer greenhouse-qualification-beta" })
+      .click();
+    const historicalReview = page.getByRole("dialog", { name: "Engineering output review" });
+    await expect(historicalReview).toBeVisible();
+    await expect(page.getByTestId("seed-review-goal")).toHaveText("Qualification Fruit beta");
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    await page.screenshot({
+      path: path.join(evidenceDir, "engineering-historical-beta-desktop.png"),
+      fullPage: true,
+    });
+    await page.getByTestId("engineering-tab-changes").click();
+    await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
+    await expect(page.getByTestId("seed-diff-unavailable")).toBeVisible();
+    await page.getByTestId("engineering-tab-logs").click();
+    await expect(page.getByTestId("seed-logs-unavailable")).toBeVisible();
+    await flushRequests();
+    const historicalEvidenceRequestsBeforeTabs = requests.length;
+    for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
+      await page.getByTestId(`engineering-tab-${tab}`).click();
+    }
+    await flushRequests();
+    expect(requests.length).toBe(historicalEvidenceRequestsBeforeTabs);
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    checks.push("historical beta Seed review is hydrated across Phytomers without retargeting the active Workbench; missing diff and logs stay explicit");
+    checks.push("switching any engineering evidence tab issues zero additional evidence requests");
+
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId("review-active-context")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -142,7 +179,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
-    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     await page.screenshot({
       path: path.join(evidenceDir, "fruit-desktop.png"),
       fullPage: true,
@@ -175,7 +212,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("page transitions add no lifecycle or Fruit reads, reconnects, or active-Phytomer changes");
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
-    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     const alphaRow = page
       .getByTestId("lifecycle-fruit-row")
       .filter({ hasText: "sprout-greenhouse-qualification-alpha" });
@@ -191,9 +228,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
-    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (1)");
+    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (3)");
     await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
-    await expect(page.getByTestId("fruit-view-all")).toContainText("All (2)");
+    await expect(page.getByTestId("fruit-view-all")).toContainText("All (4)");
     expect(requestCount("/v1/lifecycle/fruit/" + alphaFruitId + "/disposition", "POST")).toBe(1);
     checks.push("exact-target Fruit confirmation records a real disposition and preserves all visibility views");
 
@@ -342,6 +379,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "engineering-logs-desktop.png",
             "engineering-events-desktop.png",
             "engineering-verification-desktop.png",
+            "seed-fruit-navigation-desktop.png",
+            "engineering-historical-beta-desktop.png",
             "engineering-review-narrow.png",
             "fruit-desktop.png",
             "plots-desktop.png",

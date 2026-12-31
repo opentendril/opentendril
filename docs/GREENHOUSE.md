@@ -138,7 +138,7 @@ The canonical path is `/v1/phytomers` (a session is a Phytomer). The legacy
 | `GET /v1/config/substrates` | Named Substrates from `substrates.yaml`, for the new-work Substrate select. |
 | `POST /v1/seeds/grow` | Detached Seed dispatch for normal work. The body carries `substrate`, `goal`, `detached: true`, `origin` `rest`, and one opaque `idempotencyKey`; normal Greenhouse work omits `verify`. A successful response returns `handle`, `phytomerId`, and `status`. Greenhouse does not create a Phytomer before this call. |
 | `GET /v1/seeds/runs/{handle}` | Durable Seed record used to reconstruct the task. The recognisable label is the record's `goal`. |
-| `GET /v1/phytomers/{id}/watch` | Authenticated Server-Sent Events for one Phytomer. The Botanist bearer stays on the `Authorization` header. Greenhouse applies `observation` frames as current state and surfaces `error` frames. A 404 means the Phytomer is not Seed-owned, and historical Sprout observation stays in place. A response that is not an event stream, and observation data that cannot be read, stay watch errors. The workbench shows that failure. Historical Sprout runs already read from the Stem remain in the run list. |
+| `GET /v1/phytomers/{id}/watch` | Authenticated Server-Sent Events for one Phytomer. The Botanist bearer stays on the `Authorization` header. Greenhouse applies `observation` frames as current state and surfaces `error` frames. A 404 means the Phytomer is not Seed-owned, and historical Sprout observation stays in place. A response that is not an event stream, and observation data that cannot be read, stay watch errors. The workbench shows that failure. The completed-Seed review may make one bounded read on this same route for a previously unvisited historical Phytomer; it does not replace the active Workbench watch. Historical Sprout runs already read from the Stem remain in the run list. |
 | `POST /v1/phytomers/{id}/continue` | Continued intent for that same Phytomer while the Seed status is `running`. A Stem rejection stays a rejection. Greenhouse does not start a replacement Seed. |
 | `GET /v1/fruit` | Deterministic Botanist Fruit inventory across all claims. Includes stable opaque `fruitId`, independent Git `reviewState` / `unknownReason`, Botanist `disposition`, inventory `visibility`, and latest `dispositionEvent`, plus all-claim review-pressure `counts`. For Seed Fruit, Greenhouse matches `producerKind` `seed` and `producerIdentity` equal to the Seed handle, and checks `phytomerId` when both sides have one. Review state comes only from that item; archived Fruit remains matched and keeps its Git review state. |
 | `GET /v1/lifecycle` | Botanist-only lifecycle inventory composing all Fruit claims (plus `fruitCounts`), RunWorkspaces, delegated workspaces, per-source availability, read-only release observation, and work-admission state. Greenhouse provides Active, Archived, and All Fruit visibility views while displaying all-claim review pressure. |
@@ -163,22 +163,26 @@ session hydration for its messages, runs, and persisted events; if it is
 outside that recent set, its run list is fetched as part of that active-session
 hydration. Sprout lifecycle events on `/ws` trigger an authoritative
 `/sprout-runs` refresh and serve only as invalidation signals, not as run state.
-Selecting a discovered run fetches current persisted `/events` evidence from
-the Stem before its review is marked complete. The active Phytomer and workbench
-remain unchanged when reviewing a run from another Phytomer. Continuation stays
-on the running Seed, not on the Sprout run open for review.
+A completed Seed can be reviewed directly from the Workbench. The Phytomer rail
+also offers Seed review for observed Phytomers; a previously unvisited historical
+Seed uses one bounded read from the existing Phytomer watch route, then collects
+the reported Seed handle and the Phytomer's persisted events. This leaves the
+active Phytomer, live watch, and Workbench unchanged. Selecting an individual
+Sprout remains available for run-specific diagnostics. Continuation stays on
+the running Seed, not on the Sprout run open for review.
 
-The Greenhouse shell keeps Home, Work, Fruit, and Workspaces in persistent
-navigation. Home is the initial page and summarizes only already-observed Stem
-state. Work owns the Phytomer rail, Garden, workbench, event ticker, and
-historical run review. Its rail lists observed Phytomers and discovered Sprout
-runs; it does not offer a separate Sprout button, and the Botanist does not
-create an empty Phytomer before meaningful work. An empty rail says that no work
-has been observed yet, and that new work starts in the Workbench while activity
-from CLI, MCP, and REST still appears here. The preferred label is the durable
-Seed goal, then the persisted Sprout transcript, then Phytomer. The opaque
-Phytomer id stays secondary. Reviewing a historical Sprout does not retarget
-active Seed continuation.
+The Greenhouse shell keeps Canopy, Cultivation, Fruit, and Plots in persistent
+navigation. Canopy is the initial page and summarizes only already-observed
+Stem state. Cultivation owns the Phytomer rail, Workbench, Garden visualization,
+event ticker, and engineering output review. Its rail lists observed Phytomers
+and discovered Sprout runs; it does not offer a separate Sprout button, and the
+Botanist does not create an empty Phytomer before meaningful work. An empty rail
+says that no work has been observed yet, and that new work starts in the
+Workbench while activity from CLI, MCP, and REST still appears here. The
+preferred label is the durable Seed goal, then the persisted Sprout transcript,
+then Phytomer. The opaque Phytomer id stays secondary. Reviewing historical
+output does not retarget active Seed continuation. Garden remains available as a
+supporting execution visualization.
 
 Fruit and Workspaces are dedicated pages over the same authoritative lifecycle
 observation. Switching pages does not start another application connection or
@@ -195,6 +199,16 @@ separate from refresh status.
 There is no pending-confirmation EventBus event. While Greenhouse is open it reads `GET /v1/delegation/pending` on one repeating timer, every 5 seconds, and also during initial hydration and EventBus reconnect hydration. Those reads share one in-flight list request. A failed read keeps the previous list and is reported on the attention surface. It does not fail Phytomer, Seed, Fruit, run, Garden, or EventBus hydration, and it does not clear the list. The list is not written to browser storage. When the list is empty and the attention surface has no error, Greenhouse does not show an attention badge.
 
 Approve and Deny call the Botanist routes above through the same bearer as the rest of the client. The row stays visible until a list read that starts after the POST has settled returns a new list. Greenhouse does not remove a row because the POST succeeded, because the browser clock is past `expiresAt`, or because an EventBus frame arrived. `404` and `409` stay unsuccessful: missing, expired, or no longer open, using the Stem response text when it distinguishes those cases. A POST that succeeds while the following list read fails keeps the previous list and says the action response was received but the list could not be reconciled. A later list read may replace that list. It does not turn an uncertain or failed action into approval or denial. Nothing in this surface calls a resume route or starts a Seed or Sprout.
+
+Engineering review presents Summary, Changes, Logs, Events, and Verification
+from captured Seed and Phytomer evidence. Changed paths come from captured
+terminal events; diffs and logs come from the exact Seed result. An omitted
+evidence field is shown as not captured, while a captured empty diff or log is
+shown as empty. GitHub links are emitted only for safe captured repository,
+branch, exact-commit, and PR identities. Fruit review state is attributed only
+when the exact Seed producer identity and captured provenance agree; conflicting
+provenance withholds Fruit attribution and direct links. Evidence tabs only
+select already-loaded state and do not issue additional observation requests.
 
 Normal work selects a configured Substrate and accepts a task, then dispatches
 detached Seed work without a `verify` field. Greenhouse does not collect a

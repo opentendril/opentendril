@@ -643,10 +643,14 @@ test("reviews captured engineering evidence without changing the active Workbenc
     disposition: "unreviewed",
     visibility: "active",
   };
+  const lifecycle = emptyLifecycleInventory();
+  lifecycle.fruit = [fruit];
+  lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 1 };
   await mockStemBackend(page, {
     sessions: [makeSession({ sessionId, preferences: { substrate: "opentendril" } })],
     runsBySession: { [sessionId]: [run] },
     eventsBySession: { [sessionId]: [makeEvent(sessionId, run.runId, 1)] },
+    lifecycle,
   });
   await page.route(
     (url) => /\/v1\/phytomers\/[^/]+\/watch$/.test(new URL(url).pathname),
@@ -729,6 +733,271 @@ test("reviews captured engineering evidence without changing the active Workbenc
   await page.getByTestId("engineering-tab-summary").click();
   await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
   expect(evidenceRequests).toHaveLength(requestCountBeforeReturn);
+
+  await page.getByTestId("open-associated-fruit").click();
+  await expect(page.getByTestId("fruit-page")).toBeVisible();
+  const exactFruit = page.locator('[data-testid="lifecycle-fruit-row"][data-fruit-id="fruit-engineering-review"]');
+  await expect(exactFruit).toHaveCount(1);
+  await expect(exactFruit).toHaveAttribute("data-focused", "true");
+  await expect(exactFruit).toBeFocused();
+});
+
+test("reviews a completed Seed directly and a different Phytomer without changing the active Workbench", async ({ page }) => {
+  const activeId = "tendril-e2e-seed-review-active";
+  const historicalId = "tendril-e2e-seed-review-history";
+  const activeSession = makeSession({
+    sessionId: activeId,
+    lastActiveAt: "2026-09-02T12:00:00Z",
+    preferences: { substrate: "alpha-substrate" },
+  });
+  const historicalSession = makeSession({
+    sessionId: historicalId,
+    lastActiveAt: "2026-09-01T12:00:00Z",
+    preferences: { substrate: "beta-substrate" },
+  });
+  const activeSprout = makeRun(activeId, "seed-review-active-sprout");
+  const historicalSprout = makeRun(historicalId, "seed-review-history-sprout");
+  const activeSeed: SeedRun = {
+    handle: "seed-review-active",
+    phytomerId: activeId,
+    substrate: "alpha-substrate",
+    goal: "Completed active Seed",
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+    diff: "diff --git a/alpha.txt b/alpha.txt\n+active evidence\n",
+    logs: "active Seed logs",
+    verificationDiagnostics: [{ iteration: 1, outcome: "passed", exitCode: 0, timedOut: false }],
+  };
+  const historicalSeed: SeedRun = {
+    handle: "seed-review-history",
+    phytomerId: historicalId,
+    substrate: "beta-substrate",
+    goal: "Historical Seed from another Phytomer",
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+  };
+  const observations: Record<string, PhytomerObservation> = {
+    [activeId]: {
+      phytomerId: activeId,
+      handle: activeSeed.handle,
+      status: "settled",
+      executionOutcome: "completed",
+      verificationOutcome: "passed",
+      iterations: 1,
+      sprouts: [{ runId: activeSprout.runId, status: "matured" }],
+    },
+    [historicalId]: {
+      phytomerId: historicalId,
+      handle: historicalSeed.handle,
+      status: "settled",
+      executionOutcome: "completed",
+      verificationOutcome: "passed",
+      iterations: 1,
+      sprouts: [{ runId: historicalSprout.runId, status: "matured" }],
+    },
+  };
+  const seedByHandle: Record<string, SeedRun> = {
+    [activeSeed.handle]: activeSeed,
+    [historicalSeed.handle]: historicalSeed,
+  };
+  const evidenceRequests: string[] = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (
+      pathname.endsWith("/watch") ||
+      pathname.startsWith("/v1/seeds/runs/") ||
+      pathname.endsWith("/events") ||
+      pathname === "/v1/fruit"
+    ) {
+      evidenceRequests.push(pathname);
+    }
+  });
+  await mockStemBackend(page, {
+    sessions: [activeSession, historicalSession],
+    runsBySession: {
+      [activeId]: [activeSprout],
+      [historicalId]: [historicalSprout],
+    },
+    eventsBySession: {
+      [activeId]: [makeEvent(activeId, activeSprout.runId, 1)],
+      [historicalId]: [makeEvent(historicalId, historicalSprout.runId, 2)],
+    },
+  });
+  await page.route("**/v1/phytomers/*/watch", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    const phytomerId = pathname.split("/")[3];
+    const observation = observations[phytomerId];
+    if (!observation) {
+      await route.fulfill({ status: 404, body: "Phytomer is not Seed-owned" });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: `event: observation\ndata: ${JSON.stringify(observation)}\n\n`,
+    });
+  });
+  await page.route("**/v1/seeds/runs/*", async (route) => {
+    const handle = new URL(route.request().url()).pathname.split("/").pop() || "";
+    const seedRun = seedByHandle[handle];
+    if (!seedRun) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({ status: 200, json: seedRun });
+  });
+  await page.route("**/v1/fruit", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { items: [], counts: { outstanding: 0, unknown: 0, closedUnmerged: 0, merged: 0, total: 0 } },
+    });
+  });
+
+  await completeOnboarding(page, testApiKey);
+  await openWorkPage(page);
+  await expect(page.getByTestId("seed-goal")).toHaveText(activeSeed.goal || "");
+  const activeWorkbenchContext = page.locator(".chat-head .mono");
+  await expect(activeWorkbenchContext).toHaveText(activeId);
+
+  await page.getByTestId("review-completed-seed").click();
+  const review = page.getByRole("dialog", { name: "Engineering output review" });
+  await expect(review).toBeVisible();
+  await expect(page.getByTestId("seed-review-goal")).toHaveText("Completed active Seed");
+  await expect(page.getByTestId("review-active-context")).toContainText(activeId);
+
+  const activeEvidenceRequests = evidenceRequests.length;
+  for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
+    await page.getByTestId(`engineering-tab-${tab}`).click();
+  }
+  expect(evidenceRequests).toHaveLength(activeEvidenceRequests);
+
+  await page
+    .getByRole("button", { name: "Review Seed output for Phytomer e2e-seed-review-history" })
+    .click();
+  await expect(page.getByTestId("seed-review-goal")).toHaveText(
+    "Historical Seed from another Phytomer",
+  );
+  await expect(page.getByTestId("review-active-context")).toContainText(activeId);
+  await expect(activeWorkbenchContext).toHaveText(activeId);
+  await expect(
+    page.getByRole("group", { name: "Phytomer e2e-seed-review-history" }).locator(".session-card"),
+  ).not.toHaveClass(/session-card active/);
+  await expect(
+    page.getByRole("group", { name: "Phytomer e2e-seed-review-active" }).locator(".session-card"),
+  ).toHaveClass(/session-card active/);
+  await page.getByTestId("engineering-tab-changes").click();
+  await expect(page.getByTestId("engineering-panel-changes")).toContainText(
+    "Unified diff evidence was not captured.",
+  );
+  await page.getByTestId("engineering-tab-logs").click();
+  await expect(page.getByTestId("seed-logs-unavailable")).toHaveText(
+    "Seed log evidence was not captured.",
+  );
+
+  const historicalEvidenceRequests = evidenceRequests.length;
+  for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
+    await page.getByTestId(`engineering-tab-${tab}`).click();
+  }
+  expect(evidenceRequests).toHaveLength(historicalEvidenceRequests);
+});
+
+test("withholds conflicting Fruit provenance and distinguishes missing evidence in Seed review", async ({ page }) => {
+  const sessionId = "tendril-e2e-seed-review-conflict";
+  const sprout = makeRun(sessionId, "seed-review-conflict-sprout");
+  const seedRun: SeedRun = {
+    handle: "seed-review-conflict",
+    phytomerId: sessionId,
+    goal: "Review contradictory Fruit evidence",
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+    branch: "feature/seed-result",
+    commit: "d".repeat(40),
+    fruitRepository: "example/project",
+  };
+  const observation: PhytomerObservation = {
+    phytomerId: sessionId,
+    handle: seedRun.handle,
+    status: "settled",
+    executionOutcome: "completed",
+    verificationOutcome: "passed",
+    iterations: 1,
+    branch: seedRun.branch,
+    commit: seedRun.commit,
+    sprouts: [{ runId: sprout.runId, status: "matured" }],
+    verificationDiagnostics: [],
+  };
+  const conflictingFruit: FruitInventoryItem = {
+    fruitId: "fruit-seed-review-conflict",
+    producerKind: "seed",
+    producerIdentity: seedRun.handle,
+    phytomerId: sessionId,
+    repository: "example/project",
+    branch: "feature/conflicting-branch",
+    commit: seedRun.commit || "",
+    reviewState: "outstanding",
+    pullRequest: 77,
+    disposition: "unreviewed",
+    visibility: "active",
+  };
+  await mockStemBackend(page, {
+    sessions: [makeSession({ sessionId })],
+    runsBySession: { [sessionId]: [sprout] },
+    eventsBySession: { [sessionId]: [] },
+  });
+  await page.route("**/v1/phytomers/*/watch", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: `event: observation\ndata: ${JSON.stringify(observation)}\n\n`,
+    });
+  });
+  await page.route("**/v1/seeds/runs/*", async (route) => {
+    await route.fulfill({ status: 200, json: seedRun });
+  });
+  await page.route("**/v1/fruit", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        items: [conflictingFruit],
+        counts: { outstanding: 1, unknown: 0, closedUnmerged: 0, merged: 0, total: 1 },
+      },
+    });
+  });
+
+  await completeOnboarding(page, testApiKey);
+  await openWorkPage(page);
+  await expect(page.getByTestId("review-completed-seed")).toBeVisible();
+  await page.getByTestId("review-completed-seed").click();
+  await expect(page.getByTestId("fruit-git-links-note")).toHaveText(
+    "Captured Git provenance conflicts; direct links are withheld.",
+  );
+  await expect(page.getByTestId("fruit-review-state")).toContainText(
+    "Fruit inventory did not return one matching Seed record.",
+  );
+  await expect(page.getByTestId("open-associated-fruit")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Repository ↗" })).toHaveCount(0);
+
+  await page.getByTestId("engineering-tab-changes").click();
+  await expect(page.getByTestId("engineering-panel-changes")).toContainText(
+    "No changed-file paths were captured for this Seed.",
+  );
+  await expect(page.getByTestId("seed-diff-unavailable")).toHaveText(
+    "Unified diff evidence was not captured.",
+  );
+  await page.getByTestId("engineering-tab-logs").click();
+  await expect(page.getByTestId("seed-logs-unavailable")).toHaveText(
+    "Seed log evidence was not captured.",
+  );
+  await page.getByTestId("engineering-tab-verification").click();
+  await expect(page.getByTestId("engineering-panel-verification")).toContainText(
+    "No per-iteration verification diagnostics were recorded.",
+  );
 });
 
 test.describe("Command Center onboarding", () => {
@@ -946,7 +1215,7 @@ test.describe("Greenhouse application shell", () => {
     await openWorkPage(page);
     const activeContext = await page.locator(".chat-head .mono").textContent();
     await page.locator(".session-run-row").click();
-    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Engineering output review" })).toBeVisible();
 
     await openFruitPage(page);
     await expect(page.getByTestId("lifecycle-fruit-row")).toBeVisible();
@@ -954,7 +1223,7 @@ test.describe("Greenhouse application shell", () => {
     await openHomePage(page);
     await openWorkPage(page);
 
-    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Engineering output review" })).toBeVisible();
     await expect(page.locator(".chat-head .mono")).toHaveText(activeContext ?? "");
     expect(lifecycleReads).toBe(1);
     expect(fruitReads).toBe(0);
@@ -1101,10 +1370,11 @@ test.describe("Command Center sprout-run observation", () => {
     await completeOnboarding(page, testApiKey);
     await openWorkPage(page);
 
-    await page.locator(".run-row").click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    await page.locator(".session-run-row").click();
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer).toBeVisible();
     await expect(drawer.getByTestId("run-observation")).toBeVisible();
+    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByText("Withered: provider authentication rejected")).toBeVisible();
     await expect(drawer.getByText("Failure category", { exact: true })).toBeVisible();
     await expect(drawer.getByText("provider authentication rejected", { exact: true })).toBeVisible();
@@ -1153,10 +1423,11 @@ test.describe("Command Center sprout-run observation", () => {
     await mockStemBackend(page, { sessions: [session], sproutRuns: [run] });
     await completeOnboarding(page, testApiKey);
     await openWorkPage(page);
-    await page.locator(".run-row").click();
+    await page.locator(".session-run-row").click();
 
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer).toBeVisible();
+    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByText("Failure category", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Failure stage", { exact: true })).toHaveCount(0);
     await expect(drawer.getByText("Diagnostic code", { exact: true })).toHaveCount(0);
@@ -1219,12 +1490,14 @@ test.describe("Command Center sprout-run observation", () => {
     await completeOnboarding(page, testApiKey);
     await openWorkPage(page);
 
-    await page.locator(".run-row").click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    await page.locator(".session-run-row").click();
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
+    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByText("Matured: matured")).toBeVisible();
     await expect(drawer.getByText("complete", { exact: true })).toBeVisible();
     await expect(drawer.getByTestId("run-observation").getByText("docs/GUIDE.md")).toBeVisible();
     await expect(drawer.getByText("add a clarifying sentence to the guide")).toBeVisible();
+    await drawer.getByTestId("run-tool-activity").locator("summary").click();
     await expect(drawer.getByText("readFile", { exact: true })).toBeVisible();
     await expect(drawer.getByText("writeFile", { exact: true })).toBeVisible();
     await expect(drawer.getByTestId("run-tool-activity").getByText("success").first()).toBeVisible();
@@ -1267,8 +1540,8 @@ test.describe("Command Center sprout-run observation", () => {
     await completeOnboarding(page, testApiKey);
     await openWorkPage(page);
 
-    await page.locator(".run-row").click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    await page.locator(".session-run-row").click();
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     
     // UI proves no `.whisper` reasoning presentation exists
     await expect(drawer.locator(".whisper")).toHaveCount(0);
@@ -1401,7 +1674,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
         name: "Open Sprout run transcript for run-mcp in Phytomer e2e-mcp",
       })
       .click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.locator("h2")).toHaveText("run-mcp");
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
@@ -1574,7 +1847,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
 
     const release = backend.holdEvents(active.sessionId);
     await runRow.click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "loading",
@@ -1624,7 +1897,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
         name: "Open Sprout run transcript for evidence-run in Phytomer e2e-evidence-mcp",
       })
       .click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "loading",
@@ -1663,7 +1936,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
         name: "Open Sprout run transcript for error-run in Phytomer e2e-error-run",
       })
       .click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "error",
@@ -1761,13 +2034,13 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       "loading",
     );
     await page.getByRole("button", { name: "✕ close" }).click();
-    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Engineering output review" })).toHaveCount(0);
 
     release();
     await expect
       .poll(() => backend.completedEventReads().filter((id) => id === background.sessionId).length)
       .toBe(1);
-    await expect(page.getByRole("dialog", { name: "Sprout run detail" })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Engineering output review" })).toHaveCount(0);
   });
 
   test("re-hydrates recent run discovery after the EventBus reconnects", async ({ page }) => {
@@ -1866,7 +2139,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     await expect(runRow).toHaveCount(1);
     const release = backend.holdEvents(cached.sessionId);
     await runRow.click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "loading",
@@ -2320,7 +2593,7 @@ test.describe("Canonical Seed workbench", () => {
       "Host execution bypasses Terrarium isolation.",
     );
     await page.locator(".runs .run-row").click();
-    const drawer = page.getByRole("dialog", { name: "Sprout run detail" });
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(drawer.getByTestId("run-terrarium-provider")).toContainText("Docker");
     await expect(drawer.getByTestId("run-terrarium-provider")).not.toContainText(
       "bypasses Terrarium isolation",
@@ -2351,7 +2624,7 @@ test.describe("Canonical Seed workbench", () => {
     await expect(page.getByTestId("terrarium-provider")).not.toContainText("Docker");
     await page.locator(".runs .run-row").click();
     await expect(
-      page.getByRole("dialog", { name: "Sprout run detail" }).getByTestId("run-terrarium-provider"),
+      page.getByRole("dialog", { name: "Engineering output review" }).getByTestId("run-terrarium-provider"),
     ).toContainText("Unknown");
   });
 
