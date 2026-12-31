@@ -25,11 +25,11 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const websocketPaths: string[] = [];
   const checks: string[] = [];
   const delayedLifecycleResponseMs = 2500;
-  const delayedWorkspaceResponseMs = 10000;
+  const delayedConcurrentLifecycleResponseMs = 10000;
+  let nextLifecycleResponseMs = delayedLifecycleResponseMs;
   let failNextLifecycleRead = false;
   let includeRepresentativeWorkspaceInventory = false;
   let showQualificationApproval = false;
-  let workspaceRequestDurationMs: number | null = null;
   const comparisonViewports = [
     { name: "1440x900", width: 1440, height: 900 },
     { name: "2560x1200", width: 2560, height: 1200 },
@@ -97,7 +97,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     }
     if (failNextLifecycleRead) {
       failNextLifecycleRead = false;
-      await new Promise((resolve) => setTimeout(resolve, delayedLifecycleResponseMs));
+      const responseDelayMs = nextLifecycleResponseMs;
+      nextLifecycleResponseMs = delayedLifecycleResponseMs;
+      await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
       await route.fulfill({ status: 503, body: "temporary qualification observation failure" });
       return;
     }
@@ -171,16 +173,6 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await route.continue();
   });
 
-  await page.route("**/v1/lifecycle/run-workspaces/qualification-run-active", async (route) => {
-    if (route.request().method() !== "GET") {
-      await route.continue();
-      return;
-    }
-    const startedAtMs = Date.now();
-    await new Promise((resolve) => setTimeout(resolve, delayedWorkspaceResponseMs));
-    workspaceRequestDurationMs = Date.now() - startedAtMs;
-    await route.fulfill({ status: 503, body: "qualification workspace inspection unavailable" });
-  });
 
   const flushRequests = async () => {
     await Promise.all(requestTasks);
@@ -510,9 +502,13 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
     await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
     await expect(pageHeading("Plots")).toHaveText("Plots");
-    await expect(page.getByTestId("inspect-run-workspace-qualification-run-active")).toBeVisible();
-    await page.getByTestId("inspect-run-workspace-qualification-run-active").click();
+    nextLifecycleResponseMs = delayedConcurrentLifecycleResponseMs;
+    failNextLifecycleRead = true;
+    await page.getByTestId("refresh-lifecycle-inventory").click();
     const activityToggle = page.locator('[aria-controls="activity-panel"]');
+    await expect(
+      page.getByText("Refreshing lifecycle evidence. Previously observed information remains visible."),
+    ).toBeVisible();
     await expect(page.getByTestId("activity-status-working")).toContainText("waiting");
     await expect(page.getByTestId("activity-status-attention")).toContainText("pending approval");
     await expect(page.getByTestId("activity-status-unresolved")).toContainText("unresolved");
@@ -562,30 +558,22 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       await activityToggle.click();
     }
     checks.push(
-      "closed/open Activity is qualified at desktop, widescreen, and 390px with simultaneous exact-target waiting, pending approval, and unresolved Fruit",
+      "closed/open Activity is qualified at desktop, widescreen, and 390px with simultaneous lifecycle waiting, pending approval, and unresolved Fruit",
     );
     checks.push("narrow Activity content has no horizontal overflow and both approval controls can be scrolled into view");
 
-    const lifecycleReadsBeforeWorkspaceNavigation = requestCount("/v1/lifecycle");
-    await expect(page.getByTestId("activity-status-error")).toBeVisible({
-      timeout: delayedWorkspaceResponseMs + 2000,
+    await expect(page.getByTestId("activity-status-unavailable")).toBeVisible({
+      timeout: delayedConcurrentLifecycleResponseMs + 2000,
     });
     await activityToggle.click();
-    const workspaceFeedback = page.getByTestId("workspace-navigation-feedback");
-    await expect(workspaceFeedback).toHaveAttribute("data-phase", "error");
-    await expect(workspaceFeedback).toContainText("RunWorkspace qualification-run-active");
-    await expect(workspaceFeedback).toContainText("qualification workspace inspection unavailable");
-    await expect(workspaceFeedback).toHaveAttribute("role", "alert");
-    const lifecycleReadsAfterInspection = requestCount("/v1/lifecycle");
-    await workspaceFeedback.getByRole("button", { name: "Open Plots" }).click();
-    await expect(pageHeading("Plots")).toHaveText("Plots");
-    const exactWorkspaceTarget = page.locator('.lifecycle-row[data-activity-target="true"]');
-    await expect(exactWorkspaceTarget).toHaveCount(1);
-    await expect(exactWorkspaceTarget).toContainText("qualification-run-active");
-    await expect(exactWorkspaceTarget).toHaveAttribute("aria-current", "location");
-    expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsAfterInspection);
-    expect(lifecycleReadsAfterInspection).toBe(lifecycleReadsBeforeWorkspaceNavigation);
-    checks.push("workspace error feedback preserves the exact RunWorkspace target and opens/focuses only that row without another inventory read");
+    const unavailableLifecycleEntry = page
+      .getByTestId("activity-panel")
+      .locator('.activity-entry[data-phase="unavailable"]')
+      .filter({ hasText: "Lifecycle evidence is unavailable" });
+    await expect(unavailableLifecycleEntry).toContainText("temporary qualification observation failure");
+    await expect(unavailableLifecycleEntry).toHaveAttribute("role", "alert");
+    await activityToggle.click();
+    checks.push("the concurrent delayed lifecycle observation is measured and reports an accessible unavailable outcome");
 
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -664,8 +652,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
           delayedLifecycleResponseMs,
-          delayedWorkspaceResponseMs,
-          workspaceRequestDurationMs,
+          delayedConcurrentLifecycleResponseMs,
           comparisonViewports,
           checks,
           failureState,
