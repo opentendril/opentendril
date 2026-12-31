@@ -6,6 +6,8 @@ name: Greenhouse Runtime Qualification
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,6 +17,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  greenhouse-playwright:
+    name: Full Greenhouse Playwright regression suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Greenhouse dependencies
+        working-directory: ui
+        run: npm ci
+        timeout-minutes: 10
+
+      - name: Install Chromium runtime
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 10
+
+      - name: Run complete Greenhouse Playwright suite
+        working-directory: ui
+        run: npm run test:e2e
+        timeout-minutes: 25
+
   qualify:
     name: Packaged Greenhouse against disposable Stem
     runs-on: ubuntu-24.04
