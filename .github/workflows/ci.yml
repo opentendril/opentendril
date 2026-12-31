@@ -47,39 +47,39 @@ jobs:
       # The filter decides whether the required gate runs anything at all, so
       # it is tested before it is trusted: a routing mistake fails this job
       # (and with it the gate) instead of quietly selecting no checks.
-      - name: Test the path filter
+      - name: Test CI routing
         shell: bash
-        run: bash scripts/ci-path-filter-test.sh
+        run: |
+          bash scripts/ci-path-filter-test.sh
+          bash scripts/ci-routing-test.sh
 
       - name: Detect required native checks
         id: filter
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_FORCE_FULL_VERIFICATION: ${{ inputs.force_full_verification }}
+          CI_PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
 
-          # Ordinary pull requests keep changed-path routing. Everything else
-          # — push, manual dispatch, and reusable-workflow publication — must
-          # exercise the complete native suite. Publication also passes
-          # force_full_verification so a future path-filter change cannot
-          # silently weaken the release invocation.
-          force_full=false
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            force_full=true
-          fi
-          if [ "${{ inputs.force_full_verification }}" = "true" ]; then
-            force_full=true
-          fi
+          if [ "$CI_EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$CI_PULL_REQUEST_BASE_SHA" ] || [ -z "$CI_PULL_REQUEST_HEAD_SHA" ]; then
+              echo "Pull-request path routing requires both base and head commits."
+              exit 1
+            fi
 
-          if [ "${force_full}" = "true" ]; then
-            echo "sprout-python=true" >> "$GITHUB_OUTPUT"
-            echo "stem-go=true" >> "$GITHUB_OUTPUT"
-            echo "sprout-typescript=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            git diff --name-only \
+              "$CI_PULL_REQUEST_BASE_SHA...$CI_PULL_REQUEST_HEAD_SHA" \
+              | bash scripts/ci-routing.sh \
+                "$CI_EVENT_NAME" \
+                "$CI_FORCE_FULL_VERIFICATION" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/ci-routing.sh \
+              "$CI_EVENT_NAME" \
+              "$CI_FORCE_FULL_VERIFICATION" >> "$GITHUB_OUTPUT"
           fi
-
-          git diff --name-only \
-            ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }} \
-            | bash scripts/ci-path-filter.sh >> "$GITHUB_OUTPUT"
 
   # Audits the Python Sprout's dependencies. Named for what it does: it runs no
   # tests, and "Tendril" is a concept in the reconciled taxonomy, not a thing

@@ -34,7 +34,7 @@ while IFS= read -r path; do
             ;;
 
         # The gate's own definition: re-run everything it can gate on.
-        .github/workflows/ci.yml|scripts/ci-path-filter.sh|scripts/ci-path-filter-test.sh|Makefile)
+        .github/workflows/ci.yml|scripts/ci-path-filter.sh|scripts/ci-path-filter-test.sh|scripts/ci-routing.sh|scripts/ci-routing-test.sh|Makefile)
             sprout_python=true
             stem_go=true
             sprout_typescript=true

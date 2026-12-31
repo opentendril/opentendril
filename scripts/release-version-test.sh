@@ -918,10 +918,12 @@ else
   fail "ci.yml publication mode can force full native verification"
 fi
 
-if grep -F 'github.event_name' "${ci_yml}" | grep -q 'pull_request' &&
-  grep -A30 'Detect required native checks' "${ci_yml}" | grep -q 'sprout-python=true' &&
-  grep -A30 'Detect required native checks' "${ci_yml}" | grep -q 'stem-go=true' &&
-  grep -A30 'Detect required native checks' "${ci_yml}" | grep -q 'sprout-typescript=true'; then
+ci_router="${repo_root}/scripts/ci-routing.sh"
+if grep -Fq 'CI_EVENT_NAME: ${{ github.event_name }}' "${ci_yml}" &&
+  grep -Fq 'CI_FORCE_FULL_VERIFICATION: ${{ inputs.force_full_verification }}' "${ci_yml}" &&
+  grep -Fq 'bash scripts/ci-routing.sh' "${ci_yml}" &&
+  grep -Fq 'if [ "$event_name" != "pull_request" ] || [ "$force_full" = true ]; then' "${ci_router}" &&
+  grep -Fq 'greenhouse-qualification=true' "${ci_router}"; then
   pass "ci.yml ordinary non-PR path still forces complete native checks"
 else
   fail "ci.yml ordinary non-PR path still forces complete native checks"
