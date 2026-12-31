@@ -319,6 +319,12 @@ container, read-only, and does not create that path if it is missing. The
 Greenhouse does not use host networking and does not need
 `host.docker.internal`.
 
+Checkout-based Compose builds are always identified as development builds, even
+when they carry the canonical version and an exact checkout revision. The Help
+identity and OCI build-kind label are derived from the same build arguments.
+Release packaging explicitly selects the release build kind and verifies that
+its version, source revision, and build-kind labels match the release inputs.
+
 ```
    Operator's browser ── single origin, e.g. http://127.0.0.1:4173
          │

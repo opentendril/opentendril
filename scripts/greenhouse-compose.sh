@@ -12,4 +12,5 @@ revision="$(git -C "$repo_root" rev-parse --verify HEAD)"
 
 export OT_VERSION="$version"
 export OT_REVISION="$revision"
+export OT_BUILD_KIND=development
 exec docker compose "$@"

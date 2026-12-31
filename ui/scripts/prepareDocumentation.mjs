@@ -1,3 +1,4 @@
+import { extractMarkdownHeadings } from "./markdown-structure.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -126,15 +127,28 @@ async function prepareDocumentation({ sourceRoot, output }) {
     }
   }
   const revision = sourceRevision(sourceRoot);
-  const development = version.endsWith("+dev") || revision === "development" || !process.env.OT_VERSION;
+  const buildKind = process.env.OT_BUILD_KIND || "development";
+  if (!["development", "release"].includes(buildKind)) {
+    throw new Error("OT_BUILD_KIND must be development or release");
+  }
+  const development = buildKind === "development";
+  if (!development && (!process.env.OT_VERSION?.trim() || revision === "development")) {
+    throw new Error("release documentation identity requires explicit OT_VERSION and a full OT_REVISION");
+  }
+
+  for (const topic of manifest.topics) {
+    const document = documents.find((item) => item.id === topic.documentId);
+    if (!document || !extractMarkdownHeadings(document.markdown).some((heading) => heading.id === topic.section)) {
+      throw new Error(`topic ${topic.id} references a missing Markdown heading: ${topic.section}`);
+    }
+  }
+
   const bundle = {
     schemaVersion: 1,
     version,
     revision,
     development,
-    identity: development
-      ? `OpenTendril ${version} · development build${revision === "development" ? "" : ` · source ${revision.slice(0, 12)}`}`
-      : `OpenTendril ${version} · source ${revision.slice(0, 12)}`,
+    identity: `OpenTendril ${version} · ${buildKind} build${revision === "development" ? "" : ` · source ${revision.slice(0, 12)}`}`,
     documents,
     topics: manifest.topics,
   };

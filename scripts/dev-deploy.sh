@@ -943,12 +943,13 @@ build_greenhouse_image() {
     --tag "$DEV_TAG" \
     --build-arg "OT_VERSION=${version}" \
     --build-arg "OT_REVISION=${sha}" \
+    --build-arg "OT_BUILD_KIND=development" \
     --build-context "root=${stage}/repository" \
     --file "${stage}/Dockerfile" \
     "$stage"
   cleanup_stage
-  metadata=$(rootless_docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "$DEV_TAG")
-  expected="linux/amd64|${version}|${sha}"
+  metadata=$(rootless_docker image inspect --format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "org.opentendril.greenhouse.build-kind"}}' "$DEV_TAG")
+  expected="linux/amd64|${version}|${sha}|development"
   [ "$metadata" = "$expected" ] || fail "Greenhouse image metadata is ${metadata}, expected ${expected}"
   DEV_IMAGE_ID=$(rootless_docker image inspect --format '{{.Id}}' "$DEV_TAG")
   is_sha256 "$DEV_IMAGE_ID" || fail "development image has no immutable sha256 id: ${DEV_IMAGE_ID}"

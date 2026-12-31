@@ -17,8 +17,10 @@
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
 ARG OT_VERSION
 ARG OT_REVISION
+ARG OT_BUILD_KIND=development
 ENV OT_VERSION=${OT_VERSION} \
     OT_REVISION=${OT_REVISION} \
+    OT_BUILD_KIND=${OT_BUILD_KIND} \
     OT_DOCUMENTATION_SOURCE_ROOT=/source
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -38,12 +40,14 @@ FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a8
 
 ARG OT_VERSION
 ARG OT_REVISION
+ARG OT_BUILD_KIND=development
 
 LABEL org.opencontainers.image.title="OpenTendril Greenhouse" \
       org.opencontainers.image.description="OpenTendril web UI (Apache-2.0); base OS packages retain upstream licenses (see /usr/share/licenses/opentendril/CORRESPONDING-SOURCE.txt)" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${OT_VERSION}" \
-      org.opencontainers.image.revision="${OT_REVISION}"
+      org.opencontainers.image.revision="${OT_REVISION}" \
+      org.opentendril.greenhouse.build-kind="${OT_BUILD_KIND}"
 
 # The entrypoint renders /etc/nginx/templates/*.template with envsubst.
 # Restrict substitution to STEM_* so nginx's own $variables are untouched.

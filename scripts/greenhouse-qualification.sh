@@ -227,6 +227,7 @@ python3 -c 'import json,sys; got=set(json.loads(sys.stdin.read())["substrates"])
 
 export OT_VERSION="$(tr -d '[:space:]' <"${repo_root}/VERSION")"
 export OT_REVISION="$(git -C "$repo_root" rev-parse HEAD)"
+export OT_BUILD_KIND=development
 if timeout --kill-after=10s 15m docker compose --profile ui-tcp build ui-tcp >"$work_dir/greenhouse-build.raw" 2>&1; then
   :
 else

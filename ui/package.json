@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "OpenTendril Command Center \u2014 decoupled operator UI for the Go Stem (REST + WebSocket).",
+  "description": "OpenTendril Command Center — decoupled operator UI for the Go Stem (REST + WebSocket).",
   "scripts": {
     "predev": "node scripts/prepareDocumentation.mjs",
     "dev": "vite",
@@ -19,6 +19,8 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.6",
     "zustand": "^4.5.5"
   },
   "devDependencies": {

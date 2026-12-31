@@ -12,6 +12,14 @@ test("Help is available before Stem connection and returns to onboarding", async
   await page.getByRole("button", { name: "Open Help" }).click();
   await expect(page.getByTestId("documentation-library")).toBeVisible();
   await expect(page.getByTestId("documentation-build-identity")).toContainText("OpenTendril");
+  await expect(page.getByTestId("documentation-build-identity")).toContainText("development build");
+
+  const readme = page.getByTestId("documentation-content");
+  await expect(readme.locator("h2#installing")).toBeVisible();
+  await expect(readme.getByRole("heading", { name: "read install.sh, then:", exact: true })).toHaveCount(0);
+  const tableOfContents = page.getByRole("complementary", { name: "On this page" });
+  await tableOfContents.getByRole("button", { name: /Architecture/ }).click();
+  await expect(readme.locator("h2#architecture")).toBeVisible();
 
   const topics = page.getByRole("navigation", { name: "Documentation topics" });
   await topics.getByRole("button", { name: "Using Greenhouse", exact: true }).click();
@@ -47,9 +55,17 @@ test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", a
             markdown: [
               "# Help safety test",
               "",
+              "## Safe `heading`",
+              "",
+              "```bash",
+              "# This code comment is not a heading",
+              "```",
+              "",
               "<script>window.__helpUnsafe = true</script>",
               "",
               "[Unsafe link](javascript:window.__helpUnsafe = true)",
+              "",
+              "[Entity-escaped unsafe](java&#x73;cript:window.__helpUnsafe = true)",
               "",
               "![Remote image](https://example.invalid/pixel.png)",
               "",
@@ -77,9 +93,12 @@ test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", a
   await page.goto("/");
   await page.getByRole("button", { name: "Open Help" }).click();
   await expect(page.getByText("Help safety test", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Safe heading", exact: true })).toHaveAttribute("id", "safe-heading");
+  await expect(page.getByRole("heading", { name: /code comment is not a heading/ })).toHaveCount(0);
   expect(await page.evaluate(() => (window as Window & { __helpUnsafe?: boolean }).__helpUnsafe)).toBeUndefined();
   await expect(page.locator("img")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Unsafe link" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Entity-escaped unsafe" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Untrusted network link" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Repository traversal" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Repository source" })).toHaveAttribute(

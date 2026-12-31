@@ -701,8 +701,8 @@ case "$sub" in
             [ -f "$ROOT/built" ] || die "development image was not built"
             case "$format" in
               '{{.Id}}') cat /tmp/work/dev-id ;;
-              '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}')
-                printf 'linux/amd64|%s|%s\n' "$(tr -d '[:space:]' <"$ROOT/built-version")" "$(tr -d '[:space:]' <"$ROOT/built-revision")"
+              '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "org.opentendril.greenhouse.build-kind"}}')
+                printf 'linux/amd64|%s|%s|%s\n' "$(tr -d '[:space:]' <"$ROOT/built-version")" "$(tr -d '[:space:]' <"$ROOT/built-revision")" "$(tr -d '[:space:]' <"$ROOT/built-kind")"
                 ;;
               *) die "unexpected dev inspect format $format" ;;
             esac
@@ -718,6 +718,7 @@ case "$sub" in
     tag=""
     revision=""
     built_version=""
+    build_kind=""
     file=""
     root_context=""
     while [ "$#" -gt 0 ]; do
@@ -736,6 +737,7 @@ case "$sub" in
           case "$2" in
             OT_REVISION=*) revision=${2#OT_REVISION=} ;;
             OT_VERSION=*) built_version=${2#OT_VERSION=} ;;
+            OT_BUILD_KIND=*) build_kind=${2#OT_BUILD_KIND=} ;;
             *) die "unexpected build arg $2" ;;
           esac
           shift 2
@@ -747,6 +749,7 @@ case "$sub" in
     [ "$tag" = opentendril-greenhouse:dev ] || die "refusing tag $tag"
     [ "$revision" = "$(tr -d '[:space:]' </tmp/work/expected-sha)" ] || die "build revision $revision"
     [ "$built_version" = "$(tr -d '[:space:]' </tmp/work/dev-version)" ] || die "build version $built_version"
+    [ "$build_kind" = development ] || die "build kind $build_kind"
     [ -f "$file" ] || die "missing Dockerfile $file"
     [ -n "$root_context" ] && [ -d "$root_context" ] || die "missing staged documentation build context"
     expected_context_files="$(printf '%s\n' ARCHITECTURE.md CAPABILITIES.md GLOSSARY.md LICENSE NOTICE README.md SYNTHETIC-TAXONOMY.md VERSION docs/GREENHOUSE.md docs/GUIDE-QUICKSTART.md | sort)"
@@ -754,6 +757,7 @@ case "$sub" in
     [ "$actual_context_files" = "$expected_context_files" ] || die "staged context does not contain exactly the approved docs and notices"
     mkdir -p "$ROOT"
     printf '%s\n' "$built_version" >"$ROOT/built-version"
+    printf '%s\n' "$build_kind" >"$ROOT/built-kind"
     if [ "$(tr -d '[:space:]' </tmp/work/mode)" = bad-revision ]; then
       printf '%s\n' "$(tr -d '[:space:]' </tmp/work/old-sha)" >"$ROOT/built-revision"
     else
