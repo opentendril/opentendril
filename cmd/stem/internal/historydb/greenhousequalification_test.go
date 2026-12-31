@@ -92,20 +92,20 @@ func TestWriteGreenhouseQualificationFixture(t *testing.T) {
 			t.Fatalf("verify disposable Substrate commit: %s: %v", strings.TrimSpace(string(output)), err)
 		}
 		seed := SeedRun{
-			Handle:                  "seed-greenhouse-qualification-" + fixture.name,
-			PhytomerID:              phytomer,
-			Substrate:               substrate,
-			Goal:                    "Qualification Fruit " + fixture.name,
-			Status:                  "settled",
-			ExecutionOutcome:        "completed",
-			VerificationOutcome:     "passed",
-			Iterations:              1,
-			Branch:                  branch,
-			Commit:                  commit,
-			FruitRepository:         "local:" + substrate,
-			FruitPublicationState:   FruitPublicationLocalOnly,
-			StartedAt:               fixture.lastSeen,
-			FinishedAt:              fixture.lastSeen,
+			Handle:                "seed-greenhouse-qualification-" + fixture.name,
+			PhytomerID:            phytomer,
+			Substrate:             substrate,
+			Goal:                  "Qualification Fruit " + fixture.name,
+			Status:                "settled",
+			ExecutionOutcome:      "completed",
+			VerificationOutcome:   "passed",
+			Iterations:            1,
+			Branch:                branch,
+			Commit:                commit,
+			FruitRepository:       "local:" + substrate,
+			FruitPublicationState: FruitPublicationLocalOnly,
+			StartedAt:             fixture.lastSeen,
+			FinishedAt:            fixture.lastSeen,
 		}
 		if fixture.name == "alpha" {
 			seed.Diff = diff

@@ -165,7 +165,9 @@ export function FruitResult({
                   type="button"
                   className="btn-quiet"
                   data-testid="open-associated-fruit"
-                  onClick={() => onOpenFruit(match.fruitId)}
+                  onClick={() => {
+                    if (match?.fruitId) onOpenFruit?.(match.fruitId);
+                  }}
                 >
                   Open exact Fruit inventory entry
                 </button>
