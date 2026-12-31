@@ -3576,6 +3576,53 @@ function postsTo(paths: string[], suffix: string): string[] {
   return paths.filter((path) => path.endsWith(suffix));
 }
 
+
+test.describe("Shared Greenhouse navigation and activity", () => {
+  test("uses consistent selected-button navigation for all five views", async ({ page }) => {
+    const backend = await mockStemBackend(page, { sessions: [] });
+    await openGreenhouse(page, backend, { clock: true });
+
+    const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+    const labels = ["Canopy", "Cultivation", "Fruit", "Plots", "Help"];
+    await expect(navigation.getByRole("button")).toHaveCount(labels.length);
+    await expect(navigation.locator(".nav-indicator")).toHaveCount(0);
+
+    for (const label of labels) {
+      const button = navigation.getByRole("button", { name: label, exact: true });
+      await expect(button).toHaveAttribute("title", "Open " + label);
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+    }
+
+    await expect(page.getByTestId("activity-toggle")).toBeVisible();
+  });
+
+  test("keeps pending approvals actionable while navigating between pages", async ({ page }) => {
+    const item = makePending({
+      id: "confirm-shared-activity",
+      pollen: "shared-pollen",
+      operationClass: "git.push",
+      substrate: "opentendril",
+      impact: "publish",
+    });
+    const backend = await mockStemBackend(page, { sessions: [], pending: [item] });
+    await openGreenhouse(page, backend, { clock: true });
+
+    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    const pendingReads = backend.pendingGetStarts();
+    await page.getByTestId("pending-attention").click();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+
+    const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+    await navigation.getByRole("button", { name: "Help", exact: true }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+    await navigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+    expect(backend.pendingGetStarts()).toBe(pendingReads);
+  });
+});
+
 test.describe("Botanist pending confirmations", () => {
   test("an empty pending list creates no attention noise", async ({ page }) => {
     const backend = await mockStemBackend(page, { sessions: [] });

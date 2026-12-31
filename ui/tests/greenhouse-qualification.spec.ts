@@ -24,6 +24,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const requestTasks: Promise<void>[] = [];
   const websocketPaths: string[] = [];
   const checks: string[] = [];
+  const delayedLifecycleResponseMs = 2500;
   const comparisonViewports = [
     { name: "1440x900", width: 1440, height: 900 },
     { name: "2560x1200", width: 2560, height: 1200 },
@@ -314,21 +315,37 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.route("**/v1/lifecycle", async (route) => {
       if (failNextLifecycleRead && route.request().method() === "GET") {
         failNextLifecycleRead = false;
+        await new Promise((resolve) => setTimeout(resolve, delayedLifecycleResponseMs));
         await route.fulfill({ status: 503, body: "temporary qualification observation failure" });
         return;
       }
       await route.continue();
     });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+    await expect(
+      page.getByText("Refreshing lifecycle evidence. Previously observed information remains visible."),
+    ).toBeVisible();
+    await page.getByTestId("activity-toggle").click();
+    await expect(page.getByTestId("activity-panel")).toContainText("Refreshing lifecycle evidence");
+    await page.waitForTimeout(1300);
+    await expect(page.getByTestId("activity-panel")).toContainText("Elapsed 1s");
+    await page.screenshot({
+      path: path.join(evidenceDir, "lifecycle-refresh-waiting-1440.png"),
+      animations: "disabled",
+    });
+    checks.push("a delayed lifecycle refresh shows elapsed waiting feedback while retaining prior information");
     await expect(page.getByTestId("lifecycle-stale-inventory")).toBeVisible();
     await expect(
       page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
     ).toHaveAttribute("data-visibility", "archived");
+    await page.getByTestId("activity-toggle").click();
     await page.screenshot({
       path: path.join(evidenceDir, "stale-evidence.png"),
       fullPage: true,
     });
     checks.push("a later failed observation retains the successful disposition and labels prior evidence stale");
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByTestId("fruit-view-all").click();
 
     const betaRow = page
@@ -357,6 +374,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(abortedDispositionRequests).toBe(1);
 
     await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.screenshot({
       path: path.join(evidenceDir, "indeterminate-navigation-feedback.png"),
@@ -364,6 +382,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     });
     await page.reload();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile", exact: true }).click();
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
@@ -452,6 +471,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           requestCount: requests.length,
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
+          delayedLifecycleResponseMs,
           comparisonViewports,
           checks,
           failureState,
@@ -478,6 +498,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "plots-desktop.png",
             "lifecycle-confirmation.png",
             "stale-evidence.png",
+            "lifecycle-refresh-waiting-1440.png",
             "indeterminate-confirmation.png",
             "indeterminate-navigation-feedback.png",
             "indeterminate-after-reload.png",
