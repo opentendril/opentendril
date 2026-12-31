@@ -132,6 +132,7 @@ try {
   const invalidRelease = runPrepare(repoRoot, path.join(temporaryRoot, "invalid-release.json"), {
     OT_BUILD_KIND: "release",
     OT_VERSION: "0.6.0",
+    GIT_DIR: path.join(temporaryRoot, "source-archive-without-git-metadata"),
   });
   assert.notEqual(invalidRelease.status, 0, "release provenance must fail closed without a full revision");
 
