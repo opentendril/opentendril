@@ -3980,7 +3980,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByTestId("pending-notice")).not.toContainText("Approval recorded");
     await expect(page.getByTestId("pending-error")).toContainText("could not be refreshed");
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-pending");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
   });
 
   test("an ambiguous POST stays failed when a later list changes", async ({ page }) => {
