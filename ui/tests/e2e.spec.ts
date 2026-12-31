@@ -698,23 +698,23 @@ test("reviews captured engineering evidence without changing the active Workbenc
 
   await completeOnboarding(page, testApiKey);
   await openWorkPage(page);
-  await page.getByRole("button", { name: `Open Sprout run ${run.transcript} in Phytomer e2e-engineering-review` }).click();
+  await page.getByTestId("review-completed-seed").click();
   const review = page.getByRole("dialog", { name: "Engineering output review" });
   await expect(review).toBeVisible();
   await expect(page.getByTestId("review-active-context")).toContainText(sessionId);
   const activeWorkbenchContext = await page.locator(".chat-head .mono").textContent();
-  const repositoryLink = page.getByRole("link", { name: "Repository ↗" });
+  const repositoryLink = review.getByRole("link", { name: "Repository ↗" });
   await expect(repositoryLink).toHaveAttribute("href", "https://github.com/example/project");
   await expect(repositoryLink).toHaveAttribute("rel", "noopener noreferrer");
-  await expect(page.getByRole("link", { name: "Branch ↗" })).toHaveAttribute(
+  await expect(review.getByRole("link", { name: "Branch ↗" })).toHaveAttribute(
     "href",
     "https://github.com/example/project/tree/feature/review-output",
   );
-  await expect(page.getByRole("link", { name: "Exact commit ↗" })).toHaveAttribute(
+  await expect(review.getByRole("link", { name: "Exact commit ↗" })).toHaveAttribute(
     "href",
     `https://github.com/example/project/commit/${seedRun.commit}`,
   );
-  await expect(page.getByRole("link", { name: /Open pull request #42/ })).toHaveAttribute(
+  await expect(review.getByRole("link", { name: /Open pull request #42/ })).toHaveAttribute(
     "href",
     "https://github.com/example/project/pull/42",
   );
@@ -974,14 +974,14 @@ test("withholds conflicting Fruit provenance and distinguishes missing evidence 
   await openWorkPage(page);
   await expect(page.getByTestId("review-completed-seed")).toBeVisible();
   await page.getByTestId("review-completed-seed").click();
-  await expect(page.getByTestId("fruit-git-links-note")).toHaveText(
+  await expect(page.getByRole("dialog", { name: "Engineering output review" }).getByTestId("fruit-git-links-note")).toHaveText(
     "Captured Git provenance conflicts; direct links are withheld.",
   );
-  await expect(page.getByTestId("fruit-review-state")).toContainText(
+  await expect(page.getByRole("dialog", { name: "Engineering output review" }).getByTestId("fruit-review-state")).toContainText(
     "Fruit inventory did not return one matching Seed record.",
   );
-  await expect(page.getByTestId("open-associated-fruit")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Repository ↗" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Engineering output review" }).getByTestId("open-associated-fruit")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Engineering output review" }).getByRole("link", { name: "Repository ↗" })).toHaveCount(0);
 
   await page.getByTestId("engineering-tab-changes").click();
   await expect(page.getByTestId("engineering-panel-changes")).toContainText(
@@ -1375,7 +1375,7 @@ test.describe("Command Center sprout-run observation", () => {
     await expect(drawer).toBeVisible();
     await expect(drawer.getByTestId("run-observation")).toBeVisible();
     await drawer.getByTestId("run-observation").locator("summary").click();
-    await expect(drawer.getByText("Withered: provider authentication rejected")).toBeVisible();
+    await expect(drawer.locator(".observation-lead")).toHaveText("Withered: provider authentication rejected");
     await expect(drawer.getByText("Failure category", { exact: true })).toBeVisible();
     await expect(drawer.getByText("provider authentication rejected", { exact: true })).toBeVisible();
     await expect(drawer.getByText("Failure stage", { exact: true })).toBeVisible();
@@ -1493,7 +1493,7 @@ test.describe("Command Center sprout-run observation", () => {
     await page.locator(".session-run-row").click();
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
     await drawer.getByTestId("run-observation").locator("summary").click();
-    await expect(drawer.getByText("Matured: matured")).toBeVisible();
+    await expect(drawer.locator(".observation-lead")).toHaveText("Matured: matured");
     await expect(drawer.getByText("complete", { exact: true })).toBeVisible();
     await expect(drawer.getByTestId("run-observation").getByText("docs/GUIDE.md")).toBeVisible();
     await expect(drawer.getByText("add a clarifying sentence to the guide")).toBeVisible();
@@ -1675,7 +1675,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       })
       .click();
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
-    await expect(drawer.locator("h2")).toHaveText("run-mcp");
+    await expect(drawer.locator("h2")).toHaveText("transcript for run-mcp");
     await expect(drawer.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "ready",
@@ -1944,9 +1944,9 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     await expect(
       drawer.getByText("The Stem could not provide persisted events."),
     ).toBeVisible();
-    await drawer.getByText("Raw Event Pulse and telemetry").click();
-    await expect(drawer.getByText("Persisted observation evidence is unavailable.")).toBeVisible();
-    await expect(drawer.getByText("No persisted events share this run's step id.")).toHaveCount(0);
+    await drawer.getByTestId("engineering-tab-events").click();
+    await expect(drawer.getByText("Persisted event evidence is unavailable.")).toBeVisible();
+    await expect(drawer.getByText("No persisted events share this run's captured step identity.")).toHaveCount(0);
   });
 
   test("prevents an older evidence request from replacing a newer selected run", async ({
@@ -1987,7 +1987,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
         name: "Open Sprout run transcript for second-run in Phytomer e2e-stale-second",
       })
       .click();
-    await expect(page.getByRole("dialog").locator("h2")).toHaveText("second-run");
+    await expect(page.getByRole("dialog").locator("h2")).toHaveText("transcript for second-run");
     await expect
       .poll(() => backend.eventReads().filter((id) => id === second.sessionId).length)
       .toBe(1);
@@ -2001,7 +2001,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
     await expect
       .poll(() => backend.completedEventReads().filter((id) => id === first.sessionId).length)
       .toBe(1);
-    await expect(page.getByRole("dialog").locator("h2")).toHaveText("second-run");
+    await expect(page.getByRole("dialog").locator("h2")).toHaveText("transcript for second-run");
     await expect(page.getByTestId("run-evidence")).toHaveAttribute(
       "data-evidence-state",
       "ready",
@@ -2033,7 +2033,7 @@ test.describe("Command Center cross-Phytomer run discovery", () => {
       "data-evidence-state",
       "loading",
     );
-    await page.getByRole("button", { name: "✕ close" }).click();
+    await page.getByRole("button", { name: "Close review" }).click();
     await expect(page.getByRole("dialog", { name: "Engineering output review" })).toHaveCount(0);
 
     release();
@@ -2594,6 +2594,7 @@ test.describe("Canonical Seed workbench", () => {
     );
     await page.locator(".runs .run-row").click();
     const drawer = page.getByRole("dialog", { name: "Engineering output review" });
+    await drawer.getByTestId("run-observation").locator("summary").click();
     await expect(drawer.getByTestId("run-terrarium-provider")).toContainText("Docker");
     await expect(drawer.getByTestId("run-terrarium-provider")).not.toContainText(
       "bypasses Terrarium isolation",
@@ -2623,9 +2624,9 @@ test.describe("Canonical Seed workbench", () => {
     await expect(page.getByTestId("terrarium-provider-note")).toHaveCount(0);
     await expect(page.getByTestId("terrarium-provider")).not.toContainText("Docker");
     await page.locator(".runs .run-row").click();
-    await expect(
-      page.getByRole("dialog", { name: "Engineering output review" }).getByTestId("run-terrarium-provider"),
-    ).toContainText("Unknown");
+    const drawer = page.getByRole("dialog", { name: "Engineering output review" });
+    await drawer.getByTestId("run-observation").locator("summary").click();
+    await expect(drawer.getByTestId("run-terrarium-provider")).toContainText("Unknown");
   });
 
   test("continues the running Seed and shows a terminal-race rejection without starting another Seed", async ({
