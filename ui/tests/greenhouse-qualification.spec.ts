@@ -24,6 +24,11 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const requestTasks: Promise<void>[] = [];
   const websocketPaths: string[] = [];
   const checks: string[] = [];
+  const comparisonViewports = [
+    { name: "1440x900", width: 1440, height: 900 },
+    { name: "2560x1200", width: 2560, height: 1200 },
+    { name: "390x844", width: 390, height: 844 },
+  ];
   let outcome = "running";
   let failureScreenshotCaptured = false;
   let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
@@ -87,6 +92,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     checks.push("onboarding opens Canopy by default with observed work and a live Stem feed");
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, `canopy-${viewport.name}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole("button", { name: "Help with Canopy" }).click();
     await expect(contextualHelp("canopy")).toBeVisible();
     await expect(contextualHelp("canopy")).toContainText("Learn more: What is Canopy?");
@@ -439,10 +452,12 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           requestCount: requests.length,
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
+          comparisonViewports,
           checks,
           failureState,
           screenshots: [
             "canopy-desktop.png",
+            ...comparisonViewports.map((viewport) => `canopy-${viewport.name}.png`),
             "onboarding-help-desktop.png",
             "contextual-help-desktop.png",
             "documentation-library-desktop.png",
