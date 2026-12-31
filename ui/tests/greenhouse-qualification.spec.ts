@@ -29,6 +29,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   let nextLifecycleResponseMs = delayedLifecycleResponseMs;
   let failNextLifecycleRead = false;
   let includeRepresentativeWorkspaceInventory = true;
+  let deletedQualificationPlot = false;
+  let successfulPlotDeleteCount = 0;
+  let attemptedBlockedPlotDeleteCount = 0;
   let showQualificationApproval = false;
   const comparisonViewports = [
     { name: "1440x900", width: 1440, height: 900 },
@@ -108,7 +111,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       const payload = await response.json();
       payload.sources = [
         { source: "fruit", state: "available", itemCount: 3 },
-        { source: "run-workspace", state: "available", itemCount: 2 },
+        { source: "run-workspace", state: "available", itemCount: deletedQualificationPlot ? 2 : 3 },
         { source: "delegated-workspace", state: "available", itemCount: 2 },
       ];
       payload.runWorkspaces = [
@@ -117,6 +120,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           repository: "/repo/qualification-active",
           path: "/tmp/run-workspaces/qualification-run-active",
           branch: "sprout/qualification-active",
+          createdAt: "2026-12-18T09:30:00Z",
           ownershipState: "matched",
           clean: false,
           cleanKnown: true,
@@ -128,6 +132,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           repository: "/repo/qualification-review",
           path: "/tmp/run-workspaces/qualification-run-review",
           branch: "sprout/qualification-review",
+          createdAt: "2026-12-19T10:45:00Z",
           ownershipState: "matched",
           clean: false,
           cleanKnown: true,
@@ -139,6 +144,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           repository: "/repo/qualification-clean",
           path: "/tmp/run-workspaces/qualification-run-clean",
           branch: "sprout/qualification-clean",
+          createdAt: "2026-12-20T11:15:00Z",
           ownershipState: "matched",
           clean: true,
           cleanKnown: true,
@@ -146,6 +152,11 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           reason: "clean disposable workspace available for explicit Delete qualification",
         },
       ];
+      if (deletedQualificationPlot) {
+        payload.runWorkspaces = payload.runWorkspaces.filter(
+          (item: { allocationRunId?: string }) => item.allocationRunId !== "qualification-run-clean",
+        );
+      }
       payload.delegatedWorkspaces = [
         {
           pollen: "qualification-pollen",
@@ -182,6 +193,85 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       return;
     }
     await route.continue();
+  });
+
+  await page.route("**/v1/lifecycle/run-workspaces/qualification-run-active", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        allocationRunId: "qualification-run-active",
+        repository: "/repo/qualification-active",
+        path: "/tmp/run-workspaces/qualification-run-active",
+        branch: "sprout/qualification-active",
+        createdAt: "2026-12-18T09:30:00Z",
+        head: "1111111111111111111111111111111111111111",
+        headKnown: true,
+        ownershipState: "matched",
+        historyState: "matched",
+        clean: false,
+        cleanKnown: true,
+        uniqueCommits: 1,
+        uniqueCommitsKnown: true,
+        autoReconcileable: false,
+        reason: "uncommitted files must be reviewed before Delete is available",
+      },
+    });
+  });
+
+  await page.route("**/v1/lifecycle/run-workspaces/qualification-run-clean", async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        allocationRunId: "qualification-run-clean",
+        repository: "/repo/qualification-clean",
+        path: "/tmp/run-workspaces/qualification-run-clean",
+        branch: "sprout/qualification-clean",
+        createdAt: "2026-12-20T11:15:00Z",
+        head: "2222222222222222222222222222222222222222",
+        headKnown: true,
+        ownershipState: "matched",
+        historyState: "matched",
+        clean: true,
+        cleanKnown: true,
+        uniqueCommits: 0,
+        uniqueCommitsKnown: true,
+        autoReconcileable: false,
+        reason: "clean disposable workspace eligible for explicit deletion",
+      },
+    });
+  });
+
+  await page.route("**/v1/lifecycle/run-workspaces/qualification-run-clean/abandon", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    successfulPlotDeleteCount += 1;
+    deletedQualificationPlot = true;
+    await route.fulfill({
+      status: 200,
+      json: {
+        report: {
+          allocationRunId: "qualification-run-clean",
+          repository: "/repo/qualification-clean",
+          path: "/tmp/run-workspaces/qualification-run-clean",
+          branch: "sprout/qualification-clean",
+          createdAt: "2026-12-20T11:15:00Z",
+          clean: true,
+          cleanKnown: true,
+          ownershipState: "matched",
+          historyState: "matched",
+          uniqueCommits: 0,
+          uniqueCommitsKnown: true,
+          autoReconcileable: false,
+          reason: "clean disposable workspace eligible for explicit deletion",
+        },
+        workspaceRemoved: true,
+        branchDeleted: false,
+        branchPreserved: true,
+        branchReason: "qualification keeps all Git branches unchanged",
+      },
+    });
   });
 
 
@@ -366,6 +456,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
         path: path.join(evidenceDir, `fruit-${viewport.name}.png`),
         animations: "disabled",
       });
+      if (viewport.width === 390) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      }
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     checks.push("Fruit contextual help opens its canonical review section and returns with inventory unchanged");
@@ -398,6 +491,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
         path: path.join(evidenceDir, `plots-${viewport.name}.png`),
         animations: "disabled",
       });
+      if (viewport.width === 390) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      }
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     checks.push("Plots contextual help opens its canonical retained-workspace section and returns to the same view");
@@ -529,6 +625,50 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
     await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
     await expect(pageHeading("Plots")).toHaveText("Plots");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId("inspect-run-workspace-qualification-run-active").click();
+    const blockedPlotPanel = page.getByTestId("workspace-inspection-panel");
+    await expect(blockedPlotPanel).toContainText("qualification-run-active");
+    await expect(blockedPlotPanel).toContainText("Delete is unavailable because the workspace has uncommitted changes");
+    const blockedDelete = page.getByTestId("begin-delete-workspace");
+    await expect(blockedDelete).toBeDisabled();
+    attemptedBlockedPlotDeleteCount += 1;
+    await page.screenshot({
+      path: path.join(evidenceDir, "plots-delete-blocked-1440x900.png"),
+      animations: "disabled",
+    });
+    expect(requestCount("/v1/lifecycle/run-workspaces/qualification-run-active/abandon", "POST")).toBe(0);
+    await blockedPlotPanel.getByRole("button", { name: "Close Plot details" }).click();
+    await expect(blockedPlotPanel).toHaveCount(0);
+    await expect(page.getByTestId("inspect-run-workspace-qualification-run-active")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await page.getByTestId("inspect-run-workspace-qualification-run-clean").click();
+    const cleanPlotPanel = page.getByTestId("workspace-inspection-panel");
+    await expect(cleanPlotPanel).toContainText("qualification-run-clean");
+    await expect(cleanPlotPanel.getByTestId("begin-delete-workspace")).toBeEnabled();
+    await cleanPlotPanel.getByTestId("begin-delete-workspace").click();
+    await expect(page.getByTestId("workspace-confirm-checkbox")).toBeVisible();
+    await page.getByTestId("workspace-confirm-checkbox").check();
+    await page.screenshot({
+      path: path.join(evidenceDir, "plots-delete-confirmation-1440x900.png"),
+      animations: "disabled",
+    });
+    await page.getByTestId("confirm-abandon-workspace").click();
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("worktree removed");
+    await expect(page.getByTestId("workspace-action-notice")).toContainText("branch preserved");
+    await expect(page.getByTestId("inspect-run-workspace-qualification-run-clean")).toHaveCount(0);
+    await page.screenshot({
+      path: path.join(evidenceDir, "plots-delete-complete-1440x900.png"),
+      animations: "disabled",
+    });
+    expect(successfulPlotDeleteCount).toBe(1);
+    expect(requestCount("/v1/lifecycle/run-workspaces/qualification-run-clean/abandon", "POST")).toBe(1);
+    checks.push("the clean disposable Plot can be deleted only after exact-target confirmation while Fruit and branch retention are reported");
+    checks.push("the dirty Plot Delete remains disabled and sends no mutation request");
+
     nextLifecycleResponseMs = delayedConcurrentLifecycleResponseMs;
     failNextLifecycleRead = true;
     await page.getByTestId("refresh-lifecycle-inventory").click();
@@ -681,6 +821,40 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           delayedLifecycleResponseMs,
           delayedConcurrentLifecycleResponseMs,
           comparisonViewports,
+          operationEvidence: {
+            successful: [
+              {
+                operation: "Archive exact Fruit",
+                requests: requests.filter(
+                  (request) => request.method === "POST" && request.path.startsWith("/v1/lifecycle/fruit/") && request.status === 200,
+                ),
+              },
+              {
+                operation: "Delete clean disposable Plot",
+                attemptedCount: successfulPlotDeleteCount,
+                requests: requests.filter(
+                  (request) => request.path === "/v1/lifecycle/run-workspaces/qualification-run-clean/abandon",
+                ),
+              },
+            ],
+            blocked: [
+              {
+                operation: "Delete dirty disposable Plot",
+                attemptedCount: attemptedBlockedPlotDeleteCount,
+                buttonDisabled: true,
+                mutationRequestCount: requestCount(
+                  "/v1/lifecycle/run-workspaces/qualification-run-active/abandon",
+                  "POST",
+                ),
+              },
+            ],
+            delayed: requests.filter(
+              (request) => request.path === "/v1/lifecycle" && request.status === 503,
+            ),
+            indeterminate: requests.filter(
+              (request) => request.method === "POST" && request.path.startsWith("/v1/lifecycle/fruit/") && request.failed,
+            ),
+          },
           checks,
           failureState,
           screenshots: [
@@ -706,6 +880,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "plots-documentation-desktop.png",
             "plots-desktop.png",
             ...comparisonViewports.map((viewport) => `plots-${viewport.name}.png`),
+            "plots-delete-blocked-1440x900.png",
+            "plots-delete-confirmation-1440x900.png",
+            "plots-delete-complete-1440x900.png",
             "lifecycle-confirmation.png",
             "stale-evidence.png",
             "lifecycle-refresh-waiting-1440.png",

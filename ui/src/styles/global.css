@@ -1892,17 +1892,19 @@ input, textarea, select { font: inherit; }
 }
 
 .lifecycle-section-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
 }
 
 .lifecycle-section {
   min-width: 0;
-  padding: 17px;
-  border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  background: #121d15;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .lifecycle-section-heading {
@@ -1910,7 +1912,9 @@ input, textarea, select { font: inherit; }
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--glass-border);
 }
 
 .lifecycle-section-heading h2 {
@@ -1930,29 +1934,100 @@ input, textarea, select { font: inherit; }
 .lifecycle-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
+  width: 100%;
 }
 
 .lifecycle-list > p {
   margin: 0;
-  padding: 11px 12px;
-  border-radius: 9px;
-  background: #18241a;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--glass-border);
+  border-radius: 0;
+  background: transparent;
   color: var(--ink-mute);
   line-height: 1.5;
 }
 
 .lifecycle-list > .lifecycle-unavailable {
   color: #eea18d;
-  background: #271913;
+  background: transparent;
 }
 
 .lifecycle-row {
+  width: 100%;
   gap: 12px;
   margin: 0;
-  padding: 15px;
-  border-radius: 11px;
-  background: #17231a;
+  padding: 16px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--glass-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.plot-row {
+  align-items: stretch;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plot-row:hover,
+.plot-row-selected {
+  background: rgba(47, 89, 55, 0.18);
+}
+
+.plot-row-selected {
+  box-shadow: inset 3px 0 0 var(--chlorophyll);
+  padding-left: 13px;
+}
+
+.plot-row-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plot-row-heading strong {
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.plot-row-heading > span {
+  flex: none;
+  color: var(--sap);
+  font-size: 11px;
+}
+
+.plot-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 18px;
+  width: 100%;
+}
+
+.plot-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plot-fact > span:first-child {
+  color: var(--ink-faint);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.plot-fact > span:last-child {
+  color: var(--ink-mute);
+  font-size: 12px;
 }
 
 .lifecycle-row-summary {
@@ -2006,6 +2081,31 @@ input, textarea, select { font: inherit; }
   line-height: 1.5;
 }
 
+.fruit-timeline,
+.fruit-git-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 16px;
+  min-width: 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fruit-git-links a {
+  color: var(--sap);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.lifecycle-link-note {
+  color: var(--ink-faint);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .lifecycle-technical {
   padding-top: 10px;
   border-top: 1px solid var(--glass-border);
@@ -2032,9 +2132,67 @@ input, textarea, select { font: inherit; }
 }
 
 .lifecycle-inspect-panel {
-  padding: 17px;
-  border-radius: 12px;
-  background: #18241a;
+  gap: 12px;
+  padding: 17px 8px;
+  border-top: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--glass-border);
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.lifecycle-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lifecycle-close {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--glass-border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font-size: 23px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lifecycle-freshness {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.workspace-action-confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 0 13px 14px;
+  border-left: 3px solid var(--bloom);
+}
+
+.workspace-action-confirmation h3,
+.workspace-action-confirmation p {
+  margin: 0;
+}
+
+.workspace-action-confirmation h3 {
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.workspace-action-confirmation p {
+  color: var(--ink-mute);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .lifecycle-inspect-panel h2 {
@@ -2358,6 +2516,16 @@ input, textarea, select { font: inherit; }
 
   .lifecycle-row-summary {
     flex-direction: column;
+  }
+
+  .plot-row-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .plot-facts {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .lifecycle-facts {
