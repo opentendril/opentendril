@@ -410,6 +410,7 @@ export function ActivityCenter({
       label: "Pending confirmations are unavailable",
       message: error,
       phase: "unavailable",
+      detailTestId: "pending-error",
     });
   }
   if (notice) {
