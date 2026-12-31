@@ -894,7 +894,7 @@ test("reviews a completed Seed directly and a different Phytomer without changin
     "Unified diff evidence was not captured.",
   );
   await page.getByTestId("engineering-tab-logs").click();
-  await expect(page.getByTestId("seed-logs-unavailable")).toHaveText(
+  await expect(page.getByTestId("engineering-panel-logs").getByTestId("seed-logs-unavailable")).toHaveText(
     "Seed log evidence was not captured.",
   );
 
@@ -991,7 +991,7 @@ test("withholds conflicting Fruit provenance and distinguishes missing evidence 
     "Unified diff evidence was not captured.",
   );
   await page.getByTestId("engineering-tab-logs").click();
-  await expect(page.getByTestId("seed-logs-unavailable")).toHaveText(
+  await expect(page.getByTestId("engineering-panel-logs").getByTestId("seed-logs-unavailable")).toHaveText(
     "Seed log evidence was not captured.",
   );
   await page.getByTestId("engineering-tab-verification").click();
@@ -1385,8 +1385,9 @@ test.describe("Command Center sprout-run observation", () => {
     await expect(drawer.getByText("openrouter", { exact: true })).toBeVisible();
     await expect(drawer.getByTestId("run-observation").getByText("attempted", { exact: true })).toBeVisible();
     await expect(drawer.getByText("HTTP 401 / User not found")).toBeVisible();
-    await expect(drawer.getByText("Fruit", { exact: true })).toBeVisible();
-    await expect(drawer.getByText("none", { exact: true })).toBeVisible();
+    await expect(drawer.getByTestId("seed-result-unavailable")).toContainText(
+      "Git provenance and Seed-level verification are not inferred.",
+    );
     await expect(drawer.getByText("investigate the withered run")).toBeVisible();
     await expect(drawer.getByTestId("run-tool-activity")).toBeVisible();
 
