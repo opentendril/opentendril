@@ -67,47 +67,128 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByRole("heading", { name: /OpenTendril.*Command Center/ })).toBeVisible();
     await page.getByLabel("Botanist key").fill(apiKey || "");
     await page.getByRole("button", { name: "Take root" }).click();
-    await expect(pageHeading("Home")).toHaveText("Home");
+    await expect(pageHeading("Canopy")).toHaveText("Canopy");
     await expect(page.getByText("Qualification Fruit alpha", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Live feed ready", { exact: true })).toBeVisible();
     await page.screenshot({
-      path: path.join(evidenceDir, "home-desktop.png"),
+      path: path.join(evidenceDir, "canopy-desktop.png"),
       fullPage: true,
     });
-    checks.push("onboarding opens Home by default with observed work and a live Stem feed");
+    checks.push("onboarding opens Canopy by default with observed work and a live Stem feed");
 
     const primaryNavigation = page.getByRole("navigation", { name: "Primary navigation" });
-    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(pageHeading("Work")).toHaveText("Work");
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await expect(page.getByTestId("phytomer-label")).toHaveCount(2);
-    await expect(
-      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-alpha"]'),
-    ).toHaveCount(1);
-    await expect(
-      page.getByLabel("Substrate").locator('option[value="greenhouse-qualification-beta"]'),
-    ).toHaveCount(1);
     const alphaPhytomerCard = page.locator(
       '.session-group[aria-label="Phytomer greenhouse-qualification-alpha"] .session-card',
     );
+    const betaPhytomerCard = page.locator(
+      '.session-group[aria-label="Phytomer greenhouse-qualification-beta"] .session-card',
+    );
     await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    await expect(alphaPhytomerCard.locator(".substrate-chip")).toHaveText(
+      "greenhouse-qualification-alpha",
+    );
+    await expect(betaPhytomerCard.locator(".substrate-chip")).toHaveText(
+      "greenhouse-qualification-beta",
+    );
     await page.screenshot({
-      path: path.join(evidenceDir, "work-desktop.png"),
+      path: path.join(evidenceDir, "cultivation-desktop.png"),
       fullPage: true,
     });
-    checks.push("Work retains both observed Phytomers and both non-empty disposable Substrates");
+    checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
+
+    await expect(page.getByTestId("review-completed-seed")).toBeVisible();
+    await page.getByTestId("review-completed-seed").click();
+    const review = page.getByRole("dialog", { name: "Engineering output review" });
+    await expect(review).toBeVisible();
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    await expect(page.getByTestId("review-active-context")).toContainText("Qualification Fruit alpha");
+    await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-summary-desktop.png"), fullPage: true });
+    checks.push("historical alpha review presents captured Seed facts while active Workbench context remains unchanged");
+
+    await flushRequests();
+    const evidenceRequestsBeforeTabs = requests.length;
+    await page.getByTestId("engineering-tab-changes").click();
+    await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
+    await expect(page.getByTestId("engineering-panel-changes")).toContainText("diff --git");
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-changes-desktop.png"), fullPage: true });
+    await page.getByTestId("engineering-tab-logs").click();
+    await expect(page.getByTestId("captured-logs")).toContainText("git show --check");
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-logs-desktop.png"), fullPage: true });
+    await page.getByTestId("engineering-tab-events").click();
+    await expect(page.getByTestId("captured-events")).toContainText("README.md");
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-events-desktop.png"), fullPage: true });
+    await page.getByTestId("engineering-tab-verification").click();
+    await expect(page.getByTestId("engineering-panel-verification")).toContainText("passed");
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-verification-desktop.png"), fullPage: true });
+    await flushRequests();
+    expect(requests.length).toBe(evidenceRequestsBeforeTabs);
+    checks.push("Summary, Changes, Logs, Events, and Verification use captured evidence with no requests from tab changes");
+
+    await page.getByTestId("engineering-tab-summary").click();
+    await page.getByTestId("open-associated-fruit").click();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
+    const exactAlphaSeedFruit = page
+      .getByTestId("lifecycle-fruit-row")
+      .filter({ hasText: "seed-greenhouse-qualification-alpha" });
+    await expect(exactAlphaSeedFruit).toHaveAttribute("data-focused", "true");
+    await page.screenshot({ path: path.join(evidenceDir, "seed-fruit-navigation-desktop.png"), fullPage: true });
+    checks.push("completed Seed opens its exact captured Fruit inventory entry");
+
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
+    await page
+      .getByRole("button", { name: "Review Seed output for Phytomer greenhouse-qualification-beta" })
+      .click();
+    const historicalReview = page.getByRole("dialog", { name: "Engineering output review" });
+    await expect(historicalReview).toBeVisible();
+    await expect(page.getByTestId("seed-review-goal")).toHaveText("Qualification Fruit beta");
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    await expect(alphaPhytomerCard).toHaveClass(/session-card active/);
+    await page.screenshot({
+      path: path.join(evidenceDir, "engineering-historical-beta-desktop.png"),
+      fullPage: true,
+    });
+    await page.getByTestId("engineering-tab-changes").click();
+    await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
+    await expect(page.getByTestId("seed-diff-unavailable")).toBeVisible();
+    await page.getByTestId("engineering-tab-logs").click();
+    await expect(page.getByTestId("seed-logs-unavailable")).toBeVisible();
+    await flushRequests();
+    const historicalEvidenceRequestsBeforeTabs = requests.length;
+    for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
+      await page.getByTestId(`engineering-tab-${tab}`).click();
+    }
+    await flushRequests();
+    expect(requests.length).toBe(historicalEvidenceRequestsBeforeTabs);
+    await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
+    checks.push("historical beta Seed review is hydrated across Phytomers without retargeting the active Workbench; missing diff and logs stay explicit");
+    checks.push("switching any engineering evidence tab issues zero additional evidence requests");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId("review-active-context")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: path.join(evidenceDir, "engineering-review-narrow.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to Workbench and Garden" }).click();
+    await expect(page.locator(".garden")).toBeVisible();
+    checks.push("narrow review preserves active context and returns to the supporting Garden without changing the Phytomer");
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
-    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     await page.screenshot({
       path: path.join(evidenceDir, "fruit-desktop.png"),
       fullPage: true,
     });
 
-    await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
-    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
+    await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
+    await expect(pageHeading("Plots")).toHaveText("Plots");
     await page.screenshot({
-      path: path.join(evidenceDir, "workspaces-desktop.png"),
+      path: path.join(evidenceDir, "plots-desktop.png"),
       fullPage: true,
     });
     await flushRequests();
@@ -115,14 +196,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     const fruitReadsBeforeNavigation = requestCount("/v1/fruit");
     expect(lifecycleReadsBeforeNavigation).toBe(1);
 
-    await primaryNavigation.getByRole("button", { name: "Home", exact: true }).click();
-    await expect(pageHeading("Home")).toHaveText("Home");
-    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(pageHeading("Work")).toHaveText("Work");
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await expect(pageHeading("Canopy")).toHaveText("Canopy");
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
-    await primaryNavigation.getByRole("button", { name: "Workspaces", exact: true }).click();
-    await expect(pageHeading("Workspaces")).toHaveText("Workspaces");
+    await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
+    await expect(pageHeading("Plots")).toHaveText("Plots");
     await flushRequests();
     expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeNavigation);
     expect(requestCount("/v1/fruit")).toBe(fruitReadsBeforeNavigation);
@@ -131,7 +212,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("page transitions add no lifecycle or Fruit reads, reconnects, or active-Phytomer changes");
 
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
-    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
     const alphaRow = page
       .getByTestId("lifecycle-fruit-row")
       .filter({ hasText: "sprout-greenhouse-qualification-alpha" });
@@ -147,9 +228,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
-    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (1)");
+    await expect(page.getByTestId("fruit-view-active")).toContainText("Active (3)");
     await expect(page.getByTestId("fruit-view-archived")).toContainText("Archived (1)");
-    await expect(page.getByTestId("fruit-view-all")).toContainText("All (2)");
+    await expect(page.getByTestId("fruit-view-all")).toContainText("All (4)");
     expect(requestCount("/v1/lifecycle/fruit/" + alphaFruitId + "/disposition", "POST")).toBe(1);
     checks.push("exact-target Fruit confirmation records a real disposition and preserves all visibility views");
 
@@ -203,14 +284,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
     expect(abortedDispositionRequests).toBe(1);
 
-    await primaryNavigation.getByRole("button", { name: "Home", exact: true }).click();
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.screenshot({
       path: path.join(evidenceDir, "indeterminate-navigation-feedback.png"),
       fullPage: true,
     });
     await page.reload();
-    await expect(pageHeading("Home")).toHaveText("Home");
+    await expect(pageHeading("Canopy")).toHaveText("Canopy");
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile", exact: true }).click();
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
@@ -223,17 +304,17 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(requestCount("/v1/lifecycle/fruit/" + betaFruitId + "/disposition", "POST")).toBe(1);
     checks.push("an indeterminate disposition remains discoverable and blocks retry across navigation and reload");
 
-    await primaryNavigation.getByRole("button", { name: "Work", exact: true }).click();
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(pageHeading("Work")).toHaveText("Work");
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
     await page.screenshot({
-      path: path.join(evidenceDir, "work-narrow-viewport.png"),
+      path: path.join(evidenceDir, "cultivation-narrow-viewport.png"),
       fullPage: true,
     });
-    checks.push("the Work area remains usable at a narrow viewport without horizontal overflow");
+    checks.push("the Cultivation area remains usable at a narrow viewport without horizontal overflow");
     outcome = "passed";
   } catch (error) {
     outcome = "failed";
@@ -291,16 +372,24 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           checks,
           failureState,
           screenshots: [
-            "home-desktop.png",
-            "work-desktop.png",
+            "canopy-desktop.png",
+            "cultivation-desktop.png",
+            "engineering-summary-desktop.png",
+            "engineering-changes-desktop.png",
+            "engineering-logs-desktop.png",
+            "engineering-events-desktop.png",
+            "engineering-verification-desktop.png",
+            "seed-fruit-navigation-desktop.png",
+            "engineering-historical-beta-desktop.png",
+            "engineering-review-narrow.png",
             "fruit-desktop.png",
-            "workspaces-desktop.png",
+            "plots-desktop.png",
             "lifecycle-confirmation.png",
             "stale-evidence.png",
             "indeterminate-confirmation.png",
             "indeterminate-navigation-feedback.png",
             "indeterminate-after-reload.png",
-            "work-narrow-viewport.png",
+            "cultivation-narrow-viewport.png",
             ...(failureScreenshotCaptured ? ["failure-state.png"] : []),
           ],
         },

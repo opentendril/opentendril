@@ -76,10 +76,12 @@ function fruitExpectedSnapshot(item: FruitInventoryItem): FruitDispositionExpect
 function FruitRow({
   item,
   busy,
+  focused,
   onSelectDisposition,
 }: {
   item: FruitInventoryItem;
   busy: boolean;
+  focused: boolean;
   onSelectDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
 }) {
   const canMutate = Boolean(item.fruitId && item.disposition && item.visibility);
@@ -89,7 +91,9 @@ function FruitRow({
       className="lifecycle-row fruit-row"
       data-testid="lifecycle-fruit-row"
       data-fruit-id={item.fruitId || undefined}
+      data-focused={focused ? "true" : undefined}
       data-visibility={item.visibility || undefined}
+      tabIndex={focused ? -1 : undefined}
     >
       <div className="lifecycle-row-summary">
         <div>
@@ -566,6 +570,7 @@ function SectionRows({
   inventory,
   busy,
   fruitFilter,
+  focusFruitId,
   onSelectFruitDisposition,
   onInspectRun,
   onInspectDelegated,
@@ -574,6 +579,7 @@ function SectionRows({
   inventory: LifecycleInventory | null;
   busy: boolean;
   fruitFilter: FruitVisibilityFilter;
+  focusFruitId: string | null;
   onSelectFruitDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
   onInspectRun: (allocationRunId: string) => void;
   onInspectDelegated: (pollen: string, substrate: string) => void;
@@ -611,6 +617,7 @@ function SectionRows({
         key={item.fruitId || `${item.producerKind}:${item.producerIdentity}:${item.repository}:${item.branch}:${item.commit}`}
         item={item}
         busy={busy}
+        focused={Boolean(item.fruitId && item.fruitId === focusFruitId)}
         onSelectDisposition={onSelectFruitDisposition}
       />
     ));
@@ -660,9 +667,11 @@ function SectionRows({
 export function LifecycleInventory({
   view,
   hidden = false,
+  focusFruitId = null,
 }: {
   view: "fruit" | "workspaces";
   hidden?: boolean;
+  focusFruitId?: string | null;
 }) {
   const inventory = useStem((state) => state.lifecycleInventory);
   const status = useStem((state) => state.lifecycleStatus);
@@ -712,6 +721,19 @@ export function LifecycleInventory({
   const allCount = fruitAvailable ? fruitItems.length : null;
   const pageSections = isFruitPage ? [sections[0]] : [sections[1], sections[2]];
 
+  useEffect(() => {
+    if (focusFruitId && isFruitPage) setFruitFilter("all");
+  }, [focusFruitId, isFruitPage]);
+
+  useEffect(() => {
+    if (!focusFruitId || hidden || !isFruitPage || fruitFilter !== "all") return;
+    const target = Array.from(document.querySelectorAll<HTMLElement>(".fruit-row[data-fruit-id]"))
+      .find((row) => row.dataset.fruitId === focusFruitId);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", behavior: "auto" });
+  }, [focusFruitId, hidden, isFruitPage, fruitFilter, fruitItems]);
+
   return (
     <section
       className="page-host lifecycle-page"
@@ -723,7 +745,7 @@ export function LifecycleInventory({
         <div>
           <p className="page-eyebrow">{isFruitPage ? "Review" : "Retained state"}</p>
           <h1 id={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}>
-            {isFruitPage ? "Fruit" : "Workspaces"}
+            {isFruitPage ? "Fruit" : "Plots"}
           </h1>
           <p>
             {isFruitPage
@@ -912,6 +934,7 @@ export function LifecycleInventory({
                   inventory={inventory}
                   busy={busy || inspecting || fruitBusy}
                   fruitFilter={fruitFilter}
+                  focusFruitId={focusFruitId}
                   onSelectFruitDisposition={(item, action) => {
                     if (!item.fruitId) return;
                     setFruitSelection({

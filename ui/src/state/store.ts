@@ -61,6 +61,12 @@ export const PENDING_CONFIRMATION_REFRESH_MS = 5000;
 
 export type Hydration = "idle" | "hydrating" | "ready" | "error";
 export type EvidenceState = "loading" | "ready" | "error";
+export type SeedReviewPhase = "idle" | "loading" | "ready" | "unavailable" | "error";
+
+export interface SeedReviewStatus {
+  phase: SeedReviewPhase;
+  message?: string;
+}
 
 export interface DrilldownTarget {
   run: SproutRun;
@@ -169,6 +175,8 @@ interface StemStore {
   garden: GardenState;
   ticker: StemEvent[];
   drilldown: DrilldownTarget | null;
+  seedReviewPhytomerId: string | null;
+  seedReviewStatusByPhytomer: Record<string, SeedReviewStatus>;
   configuredSubstrates: string[];
   // False until boot has restored any unresolved Seed retry. New dispatch stays closed.
   dispatchReady: boolean;
@@ -228,6 +236,7 @@ interface StemStore {
   continueSeed: (intent: string) => Promise<void>;
   retryContinuation: () => Promise<void>;
   openDrilldown: (run: SproutRun) => void;
+  openSeedReview: (phytomerId: string) => void;
   closeDrilldown: () => void;
 }
 
@@ -639,6 +648,27 @@ function isSproutLifecycleEvent(type: string): boolean {
 }
 
 export const useStem = create<StemStore>()((set, get) => {
+  const seedReviewWatches = new Map<string, { controller: AbortController; timeoutId: number }>();
+  const seedCollections = new Map<string, Promise<SeedRun | null>>();
+
+  function cancelSeedReviewWatch(phytomerId: string) {
+    const pending = seedReviewWatches.get(phytomerId);
+    if (!pending) return;
+    window.clearTimeout(pending.timeoutId);
+    pending.controller.abort();
+    seedReviewWatches.delete(phytomerId);
+    set((state) => ({
+      seedReviewStatusByPhytomer: {
+        ...state.seedReviewStatusByPhytomer,
+        [phytomerId]: { phase: "idle" },
+      },
+    }));
+  }
+
+  function cancelSeedReviewWatches() {
+    for (const phytomerId of seedReviewWatches.keys()) cancelSeedReviewWatch(phytomerId);
+  }
+
   function foldEvent(event: StemEvent) {
     set((state) => {
       const next: Partial<StemStore> = {
@@ -785,6 +815,38 @@ export const useStem = create<StemStore>()((set, get) => {
     return persistedEvents;
   }
 
+  async function hydrateSeedReviewEvents(phytomerId: string) {
+    const current = get().eventsStatusBySession[phytomerId];
+    if (current === "ready" || current === "loading") return;
+    set((state) => ({
+      eventsStatusBySession: {
+        ...state.eventsStatusBySession,
+        [phytomerId]: "loading",
+      },
+    }));
+    try {
+      const response = await stemApi.events(currentConnection(), phytomerId);
+      const persistedEvents = response.events ?? [];
+      set((state) => ({
+        eventsBySession: {
+          ...state.eventsBySession,
+          [phytomerId]: mergeEventRecords(persistedEvents, state.eventsBySession[phytomerId] ?? []),
+        },
+        eventsStatusBySession: {
+          ...state.eventsStatusBySession,
+          [phytomerId]: "ready",
+        },
+      }));
+    } catch {
+      set((state) => ({
+        eventsStatusBySession: {
+          ...state.eventsStatusBySession,
+          [phytomerId]: "error",
+        },
+      }));
+    }
+  }
+
   function stillWatching(phytomerId: string, controller: AbortController): boolean {
     return watchPhytomerId === phytomerId && watchAbort === controller;
   }
@@ -796,29 +858,41 @@ export const useStem = create<StemStore>()((set, get) => {
     watchInFlight = false;
   }
 
-  async function collectSeedIntoStore(handle: string, phytomerId: string) {
+  async function collectSeedIntoStore(handle: string, phytomerId: string): Promise<SeedRun | null> {
+    const inFlight = seedCollections.get(handle);
+    if (inFlight) return inFlight;
+    const collection = (async (): Promise<SeedRun | null> => {
+      try {
+        const run = await stemApi.collectSeed(currentConnection(), handle);
+        const id = run.phytomerId || phytomerId;
+        set((state) => {
+          const errors = { ...state.seedCollectErrorByPhytomer };
+          delete errors[phytomerId];
+          delete errors[id];
+          return {
+            seedRunByPhytomer: { ...state.seedRunByPhytomer, [id]: run },
+            seedCollectErrorByPhytomer: errors,
+          };
+        });
+        if (seedStatusIsTerminal(run.status)) void loadFruitInventory();
+        return run;
+      } catch (err) {
+        const message =
+          err instanceof StemApiError ? `${err.status}: ${err.message}` : String(err);
+        set((state) => ({
+          seedCollectErrorByPhytomer: {
+            ...state.seedCollectErrorByPhytomer,
+            [phytomerId]: message,
+          },
+        }));
+        return null;
+      }
+    })();
+    seedCollections.set(handle, collection);
     try {
-      const run = await stemApi.collectSeed(currentConnection(), handle);
-      const id = run.phytomerId || phytomerId;
-      set((state) => {
-        const errors = { ...state.seedCollectErrorByPhytomer };
-        delete errors[phytomerId];
-        delete errors[id];
-        return {
-          seedRunByPhytomer: { ...state.seedRunByPhytomer, [id]: run },
-          seedCollectErrorByPhytomer: errors,
-        };
-      });
-      if (seedStatusIsTerminal(run.status)) void loadFruitInventory();
-    } catch (err) {
-      const message =
-        err instanceof StemApiError ? `${err.status}: ${err.message}` : String(err);
-      set((state) => ({
-        seedCollectErrorByPhytomer: {
-          ...state.seedCollectErrorByPhytomer,
-          [phytomerId]: message,
-        },
-      }));
+      return await collection;
+    } finally {
+      if (seedCollections.get(handle) === collection) seedCollections.delete(handle);
     }
   }
 
@@ -1700,6 +1774,8 @@ export const useStem = create<StemStore>()((set, get) => {
     garden: emptyGarden,
     ticker: [],
     drilldown: null,
+    seedReviewPhytomerId: null,
+    seedReviewStatusByPhytomer: {},
     configuredSubstrates: [],
     dispatchReady: false,
     seedDispatch: ambiguousFromStorage() ?? IDLE_DISPATCH,
@@ -1773,6 +1849,7 @@ export const useStem = create<StemStore>()((set, get) => {
     },
 
     shutdown: () => {
+      cancelSeedReviewWatches();
       stopPendingObservation();
       stopWatch();
       socket?.close();
@@ -1790,7 +1867,8 @@ export const useStem = create<StemStore>()((set, get) => {
     selectSession: (sessionId) => {
       window.localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
       drilldownRequestId += 1;
-      set({ activeSessionId: sessionId, drilldown: null });
+      cancelSeedReviewWatches();
+      set({ activeSessionId: sessionId, drilldown: null, seedReviewPhytomerId: null });
       void hydrateSessionData(sessionId);
       ensureWatch(sessionId);
     },
@@ -1861,11 +1939,138 @@ export const useStem = create<StemStore>()((set, get) => {
       await submitContinuation(current.intent, current.idempotencyKey);
     },
 
+    openSeedReview: (phytomerId) => {
+      const id = phytomerId.trim();
+      if (!id) return;
+      if (get().seedReviewStatusByPhytomer[id]?.phase === "loading") {
+        set({ drilldown: null, seedReviewPhytomerId: id });
+        return;
+      }
+      cancelSeedReviewWatches();
+      drilldownRequestId += 1;
+      set({ drilldown: null, seedReviewPhytomerId: id });
+      void hydrateSeedReviewEvents(id);
+
+      const cached = get().seedRunByPhytomer[id];
+      if (cached) {
+        set((state) => ({
+          seedReviewStatusByPhytomer: {
+            ...state.seedReviewStatusByPhytomer,
+            [id]: { phase: "ready" },
+          },
+        }));
+        return;
+      }
+
+      set((state) => ({
+        seedReviewStatusByPhytomer: {
+          ...state.seedReviewStatusByPhytomer,
+          [id]: { phase: "loading" },
+        },
+      }));
+      const observation = get().observationByPhytomer[id];
+      if (observation?.handle) {
+        void collectSeedIntoStore(observation.handle, id).then((run) => {
+          set((state) => ({
+            seedReviewStatusByPhytomer: {
+              ...state.seedReviewStatusByPhytomer,
+              [id]: run
+                ? { phase: "ready" }
+                : {
+                    phase: "error",
+                    message: "The Stem did not provide the captured Seed result.",
+                  },
+            },
+          }));
+        });
+        return;
+      }
+
+      const controller = new AbortController();
+      let receivedObservation = false;
+      let timeoutId = 0;
+      const finish = (status: SeedReviewStatus) => {
+        if (!seedReviewWatches.has(id)) return;
+        window.clearTimeout(timeoutId);
+        seedReviewWatches.delete(id);
+        set((state) => ({
+          seedReviewStatusByPhytomer: {
+            ...state.seedReviewStatusByPhytomer,
+            [id]: status,
+          },
+        }));
+      };
+      timeoutId = window.setTimeout(() => {
+        if (receivedObservation) return;
+        controller.abort();
+        finish({
+          phase: "error",
+          message: "The bounded Seed evidence read did not return an observation.",
+        });
+      }, 10_000);
+      seedReviewWatches.set(id, { controller, timeoutId });
+      void stemApi
+        .watchPhytomer(currentConnection(), id, controller.signal, (observed) => {
+          if (receivedObservation) return;
+          receivedObservation = true;
+          set((state) => ({
+            observationByPhytomer: {
+              ...state.observationByPhytomer,
+              [id]: observed,
+            },
+          }));
+          controller.abort();
+          if (!observed.handle) {
+            finish({
+              phase: "unavailable",
+              message: "The Stem did not report a Seed handle for this Phytomer.",
+            });
+            return;
+          }
+          void collectSeedIntoStore(observed.handle, id).then((run) => {
+            finish(
+              run
+                ? { phase: "ready" }
+                : {
+                    phase: "error",
+                    message: "The Stem did not provide the captured Seed result.",
+                  },
+            );
+          });
+        })
+        .then(() => {
+          if (!receivedObservation) {
+            finish({
+              phase: "unavailable",
+              message: "No Seed observation was reported for this Phytomer.",
+            });
+          }
+        })
+        .catch((err) => {
+          if (receivedObservation || isAbortError(err)) return;
+          if (
+            err instanceof NotSeedWatchError ||
+            (err instanceof StemApiError && err.status === 404)
+          ) {
+            finish({
+              phase: "unavailable",
+              message: "This Phytomer is not Seed-owned; no Seed review evidence is available.",
+            });
+            return;
+          }
+          finish({
+            phase: "error",
+            message: err instanceof Error ? err.message : String(err),
+          });
+        });
+    },
+
     openDrilldown: (run) => {
+      cancelSeedReviewWatches();
       const requestId = ++drilldownRequestId;
       const sessionId = run.sessionId;
       if (!sessionId) {
-        set({ drilldown: { run, events: [], evidenceState: "ready" } });
+        set({ drilldown: { run, events: [], evidenceState: "ready" }, seedReviewPhytomerId: null });
         return;
       }
 
@@ -1879,6 +2084,7 @@ export const useStem = create<StemStore>()((set, get) => {
           [sessionId]: "loading",
         },
         drilldown: { run, events: [], evidenceState: "loading" },
+        seedReviewPhytomerId: null,
       }));
 
       void (async () => {
@@ -1927,8 +2133,9 @@ export const useStem = create<StemStore>()((set, get) => {
     },
 
     closeDrilldown: () => {
+      cancelSeedReviewWatches();
       drilldownRequestId += 1;
-      set({ drilldown: null });
+      set({ drilldown: null, seedReviewPhytomerId: null });
     },
 
     resolvePendingConfirmation: async (id, kind) => {

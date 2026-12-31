@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opentendril/opentendril/cmd/stem/internal/eventbus"
 	"github.com/opentendril/opentendril/cmd/stem/internal/session"
 )
 
@@ -59,14 +60,17 @@ func TestWriteGreenhouseQualificationFixture(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("save disposable Phytomer %s: %v", fixture.name, err)
 		}
+		runID := "sprout-greenhouse-qualification-" + fixture.name
+		stepID := "greenhouse-qualification-" + fixture.name
 		if err := store.RecordSproutRun(ctx, SproutRun{
-			RunID:                 "sprout-greenhouse-qualification-" + fixture.name,
+			RunID:                 runID,
 			SessionID:             phytomer,
-			StepID:                "greenhouse-qualification-" + fixture.name,
+			StepID:                stepID,
 			Origin:                session.OriginCLI,
 			Substrate:             substrate,
 			Transcript:            "Qualification Fruit " + fixture.name,
 			Status:                "matured",
+			Output:                "Disposable qualification Sprout output.",
 			StartedAt:             fixture.lastSeen,
 			FinishedAt:            fixture.lastSeen,
 			FruitRepository:       "local:" + substrate,
@@ -77,6 +81,48 @@ func TestWriteGreenhouseQualificationFixture(t *testing.T) {
 			FruitCreatedAt:        fixture.lastSeen,
 		}); err != nil {
 			t.Fatalf("save disposable Fruit %s: %v", fixture.name, err)
+		}
+
+		changedFiles := strings.Fields(qualificationGitValue(t, fixture.path, "show", "--format=", "--name-only", "HEAD"))
+		if len(changedFiles) == 0 {
+			t.Fatal("disposable qualification Substrate has no captured changed files")
+		}
+		diff := qualificationGitValue(t, fixture.path, "show", "--format=", "--no-ext-diff", "HEAD")
+		if output, err := exec.Command("git", "-C", fixture.path, "show", "--check", "--format=", "HEAD").CombinedOutput(); err != nil {
+			t.Fatalf("verify disposable Substrate commit: %s: %v", strings.TrimSpace(string(output)), err)
+		}
+		seed := SeedRun{
+			Handle:                "seed-greenhouse-qualification-" + fixture.name,
+			PhytomerID:            phytomer,
+			Substrate:             substrate,
+			Goal:                  "Qualification Fruit " + fixture.name,
+			Status:                "settled",
+			ExecutionOutcome:      "completed",
+			VerificationOutcome:   "passed",
+			Iterations:            1,
+			Branch:                branch,
+			Commit:                commit,
+			FruitRepository:       "local:" + substrate,
+			FruitPublicationState: FruitPublicationLocalOnly,
+			StartedAt:             fixture.lastSeen,
+			FinishedAt:            fixture.lastSeen,
+		}
+		if fixture.name == "alpha" {
+			seed.Diff = diff
+			seed.Logs = "Disposable qualification: git show --check --format= HEAD passed."
+			seed.VerificationDiagnostics = []SeedVerificationDiagnostic{{Iteration: 1, Outcome: "passed", TimedOut: false, Message: "git show --check --format= HEAD"}}
+		}
+		if err := store.RecordSeedRun(ctx, seed); err != nil {
+			t.Fatalf("save disposable Seed evidence for %s: %v", fixture.name, err)
+		}
+		if err := store.RecordEvent(ctx, eventbus.Event{
+			Type:      eventbus.EventSproutMatured,
+			Timestamp: fixture.lastSeen,
+			Source:    stepID,
+			SessionID: phytomer,
+			Data:      map[string]interface{}{"filesModified": changedFiles},
+		}); err != nil {
+			t.Fatalf("save disposable changed-file event for %s: %v", fixture.name, err)
 		}
 	}
 }

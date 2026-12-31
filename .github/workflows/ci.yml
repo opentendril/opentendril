@@ -446,6 +446,33 @@ jobs:
         shell: bash
         run: bash scripts/dev-deploy-test.sh
 
+  greenhouse-check-all:
+    name: Greenhouse make check-all
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs:
+      - changes
+    if: ${{ needs.changes.outputs['greenhouse-qualification'] == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          check-latest: true
+          cache-dependency-path: go.sum
+
+      - name: Install bubblewrap
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+        timeout-minutes: 10
+
+      - name: Run make check-all
+        run: make check-all
+
   greenhouse-qualification:
     name: Greenhouse Runtime Qualification
     runs-on: ubuntu-24.04
@@ -521,6 +548,7 @@ jobs:
       - version-contract
       - installer-contract
       - greenhouse-qualification
+      - greenhouse-check-all
     if: ${{ always() }}
     steps:
       - name: Finalize Required Check
@@ -578,6 +606,10 @@ jobs:
           require "greenhouse-qualification" \
             "${{ needs.changes.outputs['greenhouse-qualification'] }}" \
             "${{ needs.greenhouse-qualification.result }}"
+
+          require "greenhouse-check-all" \
+            "${{ needs.changes.outputs['greenhouse-qualification'] }}" \
+            "${{ needs.greenhouse-check-all.result }}"
 
           require "sprout-python" \
             "${{ needs.changes.outputs['sprout-python'] }}" \
