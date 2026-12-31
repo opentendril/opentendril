@@ -28,7 +28,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const delayedConcurrentLifecycleResponseMs = 10000;
   let nextLifecycleResponseMs = delayedLifecycleResponseMs;
   let failNextLifecycleRead = false;
-  let includeRepresentativeWorkspaceInventory = false;
+  let includeRepresentativeWorkspaceInventory = true;
   let showQualificationApproval = false;
   const comparisonViewports = [
     { name: "1440x900", width: 1440, height: 900 },
@@ -133,6 +133,17 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           cleanKnown: true,
           autoReconcileable: false,
           reason: "retained workspace with unresolved evidence",
+        },
+        {
+          allocationRunId: "qualification-run-clean",
+          repository: "/repo/qualification-clean",
+          path: "/tmp/run-workspaces/qualification-run-clean",
+          branch: "sprout/qualification-clean",
+          ownershipState: "matched",
+          clean: true,
+          cleanKnown: true,
+          autoReconcileable: false,
+          reason: "clean disposable workspace available for explicit Delete qualification",
         },
       ];
       payload.delegatedWorkspaces = [
@@ -349,6 +360,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       path: path.join(evidenceDir, "fruit-desktop.png"),
       fullPage: true,
     });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, `fruit-${viewport.name}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
     checks.push("Fruit contextual help opens its canonical review section and returns with inventory unchanged");
 
     await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
@@ -373,6 +392,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       path: path.join(evidenceDir, "plots-desktop.png"),
       fullPage: true,
     });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, `plots-${viewport.name}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
     checks.push("Plots contextual help opens its canonical retained-workspace section and returns to the same view");
     await flushRequests();
     const lifecycleReadsBeforeNavigation = requestCount("/v1/lifecycle");
@@ -674,9 +701,11 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "fruit-contextual-help-desktop.png",
             "fruit-documentation-desktop.png",
             "fruit-desktop.png",
+            ...comparisonViewports.map((viewport) => `fruit-${viewport.name}.png`),
             "plots-contextual-help-desktop.png",
             "plots-documentation-desktop.png",
             "plots-desktop.png",
+            ...comparisonViewports.map((viewport) => `plots-${viewport.name}.png`),
             "lifecycle-confirmation.png",
             "stale-evidence.png",
             "lifecycle-refresh-waiting-1440.png",
