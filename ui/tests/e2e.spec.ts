@@ -4013,7 +4013,7 @@ test.describe("Botanist pending confirmations", () => {
 
     await page.clock.runFor(120_000);
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-open");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     expect(backend.pendingExchanges().some((entry) => entry.method === "POST")).toBe(false);
   });
 
