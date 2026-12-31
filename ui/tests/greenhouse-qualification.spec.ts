@@ -30,7 +30,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const pageHeading = (name: string) =>
     page.getByRole("region", { name, exact: true }).locator("h1");
   const contextualHelp = (topicId: string) =>
-    page.getByTestId("workspaces-page").getByTestId(`context-help-${topicId}`);
+    page.locator(`[data-testid="context-help-${topicId}"]:visible`);
 
   const observeRequest = (request: Request, failed: boolean) => {
     const requestTask = (async () => {
