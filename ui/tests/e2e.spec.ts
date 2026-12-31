@@ -3959,7 +3959,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByTestId("pending-notice")).toContainText("Approval was not recorded");
     await expect(page.getByTestId("pending-notice")).toContainText("authorizer unavailable");
     await expect(page.getByTestId("pending-notice")).not.toContainText("Approval recorded");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-here");
   });
 
