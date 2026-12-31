@@ -3650,7 +3650,7 @@ test.describe("Botanist pending confirmations", () => {
     const backend = await mockStemBackend(page, { sessions: [], pending: [item] });
     await openGreenhouse(page, backend, { clock: true });
 
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await page.getByTestId("pending-attention").click();
     const row = page.getByTestId("pending-confirmation");
     await expect(row.getByTestId("pending-pollen")).toHaveText("cli-pollen");
@@ -3680,7 +3680,7 @@ test.describe("Botanist pending confirmations", () => {
     });
     await openGreenhouse(page, backend, { clock: true });
 
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 2");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 2 pending approval");
     expect(backend.pendingGetStarts()).toBe(1);
     await page.getByTestId("pending-attention").click();
     await expect(page.getByTestId("pending-pollen")).toHaveText(["pollen-a", "pollen-b"]);
@@ -3694,7 +3694,7 @@ test.describe("Botanist pending confirmations", () => {
 
     await expect(page.getByTestId("pending-attention")).toHaveCount(0);
     await page.clock.runFor(5000);
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await expect(page.getByText("EventBus live")).toBeVisible();
     expect(backend.pendingGetStarts()).toBe(before + 1);
     await page.getByTestId("pending-attention").click();
