@@ -888,15 +888,33 @@ install_stem_if_needed() {
 }
 
 stage_greenhouse_context() {
-  local stage=$1
+  local stage=$1 source_path source_parent document_id document_title record extra
   "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "$stage" </dev/null
-  "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/notices" </dev/null
+  "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/repository" </dev/null
+  "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/repository/docs" </dev/null
   "$CP_BIN" -a "${REPO}/ui/Dockerfile" "${REPO}/ui/package.json" "${REPO}/ui/package-lock.json" \
     "${REPO}/ui/tsconfig.json" "${REPO}/ui/vite.config.ts" "${REPO}/ui/index.html" \
     "${REPO}/ui/THIRD-PARTY-NOTICES.txt" "${REPO}/ui/UPSTREAM-OS-LICENSES.txt" \
     "${REPO}/ui/CORRESPONDING-SOURCE.txt" "$stage/"
   "$CP_BIN" -a "${REPO}/ui/src" "${REPO}/ui/nginx" "$stage/"
-  "$CP_BIN" -a "${REPO}/LICENSE" "${REPO}/NOTICE" "${stage}/notices/"
+  "$CP_BIN" -a "${REPO}/ui/documentation-manifest.txt" "${REPO}/ui/scripts" "$stage/"
+  "$CP_BIN" -a "${REPO}/LICENSE" "${REPO}/NOTICE" "${REPO}/VERSION" "${stage}/repository/"
+  while IFS='|' read -r record document_id document_title source_path extra; do
+    [ "$record" = document ] || continue
+    [ -n "$document_id" ] && [ -n "$document_title" ] && [ -n "$source_path" ] && [ -z "${extra:-}" ] ||
+      fail "invalid Greenhouse documentation manifest entry"
+    case "$source_path" in
+      /*|*../*|../*|*/..|..)
+        fail "unsafe Greenhouse documentation path in manifest"
+        ;;
+    esac
+    [ -f "${REPO}/${source_path}" ] || fail "required Greenhouse documentation is missing: ${source_path}"
+    source_parent=${source_path%/*}
+    if [ "$source_parent" != "$source_path" ]; then
+      "$INSTALL_BIN" -d -o "$STEM_USER" -g "$STEM_USER" -m 0755 "${stage}/repository/${source_parent}" </dev/null
+    fi
+    "$CP_BIN" -a "${REPO}/${source_path}" "${stage}/repository/${source_path}"
+  done < "${REPO}/ui/documentation-manifest.txt"
   "$CHOWN_BIN" -R "${STEM_USER}:${STEM_USER}" "$stage"
   "$CHMOD_BIN" -R u+rX "$stage"
   "$CMP_BIN" -s "${REPO}/ui/Dockerfile" "${stage}/Dockerfile" || fail "staged Dockerfile does not match ui/Dockerfile"
@@ -925,7 +943,7 @@ build_greenhouse_image() {
     --tag "$DEV_TAG" \
     --build-arg "OT_VERSION=${version}" \
     --build-arg "OT_REVISION=${sha}" \
-    --build-context "root=${stage}/notices" \
+    --build-context "root=${stage}/repository" \
     --file "${stage}/Dockerfile" \
     "$stage"
   cleanup_stage

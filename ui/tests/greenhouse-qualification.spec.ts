@@ -65,6 +65,16 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   try {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /OpenTendril.*Command Center/ })).toBeVisible();
+    await page.getByRole("button", { name: "Open Help" }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByTestId("documentation-build-identity")).toBeVisible();
+    await page.screenshot({ path: path.join(evidenceDir, "onboarding-help-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to previous view" }).click();
+    await expect(page.getByLabel("Botanist key")).toBeVisible();
+    await flushRequests();
+    expect(requests).toHaveLength(0);
+    checks.push("release-matched bundled Help is available before Stem connection without authentication or lifecycle requests");
+
     await page.getByLabel("Botanist key").fill(apiKey || "");
     await page.getByRole("button", { name: "Take root" }).click();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
@@ -75,6 +85,19 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     checks.push("onboarding opens Canopy by default with observed work and a live Stem feed");
+    await page.getByRole("button", { name: "Help with Canopy" }).click();
+    await expect(page.getByTestId("context-help-canopy")).toBeVisible();
+    await expect(page.getByTestId("context-help-canopy")).toContainText("Learn more: What is Canopy?");
+    await page.screenshot({ path: path.join(evidenceDir, "contextual-help-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Learn more: What is Canopy?" }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Greenhouse.*Command Center UI/ })).toBeVisible();
+    await page.screenshot({ path: path.join(evidenceDir, "documentation-library-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to previous view" }).click();
+    await expect(pageHeading("Canopy")).toHaveText("Canopy");
+    await expect(page.getByTestId("context-help-canopy")).toBeVisible();
+    await page.getByRole("button", { name: "Close contextual help" }).click();
+    checks.push("Canopy inline help opens its canonical section and returns to the unchanged Canopy view");
 
     const primaryNavigation = page.getByRole("navigation", { name: "Primary navigation" });
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
@@ -314,7 +337,18 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       path: path.join(evidenceDir, "cultivation-narrow-viewport.png"),
       fullPage: true,
     });
-    checks.push("the Cultivation area remains usable at a narrow viewport without horizontal overflow");
+    await page.getByRole("button", { name: "Help with Cultivation" }).click();
+    await expect(page.getByTestId("context-help-cultivation")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: path.join(evidenceDir, "contextual-help-narrow.png"), fullPage: true });
+    await page.getByRole("button", { name: /Learn more: How does Cultivation work/ }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: path.join(evidenceDir, "documentation-library-narrow.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to previous view" }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
+    await expect(page.getByTestId("context-help-cultivation")).toBeVisible();
+    checks.push("Cultivation contextual and full Help remain usable at a narrow viewport and return to the same page");
     outcome = "passed";
   } catch (error) {
     outcome = "failed";
@@ -373,6 +407,9 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           failureState,
           screenshots: [
             "canopy-desktop.png",
+            "onboarding-help-desktop.png",
+            "contextual-help-desktop.png",
+            "documentation-library-desktop.png",
             "cultivation-desktop.png",
             "engineering-summary-desktop.png",
             "engineering-changes-desktop.png",
@@ -390,6 +427,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "indeterminate-navigation-feedback.png",
             "indeterminate-after-reload.png",
             "cultivation-narrow-viewport.png",
+            "contextual-help-narrow.png",
+            "documentation-library-narrow.png",
             ...(failureScreenshotCaptured ? ["failure-state.png"] : []),
           ],
         },

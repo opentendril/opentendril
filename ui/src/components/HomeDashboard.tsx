@@ -1,5 +1,6 @@
 import { useStem } from "../state/store";
 import type { SproutRun } from "../lib/types";
+import { ContextHelpButton, ContextualHelpPanel, type DocumentationTarget } from "./DocumentationLibrary";
 
 type HomeDestination = "work" | "fruit" | "workspaces";
 
@@ -118,7 +119,19 @@ function eventLabel(timestamp?: string): string {
   return new Date(parsed).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestination) => void }) {
+export function HomeDashboard({
+  onNavigate,
+  contextualHelpOpen,
+  onContextHelp,
+  onCloseContextHelp,
+  onLearnMore,
+}: {
+  onNavigate: (page: HomeDestination) => void;
+  contextualHelpOpen: boolean;
+  onContextHelp: () => void;
+  onCloseContextHelp: () => void;
+  onLearnMore: (target: DocumentationTarget) => void;
+}) {
   const wsStatus = useStem((state) => state.wsStatus);
   const hydration = useStem((state) => state.hydration);
   const hydrationError = useStem((state) => state.hydrationError);
@@ -174,7 +187,10 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
       <header className="dashboard-welcome">
         <div>
           <p className="page-eyebrow">OpenTendril · operational overview</p>
-          <h1 id="home-title">Canopy</h1>
+          <div className="page-title-row">
+            <h1 id="home-title">Canopy</h1>
+            <ContextHelpButton topic="Canopy" onClick={onContextHelp} />
+          </div>
           <p className="dashboard-lede">
             A current view of the Stem, observed work, reviewable Fruit, and retained workspaces.
           </p>
@@ -202,6 +218,13 @@ export function HomeDashboard({ onNavigate }: { onNavigate: (page: HomeDestinati
           </p>
         </div>
       </header>
+      {contextualHelpOpen ? (
+        <ContextualHelpPanel
+          topicId="canopy"
+          onLearnMore={onLearnMore}
+          onClose={onCloseContextHelp}
+        />
+      ) : null}
 
       {hydration === "error" && hydrationError ? (
         <p className="dashboard-status dashboard-status-error" role="alert">

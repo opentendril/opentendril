@@ -10,6 +10,7 @@ import type {
   LifecycleRunWorkspace,
   LifecycleSourceStatus,
 } from "../lib/types";
+import { ContextHelpButton, ContextualHelpPanel, type DocumentationTarget } from "./DocumentationLibrary";
 
 const sections = [
   { source: "fruit", title: "Fruit", empty: "No Fruit entries were reported." },
@@ -668,10 +669,18 @@ export function LifecycleInventory({
   view,
   hidden = false,
   focusFruitId = null,
+  contextualTopic = null,
+  onContextHelp,
+  onCloseContextHelp,
+  onLearnMore,
 }: {
   view: "fruit" | "workspaces";
   hidden?: boolean;
   focusFruitId?: string | null;
+  contextualTopic?: string | null;
+  onContextHelp: (topicId: string) => void;
+  onCloseContextHelp: () => void;
+  onLearnMore: (target: DocumentationTarget) => void;
 }) {
   const inventory = useStem((state) => state.lifecycleInventory);
   const status = useStem((state) => state.lifecycleStatus);
@@ -744,9 +753,15 @@ export function LifecycleInventory({
       <header className="lifecycle-page-heading">
         <div>
           <p className="page-eyebrow">{isFruitPage ? "Review" : "Retained state"}</p>
-          <h1 id={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}>
-            {isFruitPage ? "Fruit" : "Plots"}
-          </h1>
+          <div className="page-title-row">
+            <h1 id={isFruitPage ? "fruit-page-title" : "workspaces-page-title"}>
+              {isFruitPage ? "Fruit" : "Plots"}
+            </h1>
+            <ContextHelpButton
+              topic={isFruitPage ? "Fruit" : "Plots"}
+              onClick={() => onContextHelp(isFruitPage ? "fruit-review" : "plots")}
+            />
+          </div>
           <p>
             {isFruitPage
               ? "Review the Stem-reported Git state and manage inventory visibility without changing Git."
@@ -762,6 +777,16 @@ export function LifecycleInventory({
           Refresh evidence
         </button>
       </header>
+      {contextualTopic ? (
+        <ContextualHelpPanel
+          topicId={contextualTopic}
+          relatedTopicIds={isFruitPage
+            ? ["fruit-disposition", "unknown-evidence"]
+            : ["run-workspaces", "delegated-workspaces", "unknown-evidence", "workspace-actions"]}
+          onLearnMore={onLearnMore}
+          onClose={onCloseContextHelp}
+        />
+      ) : null}
 
       {status === "idle" ? (
         <p className="lifecycle-status" role="status">

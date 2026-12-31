@@ -719,12 +719,19 @@ case "$sub" in
     revision=""
     built_version=""
     file=""
+    root_context=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --platform) platform=$2; shift 2 ;;
         --tag) tag=$2; shift 2 ;;
         --file) file=$2; shift 2 ;;
-        --build-context) shift 2 ;;
+        --build-context)
+          case "$2" in
+            root=*) root_context=${2#root=} ;;
+            *) die "unexpected named build context $2" ;;
+          esac
+          shift 2
+          ;;
         --build-arg)
           case "$2" in
             OT_REVISION=*) revision=${2#OT_REVISION=} ;;
@@ -741,6 +748,10 @@ case "$sub" in
     [ "$revision" = "$(tr -d '[:space:]' </tmp/work/expected-sha)" ] || die "build revision $revision"
     [ "$built_version" = "$(tr -d '[:space:]' </tmp/work/dev-version)" ] || die "build version $built_version"
     [ -f "$file" ] || die "missing Dockerfile $file"
+    [ -n "$root_context" ] && [ -d "$root_context" ] || die "missing staged documentation build context"
+    expected_context_files="$(printf '%s\n' ARCHITECTURE.md CAPABILITIES.md GLOSSARY.md LICENSE NOTICE README.md SYNTHETIC-TAXONOMY.md VERSION docs/GREENHOUSE.md docs/GUIDE-QUICKSTART.md | sort)"
+    actual_context_files="$(find "$root_context" -type f -printf '%P\n' | sort)"
+    [ "$actual_context_files" = "$expected_context_files" ] || die "staged context does not contain exactly the approved docs and notices"
     mkdir -p "$ROOT"
     printf '%s\n' "$built_version" >"$ROOT/built-version"
     if [ "$(tr -d '[:space:]' </tmp/work/mode)" = bad-revision ]; then

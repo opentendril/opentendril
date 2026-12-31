@@ -1,0 +1,16 @@
+document|about|About OpenTendril|README.md
+document|getting-started|Getting started|docs/GUIDE-QUICKSTART.md
+document|greenhouse|Using Greenhouse|docs/GREENHOUSE.md
+document|terminology|Terminology|GLOSSARY.md
+document|capabilities|Capabilities|CAPABILITIES.md
+document|architecture|Architecture|ARCHITECTURE.md
+document|taxonomy|Synthetic taxonomy|SYNTHETIC-TAXONOMY.md
+topic|canopy|What is Canopy?|about|3-the-greenhouse-command-center-ui
+topic|cultivation|How does Cultivation work?|greenhouse|cultivation
+topic|fruit-review|What does Fruit review show?|greenhouse|fruit-review-state
+topic|fruit-disposition|Fruit disposition and archival|greenhouse|fruit-disposition-and-archival
+topic|plots|What are Plots?|greenhouse|retained-workspaces
+topic|run-workspaces|What are RunWorkspaces?|greenhouse|runworkspaces
+topic|delegated-workspaces|What are delegated workspaces?|greenhouse|delegated-workspaces
+topic|unknown-evidence|Why is evidence unknown or unavailable?|greenhouse|unknown-or-unavailable-evidence
+topic|workspace-actions|How do reconciliation and abandonment work?|greenhouse|workspace-reconciliation-and-abandonment

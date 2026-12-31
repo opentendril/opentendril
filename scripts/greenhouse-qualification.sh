@@ -225,6 +225,8 @@ substrates_payload="$(curl --fail --silent --show-error --max-time 5 \
   "http://127.0.0.1:$stem_port/v1/config/substrates")"
 python3 -c 'import json,sys; got=set(json.loads(sys.stdin.read())["substrates"]); want={"greenhouse-qualification-alpha","greenhouse-qualification-beta"}; assert got == want, "temporary Stem did not load both disposable Substrates"' <<<"$substrates_payload"
 
+export OT_VERSION="$(tr -d '[:space:]' <"${repo_root}/VERSION")"
+export OT_REVISION="$(git -C "$repo_root" rev-parse HEAD)"
 if timeout --kill-after=10s 15m docker compose --profile ui-tcp build ui-tcp >"$work_dir/greenhouse-build.raw" 2>&1; then
   :
 else

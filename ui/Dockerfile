@@ -15,11 +15,19 @@
 
 # ---- Stage 1: build ui/dist ------------------------------------------------
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
+ARG OT_VERSION
+ARG OT_REVISION
+ENV OT_VERSION=${OT_VERSION} \
+    OT_REVISION=${OT_REVISION} \
+    OT_DOCUMENTATION_SOURCE_ROOT=/source
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json vite.config.ts index.html ./
+COPY tsconfig.json vite.config.ts index.html documentation-manifest.txt ./
+COPY scripts ./scripts
 COPY src ./src
+COPY --from=root README.md GLOSSARY.md CAPABILITIES.md ARCHITECTURE.md SYNTHETIC-TAXONOMY.md VERSION /source/
+COPY --from=root docs/GUIDE-QUICKSTART.md docs/GREENHOUSE.md /source/docs/
 RUN npm run build
 
 # ---- Stage 2: unprivileged static server + reverse proxy -------------------

@@ -10,6 +10,9 @@ x-greenhouse: &greenhouse
     context: ui
     additional_contexts:
       root: .
+    args:
+      OT_VERSION: ${OT_VERSION:-}
+      OT_REVISION: ${OT_REVISION:-}
   image: opentendril-ui
   ports:
     - "${UI_BIND:-127.0.0.1}:${UI_PORT:-4173}:8080"

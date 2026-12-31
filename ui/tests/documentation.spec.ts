@@ -1,0 +1,84 @@
+import { expect, test } from "@playwright/test";
+
+test("Help is available before Stem connection and returns to onboarding", async ({ page }) => {
+  const stemRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/health" || path.startsWith("/v1/") || path === "/ws") stemRequests.push(path);
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: /Welcome to the OpenTendril Command Center/ })).toBeVisible();
+  await page.getByRole("button", { name: "Open Help" }).click();
+  await expect(page.getByTestId("documentation-library")).toBeVisible();
+  await expect(page.getByTestId("documentation-build-identity")).toContainText("OpenTendril");
+
+  const topics = page.getByRole("navigation", { name: "Documentation topics" });
+  await topics.getByRole("button", { name: "Using Greenhouse", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Retained workspaces", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Fruit disposition and archival", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Fruit disposition and archival", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Return to previous view" }).click();
+
+  await expect(page.getByRole("heading", { name: /Welcome to the OpenTendril Command Center/ })).toBeVisible();
+  expect(stemRequests).toEqual([]);
+});
+
+test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", async ({ page }) => {
+  const externalRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).origin === "https://example.invalid") externalRequests.push(request.url());
+  });
+  await page.route("**/documentation-manifest.json", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        schemaVersion: 1,
+        version: "test",
+        revision: "development",
+        development: true,
+        identity: "OpenTendril test · development build",
+        documents: [
+          {
+            id: "about",
+            title: "About OpenTendril",
+            path: "README.md",
+            markdown: [
+              "# Help safety test",
+              "",
+              "<script>window.__helpUnsafe = true</script>",
+              "",
+              "[Unsafe link](javascript:window.__helpUnsafe = true)",
+              "",
+              "![Remote image](https://example.invalid/pixel.png)",
+              "",
+              "[Bundled section](docs/GREENHOUSE.md#safe-section)",
+              "",
+              "[Unknown local file](private.md)",
+            ].join("\n"),
+          },
+          {
+            id: "greenhouse",
+            title: "Using Greenhouse",
+            path: "docs/GREENHOUSE.md",
+            markdown: "# Using Greenhouse\n\n## Safe section\n\nThis section is bundled.",
+          },
+        ],
+        topics: [],
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open Help" }).click();
+  await expect(page.getByText("Help safety test", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { __helpUnsafe?: boolean }).__helpUnsafe)).toBeUndefined();
+  await expect(page.locator("img")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Unsafe link" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Unknown local file" })).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Bundled section" }).click();
+  await expect(page.getByRole("heading", { name: "Safe section", exact: true })).toBeVisible();
+  expect(externalRequests).toEqual([]);
+});
