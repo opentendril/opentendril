@@ -2258,7 +2258,7 @@ input, textarea, select { font: inherit; }
 
   .activity-center {
     justify-self: stretch;
-    max-width: 100%;
+    max-width: calc(100vw - 32px);
   }
 
   .activity-controls {
@@ -2275,7 +2275,8 @@ input, textarea, select { font: inherit; }
   .pending-panel {
     left: 0;
     right: auto;
-    width: min(460px, calc(100vw - 16px));
+    width: min(460px, calc(100vw - 32px));
+    box-sizing: border-box;
     max-height: min(70dvh, calc(100dvh - 130px));
   }
 
