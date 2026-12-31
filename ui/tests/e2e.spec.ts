@@ -4286,7 +4286,7 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
 
     await openWorkPage(page);
-    await page.getByRole("button", { name: "Review activity" }).click();
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toHaveAttribute("data-phase", "complete");
     await expect(page.getByTestId("fruit-navigation-feedback")).toContainText("visibility: archived");
     await page.getByRole("button", { name: "Review Fruit" }).click();
@@ -4301,8 +4301,8 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).toContainText("outcome is indeterminate");
 
     await openWorkspacesPage(page);
-    await page.getByRole("button", { name: "Review activity" }).click();
-    await expect(page.getByTestId("fruit-navigation-feedback")).toHaveAttribute("data-phase", "attention");
+    await page.getByTestId("activity-toggle").click();
+    await expect(page.getByTestId("fruit-navigation-feedback")).toHaveAttribute("data-phase", "unresolved");
     await expect(page.getByRole("button", { name: "Open Fruit to reconcile" })).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile" }).click();
     await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
