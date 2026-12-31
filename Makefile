@@ -104,7 +104,7 @@ dev-rollback: ## Restore the preserved release Greenhouse container
 	bash scripts/dev-deploy.sh rollback
 
 test-documentation: ## Validate the Greenhouse documentation manifest and build identity
-	cd ui && npm run test:docs
+	cd ui && npm ci --omit=dev --ignore-scripts && npm run test:docs
 
 test-greenhouse-compose: ## Validate checkout identity passed to the Compose Greenhouse build
 	bash scripts/greenhouse-compose-test.sh
