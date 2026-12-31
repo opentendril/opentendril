@@ -24,6 +24,17 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   const requestTasks: Promise<void>[] = [];
   const websocketPaths: string[] = [];
   const checks: string[] = [];
+  const delayedLifecycleResponseMs = 2500;
+  const delayedConcurrentLifecycleResponseMs = 10000;
+  let nextLifecycleResponseMs = delayedLifecycleResponseMs;
+  let failNextLifecycleRead = false;
+  let includeRepresentativeWorkspaceInventory = false;
+  let showQualificationApproval = false;
+  const comparisonViewports = [
+    { name: "1440x900", width: 1440, height: 900 },
+    { name: "2560x1200", width: 2560, height: 1200 },
+    { name: "390x844", width: 390, height: 844 },
+  ];
   let outcome = "running";
   let failureScreenshotCaptured = false;
   let failureState: { currentNavigation: string | null; headings: string[] } | null = null;
@@ -58,6 +69,111 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     if (socketPath === "/ws") websocketPaths.push(socketPath);
   });
 
+  await page.route("**/v1/delegation/pending", async (route) => {
+    if (route.request().method() !== "GET" || !showQualificationApproval) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      json: [
+        {
+          id: "qualification-approval",
+          pollen: "qualification-pollen",
+          operationClass: "git.push",
+          substrate: "opentendril",
+          impact: "publish one staged branch",
+          createdAt: "2027-01-01T00:00:00Z",
+          expiresAt: "2027-01-02T00:00:00Z",
+        },
+      ],
+    });
+  });
+
+  await page.route("**/v1/lifecycle", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    if (failNextLifecycleRead) {
+      failNextLifecycleRead = false;
+      const responseDelayMs = nextLifecycleResponseMs;
+      nextLifecycleResponseMs = delayedLifecycleResponseMs;
+      await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
+      await route.fulfill({ status: 503, body: "temporary qualification observation failure" });
+      return;
+    }
+    if (includeRepresentativeWorkspaceInventory) {
+      const response = await route.fetch();
+      const payload = await response.json();
+      payload.sources = [
+        { source: "fruit", state: "available", itemCount: 3 },
+        { source: "run-workspace", state: "available", itemCount: 2 },
+        { source: "delegated-workspace", state: "available", itemCount: 2 },
+      ];
+      payload.runWorkspaces = [
+        {
+          allocationRunId: "qualification-run-active",
+          repository: "/repo/qualification-active",
+          path: "/tmp/run-workspaces/qualification-run-active",
+          branch: "sprout/qualification-active",
+          ownershipState: "matched",
+          clean: false,
+          cleanKnown: true,
+          autoReconcileable: false,
+          reason: "retained active workspace",
+        },
+        {
+          allocationRunId: "qualification-run-review",
+          repository: "/repo/qualification-review",
+          path: "/tmp/run-workspaces/qualification-run-review",
+          branch: "sprout/qualification-review",
+          ownershipState: "matched",
+          clean: false,
+          cleanKnown: true,
+          autoReconcileable: false,
+          reason: "retained workspace with unresolved evidence",
+        },
+      ];
+      payload.delegatedWorkspaces = [
+        {
+          pollen: "qualification-pollen",
+          substrate: "docs",
+          repository: "/repo/docs",
+          path: "/tmp/delegated/docs",
+          currentBranch: "sprout/docs",
+          clean: false,
+          cleanKnown: true,
+          fruitState: "unknown",
+          fruitEvidence: "retained",
+          workspaceVerified: true,
+          branchOwned: true,
+          autoReclaimable: false,
+          reason: "retained delegated workspace",
+        },
+        {
+          pollen: "archived-pollen",
+          substrate: "opentendril",
+          repository: "/repo/opentendril",
+          path: "/tmp/delegated/opentendril",
+          currentBranch: "sprout/opentendril",
+          clean: false,
+          cleanKnown: true,
+          fruitState: "unknown",
+          fruitEvidence: "retained",
+          workspaceVerified: true,
+          branchOwned: true,
+          autoReclaimable: false,
+          reason: "second retained delegated workspace",
+        },
+      ];
+      await route.fulfill({ response, json: payload });
+      return;
+    }
+    await route.continue();
+  });
+
+
   const flushRequests = async () => {
     await Promise.all(requestTasks);
   };
@@ -87,6 +203,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       fullPage: true,
     });
     checks.push("onboarding opens Canopy by default with observed work and a live Stem feed");
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, `canopy-${viewport.name}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole("button", { name: "Help with Canopy" }).click();
     await expect(contextualHelp("canopy")).toBeVisible();
     await expect(contextualHelp("canopy")).toContainText("Learn more: What is Canopy?");
@@ -293,29 +417,36 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(requestCount("/v1/lifecycle/fruit/" + alphaFruitId + "/disposition", "POST")).toBe(1);
     checks.push("exact-target Fruit confirmation records a real disposition and preserves all visibility views");
 
-    let failNextLifecycleRead = true;
+    failNextLifecycleRead = true;
     await page.getByTestId("fruit-view-archived").click();
     await expect(
       page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
     ).toHaveAttribute("data-visibility", "archived");
-    await page.route("**/v1/lifecycle", async (route) => {
-      if (failNextLifecycleRead && route.request().method() === "GET") {
-        failNextLifecycleRead = false;
-        await route.fulfill({ status: 503, body: "temporary qualification observation failure" });
-        return;
-      }
-      await route.continue();
-    });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "Refresh evidence", exact: true }).click();
+    await expect(
+      page.getByText("Refreshing lifecycle evidence. Previously observed information remains visible."),
+    ).toBeVisible();
+    await page.getByTestId("activity-toggle").click();
+    await expect(page.getByTestId("activity-panel")).toContainText("Refreshing lifecycle evidence");
+    await page.waitForTimeout(1300);
+    await expect(page.getByTestId("activity-panel")).toContainText("Elapsed 1s");
+    await page.screenshot({
+      path: path.join(evidenceDir, "lifecycle-refresh-waiting-1440.png"),
+      animations: "disabled",
+    });
+    checks.push("a delayed lifecycle refresh shows elapsed waiting feedback while retaining prior information");
     await expect(page.getByTestId("lifecycle-stale-inventory")).toBeVisible();
     await expect(
       page.getByTestId("lifecycle-fruit-row").filter({ hasText: "sprout-greenhouse-qualification-alpha" }),
     ).toHaveAttribute("data-visibility", "archived");
+    await page.getByTestId("activity-toggle").click();
     await page.screenshot({
       path: path.join(evidenceDir, "stale-evidence.png"),
       fullPage: true,
     });
     checks.push("a later failed observation retains the successful disposition and labels prior evidence stale");
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByTestId("fruit-view-all").click();
 
     const betaRow = page
@@ -344,13 +475,18 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(abortedDispositionRequests).toBe(1);
 
     await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.screenshot({
       path: path.join(evidenceDir, "indeterminate-navigation-feedback.png"),
       fullPage: true,
     });
+    showQualificationApproval = true;
+    includeRepresentativeWorkspaceInventory = true;
     await page.reload();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
+    await expect(page.getByTestId("activity-status-attention")).toContainText("1 pending approval");
+    await page.locator('[aria-controls="activity-panel"]').click();
     await expect(page.getByTestId("fruit-navigation-feedback")).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile", exact: true }).click();
     await expect(page.getByTestId("fruit-action-notice")).toHaveAttribute("data-phase", "indeterminate");
@@ -362,6 +498,82 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     });
     expect(requestCount("/v1/lifecycle/fruit/" + betaFruitId + "/disposition", "POST")).toBe(1);
     checks.push("an indeterminate disposition remains discoverable and blocks retry across navigation and reload");
+
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
+    await expect(pageHeading("Plots")).toHaveText("Plots");
+    nextLifecycleResponseMs = delayedConcurrentLifecycleResponseMs;
+    failNextLifecycleRead = true;
+    await page.getByTestId("refresh-lifecycle-inventory").click();
+    const activityToggle = page.locator('[aria-controls="activity-panel"]');
+    await expect(
+      page.getByText("Refreshing lifecycle evidence. Previously observed information remains visible."),
+    ).toBeVisible();
+    await expect(page.getByTestId("activity-status-working")).toContainText("waiting");
+    await expect(page.getByTestId("activity-status-attention")).toContainText("pending approval");
+    await expect(page.getByTestId("activity-status-unresolved")).toContainText("unresolved");
+    await expect(activityToggle).toHaveAttribute("aria-expanded", "false");
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await expect(page.getByTestId("activity-status-working")).toBeVisible();
+      await expect(page.getByTestId("activity-status-attention")).toBeVisible();
+      await expect(page.getByTestId("activity-status-unresolved")).toBeVisible();
+      await expect(activityToggle).toHaveAttribute("aria-expanded", "false");
+      await page.screenshot({
+        path: path.join(evidenceDir, `activity-concurrent-${viewport.name}-closed.png`),
+        animations: "disabled",
+      });
+      await activityToggle.click();
+      const activityPanel = page.getByTestId("activity-panel");
+      await expect(activityPanel).toContainText("Refreshing lifecycle evidence");
+      await expect(activityPanel.getByTestId("fruit-navigation-feedback")).toHaveAttribute(
+        "data-phase",
+        "unresolved",
+      );
+      await expect(activityPanel.getByRole("heading", { name: "Pending approvals" })).toBeVisible();
+      const approveButton = activityPanel.getByRole("button", {
+        name: "Approve pending confirmation qualification-approval",
+      });
+      const denyButton = activityPanel.getByRole("button", {
+        name: "Deny pending confirmation qualification-approval",
+      });
+      await expect(approveButton).toBeVisible();
+      await expect(denyButton).toBeVisible();
+      if (viewport.width === 390) {
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        const panelBounds = await activityPanel.boundingBox();
+        expect(panelBounds).not.toBeNull();
+        expect(panelBounds!.x).toBeGreaterThanOrEqual(0);
+        expect(panelBounds!.x + panelBounds!.width).toBeLessThanOrEqual(viewport.width);
+        await approveButton.scrollIntoViewIfNeeded();
+        await expect(approveButton).toBeInViewport();
+        await expect(denyButton).toBeInViewport();
+      }
+      await page.screenshot({
+        path: path.join(evidenceDir, `activity-concurrent-${viewport.name}-open.png`),
+        animations: "disabled",
+      });
+      await activityToggle.click();
+    }
+    checks.push(
+      "closed/open Activity is qualified at desktop, widescreen, and 390px with simultaneous lifecycle waiting, pending approval, and unresolved Fruit",
+    );
+    checks.push("narrow Activity content has no horizontal overflow and both approval controls can be scrolled into view");
+
+    await expect(page.getByTestId("activity-status-unavailable")).toBeVisible({
+      timeout: delayedConcurrentLifecycleResponseMs + 2000,
+    });
+    await activityToggle.click();
+    const unavailableLifecycleEntry = page
+      .getByTestId("activity-panel")
+      .locator('.activity-entry[data-phase="unavailable"]')
+      .filter({ hasText: "Lifecycle evidence is unavailable" });
+    await expect(unavailableLifecycleEntry).toContainText("temporary qualification observation failure");
+    await expect(unavailableLifecycleEntry).toHaveAttribute("role", "alert");
+    await activityToggle.click();
+    checks.push("the concurrent delayed lifecycle observation is measured and reports an accessible unavailable outcome");
 
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -439,10 +651,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
           requestCount: requests.length,
           requests: requestSummary,
           eventBusConnections: websocketPaths.length,
+          delayedLifecycleResponseMs,
+          delayedConcurrentLifecycleResponseMs,
+          comparisonViewports,
           checks,
           failureState,
           screenshots: [
             "canopy-desktop.png",
+            ...comparisonViewports.map((viewport) => `canopy-${viewport.name}.png`),
             "onboarding-help-desktop.png",
             "contextual-help-desktop.png",
             "documentation-library-desktop.png",
@@ -463,9 +679,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "plots-desktop.png",
             "lifecycle-confirmation.png",
             "stale-evidence.png",
+            "lifecycle-refresh-waiting-1440.png",
             "indeterminate-confirmation.png",
             "indeterminate-navigation-feedback.png",
             "indeterminate-after-reload.png",
+            ...comparisonViewports.flatMap((viewport) => [
+              `activity-concurrent-${viewport.name}-closed.png`,
+              `activity-concurrent-${viewport.name}-open.png`,
+            ]),
             "cultivation-narrow-viewport.png",
             "contextual-help-narrow.png",
             "documentation-library-narrow.png",

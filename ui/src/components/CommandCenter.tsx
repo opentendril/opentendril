@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useStem } from "../state/store";
+import { useStem, type WorkspaceTarget } from "../state/store";
 import { useConnection } from "../state/connection";
 import { SessionRail } from "./SessionRail";
 import { GardenCanvas } from "./Garden/GardenCanvas";
@@ -8,107 +8,21 @@ import { ChatPanel } from "./ChatPanel";
 import { DrilldownDrawer } from "./DrilldownDrawer";
 import { SeedOutputReview } from "./SeedOutputReview";
 import { LifecycleInventory } from "./LifecycleInventory";
-import { PendingConfirmations } from "./PendingConfirmations";
+import { ActivityCenter } from "./PendingConfirmations";
 import { TendrilMark } from "./TendrilMark";
 import { HomeDashboard } from "./HomeDashboard";
-import { ContextHelpButton, ContextualHelpPanel, DocumentationLibrary, HelpEntry, type DocumentationTarget } from "./DocumentationLibrary";
+import { ContextHelpButton, ContextualHelpPanel, DocumentationLibrary, type DocumentationTarget } from "./DocumentationLibrary";
 
 type ViewPage = "home" | "work" | "fruit" | "workspaces";
 type PrimaryPage = ViewPage | "help";
 
-const navigation: Array<{ id: ViewPage; label: string }> = [
+const navigation: Array<{ id: PrimaryPage; label: string }> = [
   { id: "home", label: "Canopy" },
   { id: "work", label: "Cultivation" },
   { id: "fruit", label: "Fruit" },
   { id: "workspaces", label: "Plots" },
+  { id: "help", label: "Help" },
 ];
-
-function LifecycleNavigationFeedback({
-  page,
-  onNavigate,
-}: {
-  page: PrimaryPage;
-  onNavigate: (next: ViewPage) => void;
-}) {
-  const fruitOperation = useStem((state) => state.fruitDispositionOperation);
-  const fruitReconciling = useStem((state) => state.fruitDispositionReconciling);
-  const workspaceActionBusy = useStem((state) => state.workspaceActionBusy);
-  const workspaceInspecting = useStem((state) => state.workspaceInspecting);
-  const workspaceNotice = useStem((state) => state.workspaceNotice);
-  const workspaceInspection = useStem((state) => state.workspaceInspection);
-
-  const showFruitOutcome = page !== "fruit" && fruitOperation !== null;
-  const showWorkspaceOutcome =
-    page !== "workspaces" &&
-    (workspaceActionBusy ||
-      workspaceInspecting ||
-      workspaceNotice !== null ||
-      workspaceInspection !== null);
-
-  if (!showFruitOutcome && !showWorkspaceOutcome) return null;
-
-  return (
-    <div className="lifecycle-navigation-feedback" aria-label="Lifecycle activity">
-      {showFruitOutcome && fruitOperation ? (
-        <section
-          className="lifecycle-navigation-notice"
-          data-testid="fruit-navigation-feedback"
-          aria-label="Fruit disposition outcome"
-        >
-          <p
-            className={
-              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
-                ? "lifecycle-unavailable"
-                : "lifecycle-notice-ok"
-            }
-            data-testid="fruit-navigation-notice"
-            data-phase={fruitOperation.phase}
-            role={
-              fruitOperation.phase === "rejected" || fruitOperation.phase === "indeterminate"
-                ? "alert"
-                : "status"
-            }
-            aria-live={fruitOperation.phase === "pending" ? "polite" : undefined}
-          >
-            {fruitOperation.message}
-            {fruitReconciling ? " Checking the recorded outcome…" : ""}
-          </p>
-          <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>
-            {fruitOperation.phase === "indeterminate" ? "Open Fruit to reconcile" : "Review Fruit outcome"}
-          </button>
-        </section>
-      ) : null}
-
-      {showWorkspaceOutcome ? (
-        <section
-          className="lifecycle-navigation-notice"
-          data-testid="workspace-navigation-feedback"
-          aria-label="Workspace activity"
-        >
-          <p
-            className={
-              workspaceNotice?.kind === "error"
-                ? "lifecycle-unavailable"
-                : "lifecycle-notice-ok"
-            }
-            data-testid="workspace-navigation-notice"
-            role={workspaceNotice?.kind === "error" ? "alert" : "status"}
-          >
-            {workspaceNotice?.message ||
-              (workspaceActionBusy
-                ? "A workspace lifecycle action is still in progress."
-                : workspaceInspecting
-                  ? "Workspace evidence inspection is still in progress."
-                  : "Workspace inspection evidence is retained and ready to review.")}
-          </p>
-          <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
-            Open Plots
-          </button>
-        </section>
-      ) : null}
-    </div>
-  );
-}
 
 export function CommandCenter() {
   const boot = useStem((state) => state.boot);
@@ -123,6 +37,7 @@ export function CommandCenter() {
   const [page, setPage] = useState<PrimaryPage>("home");
   const [workVisited, setWorkVisited] = useState(false);
   const [fruitFocusId, setFruitFocusId] = useState<string | null>(null);
+  const [workspaceFocusTarget, setWorkspaceFocusTarget] = useState<WorkspaceTarget | null>(null);
   const [helpReturnPage, setHelpReturnPage] = useState<ViewPage>("home");
   const [helpTarget, setHelpTarget] = useState<DocumentationTarget>({ documentId: "about" });
   const [contextHelp, setContextHelp] = useState<{ page: ViewPage; topicId: string } | null>(null);
@@ -168,6 +83,11 @@ export function CommandCenter() {
     navigate("fruit");
   }
 
+  function openWorkspaceEntry(target: WorkspaceTarget) {
+    setWorkspaceFocusTarget(target);
+    navigate("workspaces");
+  }
+
   const reviewing = Boolean(drilldown || seedReviewPhytomerId);
 
   return (
@@ -186,16 +106,14 @@ export function CommandCenter() {
             <button
               key={item.id}
               type="button"
+              title={"Open " + item.label}
               aria-current={page === item.id ? "page" : undefined}
-              onClick={() => navigate(item.id)}
+              onClick={() => item.id === "help" ? openDocumentation() : navigate(item.id)}
             >
-              <span className="nav-indicator" aria-hidden="true" />
               {item.label}
             </button>
           ))}
         </nav>
-        <HelpEntry active={page === "help"} onClick={() => openDocumentation()} />
-        <p className="sidebar-note">Observe, review, and manage retained state.</p>
       </aside>
 
       <header className="greenhouse-topbar">
@@ -209,7 +127,12 @@ export function CommandCenter() {
             </span>
           ) : null}
         </div>
-        <PendingConfirmations />
+        <ActivityCenter
+          currentPage={page}
+          onNavigate={navigate}
+          onOpenFruit={openFruitEntry}
+          onOpenWorkspace={openWorkspaceEntry}
+        />
         <div className="topbar-account">
           {operatorName ? <span>{operatorName}</span> : null}
           <button
@@ -226,7 +149,6 @@ export function CommandCenter() {
       </header>
 
       <main className="primary-stage">
-        <LifecycleNavigationFeedback page={page} onNavigate={navigate} />
         <div className="primary-content">
           <div className="page-host home-host" hidden={page !== "home"}>
             <HomeDashboard
@@ -281,6 +203,7 @@ export function CommandCenter() {
             view={page === "fruit" ? "fruit" : "workspaces"}
             hidden={page !== "fruit" && page !== "workspaces"}
             focusFruitId={fruitFocusId}
+            focusWorkspaceTarget={workspaceFocusTarget}
             contextualTopic={contextHelp?.page === page ? contextHelp.topicId : null}
             onContextHelp={openContextHelp}
             onCloseContextHelp={closeContextHelp}

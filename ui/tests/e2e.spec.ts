@@ -3576,6 +3576,53 @@ function postsTo(paths: string[], suffix: string): string[] {
   return paths.filter((path) => path.endsWith(suffix));
 }
 
+
+test.describe("Shared Greenhouse navigation and activity", () => {
+  test("uses consistent selected-button navigation for all five views", async ({ page }) => {
+    const backend = await mockStemBackend(page, { sessions: [] });
+    await openGreenhouse(page, backend, { clock: true });
+
+    const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+    const labels = ["Canopy", "Cultivation", "Fruit", "Plots", "Help"];
+    await expect(navigation.getByRole("button")).toHaveCount(labels.length);
+    await expect(navigation.locator(".nav-indicator")).toHaveCount(0);
+
+    for (const label of labels) {
+      const button = navigation.getByRole("button", { name: label, exact: true });
+      await expect(button).toHaveAttribute("title", "Open " + label);
+      await button.click();
+      await expect(button).toHaveAttribute("aria-current", "page");
+    }
+
+    await expect(page.getByTestId("activity-toggle")).toBeVisible();
+  });
+
+  test("keeps pending approvals actionable while navigating between pages", async ({ page }) => {
+    const item = makePending({
+      id: "confirm-shared-activity",
+      pollen: "shared-pollen",
+      operationClass: "git.push",
+      substrate: "opentendril",
+      impact: "publish",
+    });
+    const backend = await mockStemBackend(page, { sessions: [], pending: [item] });
+    await openGreenhouse(page, backend, { clock: true });
+
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
+    const pendingReads = backend.pendingGetStarts();
+    await page.getByTestId("pending-attention").click();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+
+    const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+    await navigation.getByRole("button", { name: "Help", exact: true }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+    await navigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    await expect(page.getByTestId("pending-confirmation")).toBeVisible();
+    expect(backend.pendingGetStarts()).toBe(pendingReads);
+  });
+});
+
 test.describe("Botanist pending confirmations", () => {
   test("an empty pending list creates no attention noise", async ({ page }) => {
     const backend = await mockStemBackend(page, { sessions: [] });
@@ -3603,7 +3650,7 @@ test.describe("Botanist pending confirmations", () => {
     const backend = await mockStemBackend(page, { sessions: [], pending: [item] });
     await openGreenhouse(page, backend, { clock: true });
 
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await page.getByTestId("pending-attention").click();
     const row = page.getByTestId("pending-confirmation");
     await expect(row.getByTestId("pending-pollen")).toHaveText("cli-pollen");
@@ -3633,7 +3680,7 @@ test.describe("Botanist pending confirmations", () => {
     });
     await openGreenhouse(page, backend, { clock: true });
 
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 2");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 2 pending approval");
     expect(backend.pendingGetStarts()).toBe(1);
     await page.getByTestId("pending-attention").click();
     await expect(page.getByTestId("pending-pollen")).toHaveText(["pollen-a", "pollen-b"]);
@@ -3647,7 +3694,7 @@ test.describe("Botanist pending confirmations", () => {
 
     await expect(page.getByTestId("pending-attention")).toHaveCount(0);
     await page.clock.runFor(5000);
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await expect(page.getByText("EventBus live")).toBeVisible();
     expect(backend.pendingGetStarts()).toBe(before + 1);
     await page.getByTestId("pending-attention").click();
@@ -3912,7 +3959,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByTestId("pending-notice")).toContainText("Approval was not recorded");
     await expect(page.getByTestId("pending-notice")).toContainText("authorizer unavailable");
     await expect(page.getByTestId("pending-notice")).not.toContainText("Approval recorded");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", /Activity, 1 pending approval/);
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-here");
   });
 
@@ -3933,7 +3980,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByTestId("pending-notice")).not.toContainText("Approval recorded");
     await expect(page.getByTestId("pending-error")).toContainText("could not be refreshed");
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-pending");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", /Activity, 1 pending approval/);
   });
 
   test("an ambiguous POST stays failed when a later list changes", async ({ page }) => {
@@ -3966,7 +4013,7 @@ test.describe("Botanist pending confirmations", () => {
 
     await page.clock.runFor(120_000);
     await expect(page.getByTestId("pending-pollen")).toHaveText("still-open");
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     expect(backend.pendingExchanges().some((entry) => entry.method === "POST")).toBe(false);
   });
 
@@ -3987,7 +4034,7 @@ test.describe("Botanist pending confirmations", () => {
         impact: "publish",
       },
     });
-    await expect(page.getByTestId("pending-attention")).toHaveText("Needs attention: 1");
+    await expect(page.getByTestId("pending-attention")).toHaveAttribute("aria-label", "Activity, 1 pending approval");
     await page.getByTestId("pending-attention").click();
     await expect(page.getByTestId("pending-pollen")).toHaveText(["from-rest"]);
     await expect(page.getByText("from-bus")).toHaveCount(0);
@@ -4010,6 +4057,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByText("hydration failed")).toHaveCount(0);
     await expect(page.getByText("EventBus live")).toBeVisible();
     await expect(page.getByText("still-here", { exact: true })).toBeVisible();
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("pending-error")).toContainText("could not be refreshed (503)");
     await expect(page.getByTestId("pending-attention")).toHaveCount(0);
   });
@@ -4238,9 +4286,10 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).toContainText("visibility: archived");
 
     await openWorkPage(page);
-    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "successful");
-    await expect(page.getByTestId("fruit-navigation-notice")).toContainText("visibility: archived");
-    await page.getByRole("button", { name: "Review Fruit outcome" }).click();
+    await page.getByTestId("activity-toggle").click();
+    await expect(page.getByTestId("fruit-navigation-feedback")).toHaveAttribute("data-phase", "complete");
+    await expect(page.getByTestId("fruit-navigation-feedback")).toContainText("visibility: archived");
+    await page.getByRole("button", { name: "Review Fruit" }).click();
     await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
     expect(lifecycleReads).toBe(1);
     expect(dispositionCalls).toBe(1);
@@ -4252,7 +4301,8 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-action-notice")).toContainText("outcome is indeterminate");
 
     await openWorkspacesPage(page);
-    await expect(page.getByTestId("fruit-navigation-notice")).toHaveAttribute("data-phase", "indeterminate");
+    await page.getByTestId("activity-toggle").click();
+    await expect(page.getByTestId("fruit-navigation-feedback")).toHaveAttribute("data-phase", "unresolved");
     await expect(page.getByRole("button", { name: "Open Fruit to reconcile" })).toBeVisible();
     await page.getByRole("button", { name: "Open Fruit to reconcile" }).click();
     await expect(page.getByTestId("fruit-disposition-feedback")).toBeVisible();
@@ -4481,6 +4531,83 @@ test.describe("lifecycle inventory", () => {
     await expect(workspacesPage.getByTestId("lifecycle-run-workspace-row")).toContainText("false");
     await expect(workspacesPage.getByTestId("lifecycle-delegated-row")).toContainText("it is retained");
     await expect(workspacesPage.getByRole("button", { name: /\b(abandon|reconcile|delete)\b/i })).toHaveCount(0);
+  });
+
+  test("targets the exact retained workspace from Activity without another lifecycle read", async ({ page }) => {
+    let inventoryReads = 0;
+    let inspectReads = 0;
+    const target = {
+      allocationRunId: "alloc-target",
+      repository: "/repo/demo",
+      path: "/tmp/run-workspaces/alloc-target",
+      branch: "sprout/task-target",
+      head: "deadbeef",
+      headKnown: true,
+      ownershipState: "matched",
+      historyState: "matched",
+      clean: false,
+      cleanKnown: true,
+      uniqueCommits: 1,
+      uniqueCommitsKnown: true,
+      autoReconcileable: false,
+      reason: "retained target workspace",
+    };
+    const decoy = { ...target, allocationRunId: "alloc-decoy", path: "/tmp/run-workspaces/alloc-decoy" };
+    const current = emptyLifecycleInventory();
+    current.sources = [
+      { source: "fruit", state: "available", itemCount: 0 },
+      { source: "run-workspace", state: "available", itemCount: 2 },
+      { source: "delegated-workspace", state: "available", itemCount: 1 },
+    ];
+    current.runWorkspaces = [decoy, target];
+    current.delegatedWorkspaces = [
+      {
+        pollen: "pollen-target",
+        substrate: "docs",
+        repository: "/repo/docs",
+        path: "/tmp/delegated/docs",
+        currentBranch: "sprout/docs",
+        clean: false,
+        cleanKnown: true,
+        fruitState: "unknown",
+        fruitEvidence: "retained",
+        workspaceVerified: true,
+        branchOwned: true,
+        autoReclaimable: false,
+        reason: "retained delegated workspace",
+      },
+    ];
+
+    await mockStemBackend(page, { sessions: [], lifecycle: current });
+    await page.route("**/v1/lifecycle", async (route) => {
+      if (route.request().method() === "GET") inventoryReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-target", async (route) => {
+      inspectReads += 1;
+      await route.fulfill({ status: 503, body: "workspace evidence is temporarily unavailable" });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await openWorkspacesPage(page);
+    const readsBeforeInspect = inventoryReads;
+    await page.getByTestId("inspect-run-workspace-alloc-target").click();
+    await page.getByTestId("activity-toggle").click();
+    const feedback = page.getByTestId("workspace-navigation-feedback");
+    await expect(feedback).toHaveAttribute("data-phase", "error");
+    await expect(feedback).toContainText("RunWorkspace alloc-target");
+    await expect(feedback).toContainText("workspace evidence is temporarily unavailable");
+    expect(inspectReads).toBe(1);
+
+    const readsBeforeNavigation = inventoryReads;
+    await feedback.getByRole("button", { name: "Open Plots" }).click();
+    await expect(page.getByRole("region", { name: "Plots", exact: true }).locator("h1")).toHaveText("Plots");
+    const focusedTarget = page.locator('.lifecycle-row[data-activity-target="true"]');
+    await expect(focusedTarget).toHaveCount(1);
+    await expect(focusedTarget).toContainText("alloc-target");
+    await expect(focusedTarget).toHaveAttribute("aria-current", "location");
+    expect(inventoryReads).toBe(readsBeforeNavigation);
+    expect(readsBeforeInspect).toBeLessThanOrEqual(readsBeforeNavigation);
   });
 
   test("inspects a clean RunWorkspace, requires confirmation, reconciles, and refreshes", async ({ page }) => {

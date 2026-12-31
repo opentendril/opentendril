@@ -122,9 +122,14 @@ export type WorkspaceInspection =
       report: LifecycleDelegatedWorkspace;
     };
 
+export type WorkspaceTarget =
+  | { kind: "run-workspace"; allocationRunId: string }
+  | { kind: "delegated-workspace"; pollen: string; substrate: string };
+
 export interface WorkspaceNotice {
   kind: "success" | "error";
   message: string;
+  target: WorkspaceTarget;
 }
 
 export type FruitDispositionPhase = "pending" | "successful" | "rejected" | "indeterminate";
@@ -195,6 +200,7 @@ interface StemStore {
   lifecycleError: string | null;
   workspaceInspection: WorkspaceInspection | null;
   workspaceInspecting: boolean;
+  workspaceOperationTarget: WorkspaceTarget | null;
   workspaceActionBusy: boolean;
   workspaceNotice: WorkspaceNotice | null;
   fruitDispositionOperation: FruitDispositionOperation | null;
@@ -973,45 +979,57 @@ export const useStem = create<StemStore>()((set, get) => {
   }
 
   async function inspectRunWorkspace(allocationRunId: string) {
+    const target: WorkspaceTarget = { kind: "run-workspace", allocationRunId };
     const requestId = ++workspaceInspectRequestId;
-    set({ workspaceInspecting: true, workspaceNotice: null });
+    set({ workspaceInspecting: true, workspaceOperationTarget: target, workspaceNotice: null });
     try {
       const report = await stemApi.inspectRunWorkspace(currentConnection(), allocationRunId);
       if (requestId !== workspaceInspectRequestId) return;
       set({
         workspaceInspection: { kind: "run-workspace", allocationRunId, report },
         workspaceInspecting: false,
+        workspaceOperationTarget: null,
       });
     } catch (err) {
       if (requestId !== workspaceInspectRequestId) return;
       set({
         workspaceInspecting: false,
-        workspaceNotice: { kind: "error", message: `Inspect failed: ${workspaceErrorMessage(err)}` },
+        workspaceOperationTarget: null,
+        workspaceNotice: {
+          kind: "error",
+          message: `Inspect failed: ${workspaceErrorMessage(err)}`,
+          target,
+        },
       });
     }
   }
 
   async function reconcileRunWorkspace(allocationRunId: string) {
     if (get().workspaceActionBusy) return;
-    set({ workspaceActionBusy: true, workspaceNotice: null });
+    const target: WorkspaceTarget = { kind: "run-workspace", allocationRunId };
+    set({ workspaceActionBusy: true, workspaceOperationTarget: target, workspaceNotice: null });
     try {
       const result = await stemApi.reconcileRunWorkspace(currentConnection(), allocationRunId);
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceInspection: result.workspaceRemoved
           ? null
           : { kind: "run-workspace", allocationRunId, report: result.report },
         workspaceNotice: {
           kind: result.workspaceRemoved ? "success" : "error",
           message: summarizeRunWorkspaceResult("Reconcile", result),
+          target,
         },
       });
     } catch (err) {
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceNotice: {
           kind: "error",
           message: `Reconcile failed: ${workspaceErrorMessage(err)}`,
+          target,
         },
       });
     } finally {
@@ -1024,7 +1042,8 @@ export const useStem = create<StemStore>()((set, get) => {
     expected: LifecycleRunWorkspace,
   ) {
     if (get().workspaceActionBusy) return;
-    set({ workspaceActionBusy: true, workspaceNotice: null });
+    const target: WorkspaceTarget = { kind: "run-workspace", allocationRunId };
+    set({ workspaceActionBusy: true, workspaceOperationTarget: target, workspaceNotice: null });
     try {
       const result = await stemApi.abandonRunWorkspace(
         currentConnection(),
@@ -1033,18 +1052,22 @@ export const useStem = create<StemStore>()((set, get) => {
       );
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceInspection: null,
         workspaceNotice: {
           kind: "success",
           message: summarizeRunWorkspaceResult("Abandon", result),
+          target,
         },
       });
     } catch (err) {
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceNotice: {
           kind: "error",
           message: `Abandon refused: ${workspaceErrorMessage(err)}`,
+          target,
         },
       });
     } finally {
@@ -1053,8 +1076,9 @@ export const useStem = create<StemStore>()((set, get) => {
   }
 
   async function inspectDelegatedWorkspace(pollen: string, substrate: string) {
+    const target: WorkspaceTarget = { kind: "delegated-workspace", pollen, substrate };
     const requestId = ++workspaceInspectRequestId;
-    set({ workspaceInspecting: true, workspaceNotice: null });
+    set({ workspaceInspecting: true, workspaceOperationTarget: target, workspaceNotice: null });
     try {
       const report = await stemApi.inspectDelegatedWorkspace(
         currentConnection(),
@@ -1065,12 +1089,18 @@ export const useStem = create<StemStore>()((set, get) => {
       set({
         workspaceInspection: { kind: "delegated-workspace", pollen, substrate, report },
         workspaceInspecting: false,
+        workspaceOperationTarget: null,
       });
     } catch (err) {
       if (requestId !== workspaceInspectRequestId) return;
       set({
         workspaceInspecting: false,
-        workspaceNotice: { kind: "error", message: `Inspect failed: ${workspaceErrorMessage(err)}` },
+        workspaceOperationTarget: null,
+        workspaceNotice: {
+          kind: "error",
+          message: `Inspect failed: ${workspaceErrorMessage(err)}`,
+          target,
+        },
       });
     }
   }
@@ -1081,7 +1111,8 @@ export const useStem = create<StemStore>()((set, get) => {
     expected: LifecycleDelegatedWorkspace,
   ) {
     if (get().workspaceActionBusy) return;
-    set({ workspaceActionBusy: true, workspaceNotice: null });
+    const target: WorkspaceTarget = { kind: "delegated-workspace", pollen, substrate };
+    set({ workspaceActionBusy: true, workspaceOperationTarget: target, workspaceNotice: null });
     try {
       const result = await stemApi.abandonDelegatedWorkspace(
         currentConnection(),
@@ -1091,18 +1122,22 @@ export const useStem = create<StemStore>()((set, get) => {
       );
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceInspection: null,
         workspaceNotice: {
           kind: "success",
           message: summarizeDelegatedResult(result),
+          target,
         },
       });
     } catch (err) {
       set({
         workspaceActionBusy: false,
+        workspaceOperationTarget: null,
         workspaceNotice: {
           kind: "error",
           message: `Abandon refused: ${workspaceErrorMessage(err)}`,
+          target,
         },
       });
     } finally {
@@ -1112,7 +1147,7 @@ export const useStem = create<StemStore>()((set, get) => {
 
   function clearWorkspaceInspection() {
     workspaceInspectRequestId += 1;
-    set({ workspaceInspection: null, workspaceInspecting: false });
+    set({ workspaceInspection: null, workspaceInspecting: false, workspaceOperationTarget: null });
   }
 
   async function recordFruitDisposition(
@@ -1793,6 +1828,7 @@ export const useStem = create<StemStore>()((set, get) => {
     lifecycleError: null,
     workspaceInspection: null,
     workspaceInspecting: false,
+    workspaceOperationTarget: null,
     workspaceActionBusy: false,
     workspaceNotice: null,
     fruitDispositionOperation: readUnresolvedFruitDisposition(),
