@@ -4057,6 +4057,7 @@ test.describe("Botanist pending confirmations", () => {
     await expect(page.getByText("hydration failed")).toHaveCount(0);
     await expect(page.getByText("EventBus live")).toBeVisible();
     await expect(page.getByText("still-here", { exact: true })).toBeVisible();
+    await page.getByTestId("activity-toggle").click();
     await expect(page.getByTestId("pending-error")).toContainText("could not be refreshed (503)");
     await expect(page.getByTestId("pending-attention")).toHaveCount(0);
   });
