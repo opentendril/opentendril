@@ -288,6 +288,25 @@ input, textarea, select { font: inherit; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.activity-indicator {
+  flex: none;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 4px 7px;
+  color: var(--ink-mute);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.activity-indicator[data-phase="working"] { border-color: rgba(99, 217, 124, 0.38); color: var(--chlorophyll); }
+.activity-indicator[data-phase="attention"] { border-color: rgba(232, 196, 104, 0.55); color: var(--bloom); }
+.activity-indicator[data-phase="complete"] { border-color: rgba(99, 217, 124, 0.38); color: var(--chlorophyll); }
+.activity-indicator[data-phase="error"],
+.activity-indicator[data-phase="unavailable"] { border-color: rgba(224, 101, 74, 0.5); color: var(--scorch); }
+.activity-indicator[data-phase="unresolved"] { border-color: rgba(232, 196, 104, 0.55); color: var(--bloom); }
+.activity-entry[data-phase="error"],
+.activity-entry[data-phase="unavailable"] { border-left: 2px solid var(--scorch); }
+.activity-entry[data-phase="unresolved"] { border-left: 2px solid var(--bloom); }
 .activity-panel-heading {
   display: flex;
   align-items: center;
@@ -1418,9 +1437,10 @@ input, textarea, select { font: inherit; }
   grid-area: topbar;
   position: relative;
   z-index: 30;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "connection activity account";
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
   min-width: 0;
   padding: 0 2px;
@@ -1439,8 +1459,21 @@ input, textarea, select { font: inherit; }
   font-size: 12px;
 }
 
+.topbar-connection {
+  grid-area: connection;
+}
 .topbar-connection strong {
   color: var(--ink);
+}
+
+.greenhouse-topbar > .activity-center {
+  grid-area: activity;
+  justify-self: end;
+  max-width: 100%;
+}
+
+.topbar-account {
+  grid-area: account;
 }
 
 .connection-label {
@@ -2214,29 +2247,45 @@ input, textarea, select { font: inherit; }
     white-space: normal;
   }
 
+  .greenhouse-topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "connection account"
+      "activity activity";
+    align-items: start;
+    gap: 8px;
+  }
+
   .activity-center {
-    max-width: calc(100vw - 24px);
+    justify-self: stretch;
+    max-width: 100%;
+  }
+
+  .activity-controls {
+    flex-wrap: wrap;
+    width: 100%;
   }
 
   .activity-live-summary {
-    display: none;
+    flex: 1 1 100%;
+    overflow: visible;
+    white-space: normal;
   }
 
   .pending-panel {
-    width: min(420px, calc(100vw - 16px));
+    left: 0;
+    right: auto;
+    width: min(460px, calc(100vw - 16px));
+    max-height: min(70dvh, calc(100dvh - 130px));
   }
 
-  .pending-note,
-  .pending-error {
-    max-width: min(220px, 54vw);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .pending-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .greenhouse-topbar {
-    align-items: flex-start;
-    gap: 8px;
+  .pending-actions button {
+    min-height: 42px;
   }
 
   .topbar-connection {

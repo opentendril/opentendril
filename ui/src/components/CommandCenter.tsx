@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useStem } from "../state/store";
+import { useStem, type WorkspaceTarget } from "../state/store";
 import { useConnection } from "../state/connection";
 import { SessionRail } from "./SessionRail";
 import { GardenCanvas } from "./Garden/GardenCanvas";
@@ -37,6 +37,7 @@ export function CommandCenter() {
   const [page, setPage] = useState<PrimaryPage>("home");
   const [workVisited, setWorkVisited] = useState(false);
   const [fruitFocusId, setFruitFocusId] = useState<string | null>(null);
+  const [workspaceFocusTarget, setWorkspaceFocusTarget] = useState<WorkspaceTarget | null>(null);
   const [helpReturnPage, setHelpReturnPage] = useState<ViewPage>("home");
   const [helpTarget, setHelpTarget] = useState<DocumentationTarget>({ documentId: "about" });
   const [contextHelp, setContextHelp] = useState<{ page: ViewPage; topicId: string } | null>(null);
@@ -82,6 +83,11 @@ export function CommandCenter() {
     navigate("fruit");
   }
 
+  function openWorkspaceEntry(target: WorkspaceTarget) {
+    setWorkspaceFocusTarget(target);
+    navigate("workspaces");
+  }
+
   const reviewing = Boolean(drilldown || seedReviewPhytomerId);
 
   return (
@@ -121,7 +127,12 @@ export function CommandCenter() {
             </span>
           ) : null}
         </div>
-        <ActivityCenter currentPage={page} onNavigate={navigate} onOpenFruit={openFruitEntry} />
+        <ActivityCenter
+          currentPage={page}
+          onNavigate={navigate}
+          onOpenFruit={openFruitEntry}
+          onOpenWorkspace={openWorkspaceEntry}
+        />
         <div className="topbar-account">
           {operatorName ? <span>{operatorName}</span> : null}
           <button
@@ -192,6 +203,7 @@ export function CommandCenter() {
             view={page === "fruit" ? "fruit" : "workspaces"}
             hidden={page !== "fruit" && page !== "workspaces"}
             focusFruitId={fruitFocusId}
+            focusWorkspaceTarget={workspaceFocusTarget}
             contextualTopic={contextHelp?.page === page ? contextHelp.topicId : null}
             onContextHelp={openContextHelp}
             onCloseContextHelp={closeContextHelp}

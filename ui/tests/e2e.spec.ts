@@ -4532,6 +4532,82 @@ test.describe("lifecycle inventory", () => {
     await expect(workspacesPage.getByRole("button", { name: /\b(abandon|reconcile|delete)\b/i })).toHaveCount(0);
   });
 
+  test("targets the exact retained workspace from Activity without another lifecycle read", async ({ page }) => {
+    let inventoryReads = 0;
+    let inspectReads = 0;
+    const target = {
+      allocationRunId: "alloc-target",
+      repository: "/repo/demo",
+      path: "/tmp/run-workspaces/alloc-target",
+      branch: "sprout/task-target",
+      head: "deadbeef",
+      headKnown: true,
+      ownershipState: "matched",
+      historyState: "matched",
+      clean: false,
+      cleanKnown: true,
+      uniqueCommits: 1,
+      uniqueCommitsKnown: true,
+      autoReconcileable: false,
+      reason: "retained target workspace",
+    };
+    const decoy = { ...target, allocationRunId: "alloc-decoy", path: "/tmp/run-workspaces/alloc-decoy" };
+    const current = emptyLifecycleInventory();
+    current.sources = [
+      { source: "fruit", state: "available", itemCount: 0 },
+      { source: "run-workspace", state: "available", itemCount: 2 },
+      { source: "delegated-workspace", state: "available", itemCount: 1 },
+    ];
+    current.runWorkspaces = [decoy, target];
+    current.delegatedWorkspaces = [
+      {
+        pollen: "pollen-target",
+        substrate: "docs",
+        repository: "/repo/docs",
+        path: "/tmp/delegated/docs",
+        currentBranch: "sprout/docs",
+        clean: false,
+        cleanKnown: true,
+        fruitState: "unknown",
+        fruitEvidence: "retained",
+        workspaceVerified: true,
+        branchOwned: true,
+        autoReclaimable: false,
+        reason: "retained delegated workspace",
+      },
+    ];
+
+    await mockStemBackend(page, { sessions: [], lifecycle: current });
+    await page.route("**/v1/lifecycle", async (route) => {
+      if (route.request().method() === "GET") inventoryReads += 1;
+      await route.fulfill({ status: 200, json: current });
+    });
+    await page.route("**/v1/lifecycle/run-workspaces/alloc-target", async (route) => {
+      inspectReads += 1;
+      await route.fulfill({ status: 503, body: "workspace evidence is temporarily unavailable" });
+    });
+
+    await completeOnboarding(page, testApiKey);
+    await openWorkspacesPage(page);
+    const readsBeforeInspect = inventoryReads;
+    await page.getByTestId("inspect-run-workspace-alloc-target").click();
+    const feedback = page.getByTestId("workspace-navigation-feedback");
+    await expect(feedback).toHaveAttribute("data-phase", "error");
+    await expect(feedback).toContainText("RunWorkspace alloc-target");
+    await expect(feedback).toContainText("workspace evidence is temporarily unavailable");
+    expect(inspectReads).toBe(1);
+
+    const readsBeforeNavigation = inventoryReads;
+    await feedback.getByRole("button", { name: "Open Plots" }).click();
+    await expect(page.getByRole("region", { name: "Plots", exact: true }).locator("h1")).toHaveText("Plots");
+    const focusedTarget = page.locator('.lifecycle-row[data-activity-target="true"]');
+    await expect(focusedTarget).toHaveCount(1);
+    await expect(focusedTarget).toContainText("alloc-target");
+    await expect(focusedTarget).toHaveAttribute("aria-current", "location");
+    expect(inventoryReads).toBe(readsBeforeNavigation);
+    expect(readsBeforeInspect).toBeLessThanOrEqual(readsBeforeNavigation);
+  });
+
   test("inspects a clean RunWorkspace, requires confirmation, reconciles, and refreshes", async ({ page }) => {
     let inventoryReads = 0;
     let reconcileCalls = 0;

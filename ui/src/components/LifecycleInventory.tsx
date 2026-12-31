@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useStem, type WorkspaceInspection } from "../state/store";
+import { useStem, type WorkspaceInspection, type WorkspaceTarget } from "../state/store";
 import type {
   FruitDispositionExpected,
   FruitDispositionInput,
@@ -283,15 +283,23 @@ function FruitDispositionPanel({
 function RunWorkspaceRow({
   item,
   busy,
+  focused,
   onInspect,
 }: {
   item: LifecycleRunWorkspace;
   busy: boolean;
+  focused: boolean;
   onInspect: (allocationRunId: string) => void;
 }) {
   const canInspect = Boolean(item.allocationRunId && !item.historical);
   return (
-    <article className="lifecycle-row" data-testid="lifecycle-run-workspace-row">
+    <article
+      className="lifecycle-row"
+      data-testid="lifecycle-run-workspace-row"
+      data-activity-target={focused ? "true" : undefined}
+      aria-current={focused ? "location" : undefined}
+      tabIndex={focused ? -1 : undefined}
+    >
       <dl className="lifecycle-facts">
         <Fact label="Allocation" value={item.allocationRunId || "unreported"} />
         <Fact label="Repository" value={item.repository} />
@@ -321,15 +329,23 @@ function RunWorkspaceRow({
 function DelegatedRow({
   item,
   busy,
+  focused,
   onInspect,
 }: {
   item: LifecycleDelegatedWorkspace;
   busy: boolean;
+  focused: boolean;
   onInspect: (pollen: string, substrate: string) => void;
 }) {
   const canInspect = Boolean(item.pollen && item.substrate);
   return (
-    <article className="lifecycle-row" data-testid="lifecycle-delegated-row">
+    <article
+      className="lifecycle-row"
+      data-testid="lifecycle-delegated-row"
+      data-activity-target={focused ? "true" : undefined}
+      aria-current={focused ? "location" : undefined}
+      tabIndex={focused ? -1 : undefined}
+    >
       <dl className="lifecycle-facts">
         <Fact label="Pollen" value={item.pollen || "unreported"} />
         <Fact label="Substrate" value={item.substrate || "unreported"} />
@@ -575,6 +591,7 @@ function SectionRows({
   onSelectFruitDisposition,
   onInspectRun,
   onInspectDelegated,
+  focusWorkspaceTarget,
 }: {
   source: (typeof sections)[number]["source"];
   inventory: LifecycleInventory | null;
@@ -584,6 +601,7 @@ function SectionRows({
   onSelectFruitDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
   onInspectRun: (allocationRunId: string) => void;
   onInspectDelegated: (pollen: string, substrate: string) => void;
+  focusWorkspaceTarget: WorkspaceTarget | null;
 }) {
   const status = sourceStatus(inventory, source);
   if (status.state !== "available") {
@@ -640,6 +658,10 @@ function SectionRows({
         key={item.allocationRunId || item.path || item.branch}
         item={item}
         busy={busy}
+        focused={
+          focusWorkspaceTarget?.kind === "run-workspace" &&
+          focusWorkspaceTarget.allocationRunId === item.allocationRunId
+        }
         onInspect={onInspectRun}
       />
     ));
@@ -660,6 +682,11 @@ function SectionRows({
       key={`${item.substrate}:${item.pollen}:${item.path}`}
       item={item}
       busy={busy}
+      focused={
+        focusWorkspaceTarget?.kind === "delegated-workspace" &&
+        focusWorkspaceTarget.pollen === item.pollen &&
+        focusWorkspaceTarget.substrate === item.substrate
+      }
       onInspect={onInspectDelegated}
     />
   ));
@@ -669,6 +696,7 @@ export function LifecycleInventory({
   view,
   hidden = false,
   focusFruitId = null,
+  focusWorkspaceTarget = null,
   contextualTopic = null,
   onContextHelp,
   onCloseContextHelp,
@@ -677,6 +705,7 @@ export function LifecycleInventory({
   view: "fruit" | "workspaces";
   hidden?: boolean;
   focusFruitId?: string | null;
+  focusWorkspaceTarget?: WorkspaceTarget | null;
   contextualTopic?: string | null;
   onContextHelp: (topicId: string) => void;
   onCloseContextHelp: () => void;
@@ -742,6 +771,16 @@ export function LifecycleInventory({
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center", behavior: "auto" });
   }, [focusFruitId, hidden, isFruitPage, fruitFilter, fruitItems]);
+
+  useEffect(() => {
+    if (!focusWorkspaceTarget || hidden || isFruitPage) return;
+    const target = document.querySelector<HTMLElement>(
+      '.lifecycle-row[data-activity-target="true"]',
+    );
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", behavior: "auto" });
+  }, [focusWorkspaceTarget, hidden, isFruitPage, inventory]);
 
   return (
     <section
@@ -960,6 +999,7 @@ export function LifecycleInventory({
                   busy={busy || inspecting || fruitBusy}
                   fruitFilter={fruitFilter}
                   focusFruitId={focusFruitId}
+                  focusWorkspaceTarget={focusWorkspaceTarget}
                   onSelectFruitDisposition={(item, action) => {
                     if (!item.fruitId) return;
                     setFruitSelection({

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useStem } from "../state/store";
+import { useStem, type WorkspaceTarget } from "../state/store";
 import type { PendingConfirmation } from "../lib/types";
 
 type ActivityDestination = "home" | "work" | "fruit" | "workspaces";
-type ActivityPhase = "working" | "complete" | "attention" | "unavailable";
+type ActivityPhase = "working" | "complete" | "error" | "unresolved" | "unavailable";
 
 type ActivityEntry = {
   id: string;
@@ -12,6 +12,7 @@ type ActivityEntry = {
   phase: ActivityPhase;
   destination?: ActivityDestination;
   fruitId?: string;
+  workspaceTarget?: WorkspaceTarget;
   actionLabel?: string;
   testId?: string;
 };
@@ -34,6 +35,11 @@ function relativeExpiry(iso: string): string | null {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return hours + "h left";
   return Math.round(hours / 24) + "d left";
+}
+
+function workspaceTargetLabel(target: WorkspaceTarget): string {
+  if (target.kind === "run-workspace") return `RunWorkspace ${target.allocationRunId}`;
+  return `Delegated workspace · Pollen ${target.pollen} · Substrate ${target.substrate}`;
 }
 
 function elapsedLabel(startedAt: number, now: number): string {
@@ -105,10 +111,12 @@ export function ActivityCenter({
   currentPage,
   onNavigate,
   onOpenFruit,
+  onOpenWorkspace,
 }: {
   currentPage: ActivityDestination | "help";
   onNavigate: (page: ActivityDestination) => void;
   onOpenFruit: (fruitId: string) => void;
+  onOpenWorkspace: (target: WorkspaceTarget) => void;
 }) {
   const items = useStem((s) => s.pendingConfirmations);
   const error = useStem((s) => s.pendingError);
@@ -121,6 +129,7 @@ export function ActivityCenter({
   const fruitError = useStem((s) => s.fruitError);
   const lifecycleError = useStem((s) => s.lifecycleError);
   const workspaceInspecting = useStem((s) => s.workspaceInspecting);
+  const workspaceOperationTarget = useStem((s) => s.workspaceOperationTarget);
   const workspaceActionBusy = useStem((s) => s.workspaceActionBusy);
   const workspaceInspection = useStem((s) => s.workspaceInspection);
   const workspaceNotice = useStem((s) => s.workspaceNotice);
@@ -167,19 +176,29 @@ export function ActivityCenter({
   if (workspaceInspecting) {
     activeOperations.push({
       id: "workspace-inspection",
-      label: "Inspecting workspace evidence",
-      message: "The selected workspace remains unchanged while its evidence is read.",
+      label: workspaceOperationTarget
+        ? `Inspecting ${workspaceTargetLabel(workspaceOperationTarget)}`
+        : "Inspecting workspace evidence",
+      message: workspaceOperationTarget
+        ? `The Stem is reading ${workspaceTargetLabel(workspaceOperationTarget)}. The selected workspace remains unchanged.`
+        : "The selected workspace remains unchanged while its evidence is read.",
       phase: "working",
       destination: "workspaces",
+      workspaceTarget: workspaceOperationTarget ?? undefined,
     });
   }
   if (workspaceActionBusy) {
     activeOperations.push({
       id: "workspace-action",
-      label: "Applying a workspace action",
-      message: "The submitted action is still being decided by the Stem.",
+      label: workspaceOperationTarget
+        ? `Applying an action to ${workspaceTargetLabel(workspaceOperationTarget)}`
+        : "Applying a workspace action",
+      message: workspaceOperationTarget
+        ? `The Stem is deciding the submitted action for ${workspaceTargetLabel(workspaceOperationTarget)}.`
+        : "The submitted action is still being decided by the Stem.",
       phase: "working",
       destination: "workspaces",
+      workspaceTarget: workspaceOperationTarget ?? undefined,
     });
   }
   if (fruitOperation?.phase === "pending") {
@@ -276,7 +295,12 @@ export function ActivityCenter({
             ? "Fruit action was not recorded"
             : "Fruit visibility updated",
       message: fruitOperation.message,
-      phase: fruitOperation.phase === "successful" ? "complete" : "attention",
+      phase:
+        fruitOperation.phase === "successful"
+          ? "complete"
+          : fruitOperation.phase === "rejected"
+            ? "error"
+            : "unresolved",
       destination: "fruit",
       fruitId: fruitOperation.fruitId,
       actionLabel: fruitOperation.phase === "indeterminate" ? "Open Fruit to reconcile" : "Review Fruit",
@@ -286,20 +310,37 @@ export function ActivityCenter({
   if (workspaceNotice) {
     outcomes.push({
       id: "workspace-outcome",
-      label: workspaceNotice.kind === "success" ? "Workspace action completed" : "Workspace action needs attention",
+      label: `${workspaceNotice.kind === "success" ? "Workspace action completed" : "Workspace action failed"} · ${workspaceTargetLabel(workspaceNotice.target)}`,
       message: workspaceNotice.message,
-      phase: workspaceNotice.kind === "success" ? "complete" : "attention",
+      phase: workspaceNotice.kind === "success" ? "complete" : "error",
       destination: "workspaces",
+      workspaceTarget: workspaceNotice.target,
       actionLabel: "Open Plots",
       testId: "workspace-navigation-feedback",
     });
   } else if (workspaceInspection && !workspaceInspecting) {
     outcomes.push({
       id: "workspace-inspection-ready",
-      label: "Workspace evidence is ready",
+      label: `Workspace evidence is ready · ${workspaceTargetLabel(
+        workspaceInspection.kind === "run-workspace"
+          ? { kind: "run-workspace", allocationRunId: workspaceInspection.allocationRunId }
+          : {
+              kind: "delegated-workspace",
+              pollen: workspaceInspection.pollen,
+              substrate: workspaceInspection.substrate,
+            },
+      )}`,
       message: "The selected workspace inspection is retained and ready to review.",
       phase: "complete",
       destination: "workspaces",
+      workspaceTarget:
+        workspaceInspection.kind === "run-workspace"
+          ? { kind: "run-workspace", allocationRunId: workspaceInspection.allocationRunId }
+          : {
+              kind: "delegated-workspace",
+              pollen: workspaceInspection.pollen,
+              substrate: workspaceInspection.substrate,
+            },
       actionLabel: "Open Plots",
       testId: "workspace-navigation-feedback",
     });
@@ -336,7 +377,7 @@ export function ActivityCenter({
       id: "seed-dispatch-outcome",
       label: seedDispatch.phase === "ambiguous" ? "Work request needs reconciliation" : "Work request was rejected",
       message: seedDispatch.message || "The Stem did not confirm the work request.",
-      phase: seedDispatch.phase === "ambiguous" ? "attention" : "unavailable",
+      phase: seedDispatch.phase === "ambiguous" ? "unresolved" : "error",
       destination: "work",
       actionLabel: "Open Cultivation",
     });
@@ -374,7 +415,12 @@ export function ActivityCenter({
       id: "pending-outcome",
       label: "Confirmation outcome",
       message: notice.message,
-      phase: notice.phase === "recorded" ? "complete" : "attention",
+      phase:
+        notice.phase === "recorded"
+          ? "complete"
+          : notice.phase === "failed"
+            ? "error"
+            : "unresolved",
     });
   }
 
@@ -387,19 +433,28 @@ export function ActivityCenter({
     ...outcomes.map((entry) => ({ entry, elapsed: null as string | null })),
   ];
   const activeSummary = activeWithElapsed[0];
-  const buttonLabel =
-    items.length > 0
-      ? "Needs attention: " + items.length
-      : activeSummary
-        ? activeSummary.entry.label + " · " + activeSummary.elapsed
-        : outcomes.length > 0
-          ? "Review activity"
-          : "Activity";
+  const activeSummary = activeWithElapsed[0];
+  const statusIndicators = [
+    { phase: "working", label: "waiting", count: activeOperations.length },
+    { phase: "attention", label: "pending approval", count: items.length },
+    { phase: "complete", label: "done", count: outcomes.filter((entry) => entry.phase === "complete").length },
+    { phase: "error", label: "error", count: outcomes.filter((entry) => entry.phase === "error").length },
+    { phase: "unresolved", label: "unresolved", count: outcomes.filter((entry) => entry.phase === "unresolved").length },
+    { phase: "unavailable", label: "unavailable", count: outcomes.filter((entry) => entry.phase === "unavailable").length },
+  ].filter((indicator) => indicator.count > 0);
+  const activityLabel = [
+    "Activity",
+    ...statusIndicators.map((indicator) => `${indicator.count} ${indicator.label}`),
+  ].join(", ");
 
   function openEntry(entry: ActivityEntry) {
     setOpen(false);
     if (entry.fruitId) {
       onOpenFruit(entry.fruitId);
+      return;
+    }
+    if (entry.workspaceTarget) {
+      onOpenWorkspace(entry.workspaceTarget);
       return;
     }
     if (entry.destination) onNavigate(entry.destination);
@@ -412,34 +467,30 @@ export function ActivityCenter({
           type="button"
           className={items.length > 0 ? "pending-toggle" : "activity-toggle"}
           data-testid={items.length > 0 ? "pending-attention" : "activity-toggle"}
-          aria-label={
-            items.length > 0
-              ? "Needs attention: " + items.length + " pending confirmation" + (items.length === 1 ? "" : "s")
-              : buttonLabel
-          }
+          aria-label={activityLabel}
           aria-expanded={open}
           aria-controls="activity-panel"
-          title="Open activity and attention"
+          title={activityLabel}
           onClick={() => setOpen((current) => !current)}
         >
-          {buttonLabel}
+          Activity
         </button>
-        {items.length > 0 && activeSummary ? (
+        {statusIndicators.map((indicator) => (
+          <span
+            key={indicator.phase}
+            className="activity-indicator"
+            data-phase={indicator.phase}
+            data-testid={`activity-status-${indicator.phase}`}
+          >
+            {indicator.count} {indicator.label}
+          </span>
+        ))}
+        {activeSummary ? (
           <span className="activity-live-summary" role="status">
             {activeSummary.entry.label} · {activeSummary.elapsed}
           </span>
         ) : null}
       </div>
-      {notice ? (
-        <p className="pending-note" data-testid="pending-notice" data-phase={notice.phase}>
-          {notice.message}
-        </p>
-      ) : null}
-      {error ? (
-        <p className="pending-error" data-testid="pending-error" role="alert">
-          {error}
-        </p>
-      ) : null}
       {open ? (
         <div
           className="pending-panel activity-panel glass"
@@ -468,6 +519,7 @@ export function ActivityCenter({
                   className="activity-entry"
                   data-phase={entry.phase}
                   data-testid={entry.testId}
+                  role={entry.phase === "error" || entry.phase === "unavailable" ? "alert" : undefined}
                 >
                   <div className="activity-entry-copy">
                     <strong>{entry.label}</strong>
