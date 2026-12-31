@@ -336,7 +336,7 @@ Greenhouse does not use host networking and does not need
 
 - **Opt-in:** the `ui` compose service sits behind the `ui` profile and never
   starts unless `--profile ui` is passed. One command brings it up alongside
-  the host Stem: `docker compose --profile ui up -d`.
+  the host Stem: `bash scripts/greenhouse-compose.sh --profile ui up -d`.
 - **Local Unix transport:** `/health`, `/v1*`, and `/ws` go through
   `/var/lib/opentendril-transport/stem.sock`: the same authenticated mux the
   Stem already serves on loopback TCP. Socket reachability is not
@@ -366,7 +366,7 @@ Greenhouse does not use host networking and does not need
   attributes keep `'unsafe-inline'` (`style-src-attr`): an XSS payload can
   no longer inject an arbitrary `<style>` element for CSS-based
   exfiltration or UI redress.
-- **Explicit TCP mode:** `STEM_HOST=stem.example docker compose --profile ui-tcp up -d`
+- **Explicit TCP mode:** `STEM_HOST=stem.example bash scripts/greenhouse-compose.sh --profile ui-tcp up -d`
   selects TCP only. That profile pins `STEM_TRANSPORT=tcp`, requires
   `STEM_HOST` at container start, and mounts no
   `/var/lib/opentendril-transport` bind. A missing local socket on
@@ -422,8 +422,8 @@ branch, HEAD, the index, a worktree, a Tendril-owned ref, or any other ref
 changes, and the failure names that class. A Fruit branch is a local branch,
 so it stays under that check.
 
-`docker compose --profile ui` remains the declarative reference for this
-container contract. `make dev-deploy` is the supported local replacement
+`bash scripts/greenhouse-compose.sh --profile ui` supplies the checkout version
+and revision to the declarative Compose build. `make dev-deploy` is the supported local replacement
 from a checkout.
 
 ## 7. Understanding retained work and Fruit

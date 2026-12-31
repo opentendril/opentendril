@@ -6,7 +6,7 @@
 #
 # Declared phony so the committed root `stem`/`tendril` binaries don't make
 # these targets look "up to date" and get skipped (which broke `make install`).
-.PHONY: stem install mcp-client install-mcp-client stem-all build up down health test-stem test-install test-dev-deploy test-documentation test-all hooks hygiene clean check-all help dev-deploy dev-rollback
+.PHONY: stem install mcp-client install-mcp-client stem-all build up down health test-stem test-install test-dev-deploy test-documentation test-greenhouse-compose test-all hooks hygiene clean check-all help dev-deploy dev-rollback
 
 # --- Stem Binaries ---
 # Canonical release identity is the root VERSION file. Artifact names read it
@@ -76,7 +76,7 @@ stem-all: ## Cross-compile Stem for linux and macOS
 # --- Docker ---
 build: ## Build all containers
 	@echo "🌱 Building containers from OpenTendril version $(BUILD_VERSION)..."
-	docker compose build
+	bash scripts/greenhouse-compose.sh build
 
 up: ## Start the Go Stem orchestrator locally
 	go run -tags "$(STEM_BUILD_TAGS)" ./cmd/stem serve
@@ -106,7 +106,10 @@ dev-rollback: ## Restore the preserved release Greenhouse container
 test-documentation: ## Validate the Greenhouse documentation manifest and build identity
 	cd ui && npm run test:docs
 
-test-all: test-stem test-documentation ## Run all tests
+test-greenhouse-compose: ## Validate checkout identity passed to the Compose Greenhouse build
+	bash scripts/greenhouse-compose-test.sh
+
+test-all: test-stem test-documentation test-greenhouse-compose ## Run all tests
 
 hooks: ## Install the repo's git hooks (gofmt-on-commit + source-hygiene guards)
 	git config core.hooksPath .githooks

@@ -6,9 +6,9 @@ import {
   extractSectionSummary,
   loadDocumentationBundle,
   resolveInternalDocumentationLink,
+  resolveRepositorySourceLink,
   safeDocumentationUrl,
   type DocumentationBundle,
-  type DocumentationDocument,
 } from "../lib/documentation";
 
 export type DocumentationTarget = {
@@ -16,9 +16,9 @@ export type DocumentationTarget = {
   section?: string;
 };
 
-function sourceUrl(bundle: DocumentationBundle, document: DocumentationDocument): string | null {
+function sourceUrl(bundle: DocumentationBundle, sourcePath: string): string | null {
   if (!/^[0-9a-f]{40,64}$/i.test(bundle.revision)) return null;
-  return `https://github.com/opentendril/opentendril/blob/${bundle.revision}/${document.path}`;
+  return `https://github.com/opentendril/opentendril/blob/${bundle.revision}/${sourcePath.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 export function DocumentationLibrary({
@@ -155,6 +155,16 @@ export function DocumentationLibrary({
           </a>
         );
       }
+      const repositorySource = selectedDocument
+        ? resolveRepositorySourceLink(selectedDocument.path, rawHref, bundle.revision)
+        : null;
+      if (repositorySource) {
+        return (
+          <a href={repositorySource} target="_blank" rel="noreferrer noopener">
+            {children}<span className="external-link-mark" aria-hidden="true"> ↗</span>
+          </a>
+        );
+      }
       if (rawHref.startsWith("#")) {
         const section = rawHref.slice(1);
         return (
@@ -166,7 +176,7 @@ export function DocumentationLibrary({
       return <span className="documentation-blocked-link">{children}</span>;
     },
   };
-  const currentSource = selectedDocument ? sourceUrl(bundle, selectedDocument) : null;
+  const currentSource = selectedDocument ? sourceUrl(bundle, selectedDocument.path) : null;
 
   return (
     <section className="documentation-library" aria-labelledby="documentation-title" data-testid="documentation-library">

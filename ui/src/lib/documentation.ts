@@ -166,3 +166,52 @@ export function safeDocumentationUrl(value: string): string | null {
     return null;
   }
 }
+
+export function resolveRepositorySourceLink(
+  currentPath: string,
+  href: string,
+  revision: string,
+): string | null {
+  if (
+    !href ||
+    href.startsWith("//") ||
+    href.startsWith("#") ||
+    /^[a-z][a-z0-9+.-]*:/i.test(href) ||
+    !/^[0-9a-f]{40,64}$/i.test(revision)
+  ) {
+    return null;
+  }
+
+  const rawPath = href.split(/[?#]/, 1)[0];
+  if (!rawPath) return null;
+  let pathStack = rawPath.startsWith("/")
+    ? []
+    : currentPath.replace(/^\/+/, "").split("/").slice(0, -1);
+  try {
+    for (const rawSegment of rawPath.split("/")) {
+      const segment = decodeURIComponent(rawSegment);
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        if (pathStack.length === 0) return null;
+        pathStack = pathStack.slice(0, -1);
+      } else if (segment.includes("/") || segment.includes("\\") || segment.includes("\0")) {
+        return null;
+      } else {
+        pathStack.push(segment);
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (pathStack.length === 0) return null;
+
+  const repositoryPath = pathStack.map((segment) => encodeURIComponent(segment)).join("/");
+  let target: URL;
+  try {
+    target = new URL(href, `https://documentation.invalid/${currentPath.replace(/^\/+/, "")}`);
+  } catch {
+    return null;
+  }
+  if (target.origin !== "https://documentation.invalid") return null;
+  return `https://github.com/opentendril/opentendril/blob/${revision.toLowerCase()}/${repositoryPath}${target.search}${target.hash}`;
+}

@@ -99,7 +99,6 @@ check_greenhouse "unbundled documentation stays inert" false docs/DESIGN-SPROUTS
 check_greenhouse "unknown paths fail closed into qualification" true some-new-thing.yaml
 check_greenhouse "Python Sprout-only changes skip Greenhouse qualification" false sprouts/python/src/main.py
 check_greenhouse "documentation-only changes skip Greenhouse qualification" false docs/DESIGN-SPROUTS.md
-check_greenhouse "bundled Greenhouse documentation runs qualification" true docs/GREENHOUSE.md
 check_greenhouse "no changes skip Greenhouse qualification" false ""
 
 

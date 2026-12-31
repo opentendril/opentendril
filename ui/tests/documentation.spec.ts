@@ -36,9 +36,9 @@ test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", a
       body: JSON.stringify({
         schemaVersion: 1,
         version: "test",
-        revision: "development",
-        development: true,
-        identity: "OpenTendril test · development build",
+        revision: "a".repeat(40),
+        development: false,
+        identity: "OpenTendril test · source aaaaaaaaaaaa",
         documents: [
           {
             id: "about",
@@ -55,7 +55,11 @@ test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", a
               "",
               "[Bundled section](docs/GREENHOUSE.md#safe-section)",
               "",
-              "[Unknown local file](private.md)",
+              "[Repository source](ui/README.md)",
+              "",
+              "[Untrusted network link](//example.invalid/private.md)",
+              "",
+              "[Repository traversal](../../../../private.md)",
             ].join("\n"),
           },
           {
@@ -76,7 +80,12 @@ test("bundled Markdown cannot execute HTML, unsafe URLs, or remote resources", a
   expect(await page.evaluate(() => (window as Window & { __helpUnsafe?: boolean }).__helpUnsafe)).toBeUndefined();
   await expect(page.locator("img")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Unsafe link" })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Unknown local file" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Untrusted network link" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Repository traversal" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Repository source" })).toHaveAttribute(
+    "href",
+    `https://github.com/opentendril/opentendril/blob/${"a".repeat(40)}/ui/README.md`,
+  );
 
   await page.getByRole("link", { name: "Bundled section" }).click();
   await expect(page.getByRole("heading", { name: "Safe section", exact: true })).toBeVisible();

@@ -200,20 +200,54 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.locator(".garden")).toBeVisible();
     checks.push("narrow review preserves active context and returns to the supporting Garden without changing the Phytomer");
 
+    await flushRequests();
+    const lifecycleReadsBeforeContextHelp = requestCount("/v1/lifecycle");
+    const fruitReadsBeforeContextHelp = requestCount("/v1/fruit");
     await primaryNavigation.getByRole("button", { name: "Fruit", exact: true }).click();
     await expect(pageHeading("Fruit")).toHaveText("Fruit");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
+    await page.getByRole("button", { name: "Help with Fruit" }).click();
+    await expect(page.getByTestId("context-help-fruit-review")).toBeVisible();
+    await expect(page.getByTestId("context-help-fruit-review")).toContainText("Learn more: What does Fruit review show?");
+    await page.screenshot({ path: path.join(evidenceDir, "fruit-contextual-help-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Learn more: What does Fruit review show?" }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fruit review state", exact: true })).toBeVisible();
+    await page.screenshot({ path: path.join(evidenceDir, "fruit-documentation-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to previous view" }).click();
+    await expect(pageHeading("Fruit")).toHaveText("Fruit");
+    await expect(page.getByTestId("context-help-fruit-review")).toBeVisible();
+    await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(4);
+    await page.getByRole("button", { name: "Close contextual help" }).click();
     await page.screenshot({
       path: path.join(evidenceDir, "fruit-desktop.png"),
       fullPage: true,
     });
+    checks.push("Fruit contextual help opens its canonical review section and returns with inventory unchanged");
 
     await primaryNavigation.getByRole("button", { name: "Plots", exact: true }).click();
     await expect(pageHeading("Plots")).toHaveText("Plots");
+    await page.getByRole("button", { name: "Help with Plots" }).click();
+    await expect(page.getByTestId("context-help-plots")).toBeVisible();
+    await expect(page.getByTestId("context-help-plots")).toContainText("Learn more: What are Plots?");
+    await page.screenshot({ path: path.join(evidenceDir, "plots-contextual-help-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Learn more: What are Plots?" }).click();
+    await expect(page.getByTestId("documentation-library")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Retained workspaces", exact: true })).toBeVisible();
+    await page.screenshot({ path: path.join(evidenceDir, "plots-documentation-desktop.png"), fullPage: true });
+    await page.getByRole("button", { name: "Return to previous view" }).click();
+    await expect(pageHeading("Plots")).toHaveText("Plots");
+    await expect(page.getByTestId("context-help-plots")).toBeVisible();
+    await page.getByRole("button", { name: "Close contextual help" }).click();
+    await flushRequests();
+    expect(requestCount("/v1/lifecycle")).toBe(lifecycleReadsBeforeContextHelp);
+    expect(requestCount("/v1/fruit")).toBe(fruitReadsBeforeContextHelp);
+    expect(websocketPaths).toHaveLength(1);
     await page.screenshot({
       path: path.join(evidenceDir, "plots-desktop.png"),
       fullPage: true,
     });
+    checks.push("Plots contextual help opens its canonical retained-workspace section and returns to the same view");
     await flushRequests();
     const lifecycleReadsBeforeNavigation = requestCount("/v1/lifecycle");
     const fruitReadsBeforeNavigation = requestCount("/v1/fruit");
@@ -419,7 +453,11 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
             "seed-fruit-navigation-desktop.png",
             "engineering-historical-beta-desktop.png",
             "engineering-review-narrow.png",
+            "fruit-contextual-help-desktop.png",
+            "fruit-documentation-desktop.png",
             "fruit-desktop.png",
+            "plots-contextual-help-desktop.png",
+            "plots-documentation-desktop.png",
             "plots-desktop.png",
             "lifecycle-confirmation.png",
             "stale-evidence.png",
