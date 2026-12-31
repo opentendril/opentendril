@@ -4591,6 +4591,7 @@ test.describe("lifecycle inventory", () => {
     await openWorkspacesPage(page);
     const readsBeforeInspect = inventoryReads;
     await page.getByTestId("inspect-run-workspace-alloc-target").click();
+    await page.getByTestId("activity-toggle").click();
     const feedback = page.getByTestId("workspace-navigation-feedback");
     await expect(feedback).toHaveAttribute("data-phase", "error");
     await expect(feedback).toContainText("RunWorkspace alloc-target");

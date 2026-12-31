@@ -567,12 +567,12 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("narrow Activity content has no horizontal overflow and both approval controls can be scrolled into view");
 
     const lifecycleReadsBeforeWorkspaceNavigation = requestCount("/v1/lifecycle");
-    await expect(page.getByTestId("workspace-navigation-feedback")).toHaveAttribute(
-      "data-phase",
-      "error",
-      { timeout: delayedWorkspaceResponseMs + 2000 },
-    );
+    await expect(page.getByTestId("activity-status-error")).toBeVisible({
+      timeout: delayedWorkspaceResponseMs + 2000,
+    });
+    await activityToggle.click();
     const workspaceFeedback = page.getByTestId("workspace-navigation-feedback");
+    await expect(workspaceFeedback).toHaveAttribute("data-phase", "error");
     await expect(workspaceFeedback).toContainText("RunWorkspace qualification-run-active");
     await expect(workspaceFeedback).toContainText("qualification workspace inspection unavailable");
     await expect(workspaceFeedback).toHaveAttribute("role", "alert");
