@@ -424,6 +424,8 @@ export function ActivityCenter({
           : notice.phase === "failed"
             ? "error"
             : "unresolved",
+      detailTestId: "pending-notice",
+      detailPhase: notice.phase,
     });
   }
 
@@ -525,7 +527,9 @@ export function ActivityCenter({
                 >
                   <div className="activity-entry-copy">
                     <strong>{entry.label}</strong>
-                    <p>{entry.message}</p>
+                    <p data-testid={entry.detailTestId} data-phase={entry.detailPhase}>
+                      {entry.message}
+                    </p>
                     {elapsed ? (
                       <span className="activity-elapsed" data-testid="activity-elapsed">
                         Elapsed {elapsed}
