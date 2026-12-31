@@ -525,7 +525,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       });
       await activityToggle.click();
       const activityPanel = page.getByTestId("activity-panel");
-      await expect(activityPanel).toContainText("qualification-run-active");
+      await expect(activityPanel).toContainText("Refreshing lifecycle evidence");
       await expect(activityPanel.getByTestId("fruit-navigation-feedback")).toHaveAttribute(
         "data-phase",
         "unresolved",
