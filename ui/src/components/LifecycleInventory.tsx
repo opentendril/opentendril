@@ -720,7 +720,7 @@ function WorkspaceInspectionPanel({
         <Fact label="Retention reason" value={report.reason || "Not reported"} />
       </dl>
       <p className="lifecycle-consequences">
-        Delete removes only this exact linked workspace after the Stem verifies it is clean and unchanged. Unowned, unverified, unique-work, and unmerged branches remain preserved. No Fruit claim or remote Git branch is deleted.
+        Delete removes this exact delegated workspace after the Stem verifies it is clean and unchanged. The Stem may remove its exact owned local branch only when it proves the branch has no unique work or its Fruit is verified merged; otherwise, the branch remains available for review. Fruit claims and remote branch references are not deleted.
       </p>
       {blockedReason ? (
         <p className="lifecycle-unavailable" data-testid="workspace-abandon-blocked" role="status">
@@ -731,7 +731,7 @@ function WorkspaceInspectionPanel({
         <WorkspaceActionConfirmation
           action="delete"
           disabled={busy}
-          consequences={`This will request deletion of the delegated workspace for ${pollen} on ${substrate}. The Stem will recheck exact identity, freshness, and cleanliness. Unique work and unmerged branches remain preserved.`}
+          consequences={`This requests deletion of the delegated workspace for ${pollen} on ${substrate}. The Stem rechecks exact identity, freshness, and cleanliness. It may also remove the exact owned local branch when no-unique-work or verified-merged checks pass; otherwise, the branch remains available for review. Fruit claims and remote branch references are not deleted.`}
           onConfirm={() => onDeleteDelegated(pollen, substrate, report)}
           onCancel={() => setConfirmingAction(null)}
         />
