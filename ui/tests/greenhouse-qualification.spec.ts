@@ -342,7 +342,10 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
         if (!reader || !content) return false;
         const readerBounds = reader.getBoundingClientRect();
         const contentBounds = content.getBoundingClientRect();
-        return Math.abs((readerBounds.left + readerBounds.right) / 2 - (contentBounds.left + contentBounds.right) / 2) < 3;
+        const readerStyle = window.getComputedStyle(reader);
+        const contentLeft = readerBounds.left + reader.clientLeft + Number.parseFloat(readerStyle.paddingLeft);
+        const contentRight = readerBounds.left + reader.clientLeft + reader.clientWidth - Number.parseFloat(readerStyle.paddingRight);
+        return Math.abs((contentLeft + contentRight) / 2 - (contentBounds.left + contentBounds.right) / 2) < 3;
       });
       expect(centredReader, `Help readable column centred at ${viewport.name}`).toBe(true);
     }
