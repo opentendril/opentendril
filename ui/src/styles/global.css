@@ -3411,3 +3411,22 @@ input, textarea, select { font: inherit; }
     height: min(40dvh, 260px);
   }
 }
+
+/* Keep the expanded Garden compact and give its canvas an explicit visible size. */
+.garden-secondary[open] {
+  display: block;
+  height: auto;
+  min-height: 0;
+}
+
+.garden-secondary[open] .garden {
+  display: block;
+  height: 220px;
+  min-height: 220px;
+}
+
+@media (max-width: 920px) {
+  .garden-secondary[open] .garden {
+    height: 180px;
+    min-height: 180px;
+  }
