@@ -1228,7 +1228,7 @@ export function LifecycleInventory({
               data-testid={`lifecycle-section-${section.source}`}
             >
               <div className="lifecycle-section-heading">
-                <h2>{section.title}</h2>
+                {section.source !== "fruit" ? <h2>{section.title}</h2> : null}
                 {section.source === "run-workspace" &&
                 sourceStatus(inventory, section.source).state === "available" &&
                 inventory?.runWorkspaces != null ? (
