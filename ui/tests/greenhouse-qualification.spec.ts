@@ -320,6 +320,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("documentation-library")).toBeVisible();
     await expect(page.getByRole("heading", { name: /Greenhouse.*Command Center UI/ })).toBeVisible();
     await page.screenshot({ path: path.join(evidenceDir, "documentation-library-desktop.png"), fullPage: true });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, "help-" + viewport.name + ".png"),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
     await expect(contextualHelp("canopy")).toBeVisible();
@@ -347,6 +355,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       path: path.join(evidenceDir, "cultivation-desktop.png"),
       fullPage: true,
     });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, "cultivation-" + viewport.name + ".png"),
+        animations: "disabled",
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
 
     await expect(page.getByTestId("review-completed-seed")).toBeVisible();
