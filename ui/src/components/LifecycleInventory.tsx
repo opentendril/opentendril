@@ -664,7 +664,7 @@ function WorkspaceInspectionPanel({
           <WorkspaceActionConfirmation
             action="delete"
             disabled={busy}
-            consequences={`This will request deletion of execution workspace ${allocationRunId}. The Stem will recheck exact identity, freshness, and cleanliness. Committed Fruit and Git branches remain preserved.`}
+            consequences={`This requests deletion of execution workspace ${allocationRunId}. The Stem rechecks exact identity, freshness, and cleanliness. If its owned local branch has no commits beyond its recorded base, the Stem may remove it; a branch carrying committed Fruit remains available for review. Fruit claims and remote branch references are not deleted.`}
             onConfirm={() => onDeleteRun(allocationRunId, report)}
             onCancel={() => setConfirmingAction(null)}
           />
