@@ -986,7 +986,7 @@ test("reviews a completed Seed directly and a different Phytomer without changin
   expect(evidenceRequests).toHaveLength(activeEvidenceRequests);
 
   await page
-    .getByRole("button", { name: "Review Seed output for Phytomer e2e-seed-review-history" })
+    .getByRole("button", { name: "Review output for Phytomer tendril-e2e-seed-review-history" })
     .click();
   await expect(page.getByTestId("seed-review-goal")).toHaveText(
     "Historical Seed from another Phytomer",
