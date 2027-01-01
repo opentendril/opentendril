@@ -478,7 +478,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await page
-      .getByRole("button", { name: "Review Seed output for Phytomer greenhouse-qualification-beta" })
+      .getByRole("button", { name: "Review output for Phytomer greenhouse-qualification-beta" })
       .click();
     const historicalReview = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(historicalReview).toBeVisible();
