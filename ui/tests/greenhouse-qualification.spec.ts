@@ -288,6 +288,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   };
   const requestCount = (requestPath: string, method = "GET") =>
     requests.filter((request) => request.path === requestPath && request.method === method).length;
+  const evidenceRequestCount = () =>
+    requests.filter((request) =>
+      request.path === "/v1/fruit" ||
+      request.path.endsWith("/events") ||
+      request.path.endsWith("/watch") ||
+      request.path.includes("/seeds/runs/") ||
+      request.path.endsWith("/sprout-runs"),
+    ).length;
 
   try {
     await page.goto("/");
