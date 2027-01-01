@@ -284,7 +284,7 @@ if (
   GREENHOUSE_QUALIFICATION_API_KEY="$api_key" \
   GREENHOUSE_QUALIFICATION_EVIDENCE_DIR="$evidence_dir" \
   PLAYWRIGHT_BROWSERS_PATH="$playwright_browsers_path" \
-    timeout --kill-after=10s 12m npx playwright test tests/greenhouse-qualification.spec.ts
+    timeout --kill-after=10s 12m npx playwright test tests/greenhouse-qualification.spec.ts tests/greenhouse-qualification-delete.spec.ts
 ) >"$work_dir/packaged-greenhouse-test.raw" 2>&1; then
   :
 else
