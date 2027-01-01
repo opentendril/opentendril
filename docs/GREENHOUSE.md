@@ -452,23 +452,36 @@ archived in the inventory. Archived items remain available through the
 Archived and All views and retain their observed Git review state. Review
 pressure describes all claims, not just the currently visible filter.
 
+Fruit rows remain flat and span the available inventory width. When captured
+dates and Git provenance are available, the row shows its creation, start, and
+completion times and links to the exact repository, branch, commit, and pull
+request. A direct link is withheld if the recorded identities are unsafe or
+conflict. **Review** opens captured engineering evidence only when the Fruit
+record has an exact Seed or Sprout relationship; it does not retarget active
+work.
+
 ### Fruit disposition and archival
 
-A Botanist can keep or archive a Fruit item through its exact opaque identity
-and the current observed evidence. Archiving changes inventory visibility and
-adds disposition history; it does not delete or rewrite a Git reference,
-commit, workspace, Fruit claim, or earlier audit entry. Keeping an archived
-item restores it to the active view. Fresh unknown Git review state requires
+A Botanist can **Archive** or **Restore** a Fruit item through its exact opaque
+identity and the current observed evidence. Each action explains its effect
+and requires confirmation for that item. Archiving changes inventory
+visibility and adds disposition history; it does not delete or rewrite a Git
+reference, commit, workspace, Fruit claim, or earlier audit entry. Restore
+moves an archived item back to Active. Fresh unknown Git review state requires
 explicit acknowledgement before archival; an unavailable or stale observation
 is not proof that a branch is safe to remove.
 
 ### Retained workspaces
 
 Plots presents retained RunWorkspaces and delegated workspaces as distinct
-evidence sources. A workspace may be retained because its files or ownership
-still require review. Inspect the exact reported target and its current state
-before an action. Reclaiming a workspace is separate from archiving Fruit or
-deleting a Git reference.
+evidence sources as flat, full-width rows. A workspace may be retained because
+its files or ownership still require review. Selecting a row highlights that
+exact Plot and opens its details; the close control clears the selection.
+Inventory freshness and each exact inspection's received time are shown
+separately, so a new or failed inspection cannot make older details appear
+current. Inspect the exact reported target and its current state before an
+action. Deleting a workspace is separate from archiving Fruit or deleting a
+Git reference.
 
 ### RunWorkspaces
 
@@ -498,10 +511,11 @@ of presenting it as a new empty inventory.
 
 ### Workspace reconciliation and abandonment
 
-Reconciliation and abandonment are separate actions. Reconciliation asks the
+Reconciliation and **Delete** are separate actions. Reconciliation asks the
 Stem to remove a RunWorkspace only when Core proves it clean and terminal.
-Abandonment requires a fresh inspection and confirmation of the exact target;
-the Stem refuses dirty, unverified, unknown-cleanliness, stale, active, or
-upgrade-quiescent targets as applicable. Delegated-workspace abandonment also
-preserves work branches that are unowned, open, closed-unmerged, unverified,
-or unique. These controls do not archive Fruit or delete Git references.
+Delete is available only when the current exact inspection supports it and
+requires a confirmation naming the target and consequences. The Stem refuses
+dirty, unverified, unknown-cleanliness, stale, active, or upgrade-quiescent
+targets as applicable. Delegated-workspace deletion also preserves work
+branches that are unowned, open, closed-unmerged, unverified, or unique. These
+controls do not archive Fruit or delete Git references.

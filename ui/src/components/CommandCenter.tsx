@@ -9,6 +9,7 @@ import { DrilldownDrawer } from "./DrilldownDrawer";
 import { SeedOutputReview } from "./SeedOutputReview";
 import { LifecycleInventory } from "./LifecycleInventory";
 import { ActivityCenter } from "./PendingConfirmations";
+import type { FruitInventoryItem, SproutRun } from "../lib/types";
 import { TendrilMark } from "./TendrilMark";
 import { HomeDashboard } from "./HomeDashboard";
 import { ContextHelpButton, ContextualHelpPanel, DocumentationLibrary, type DocumentationTarget } from "./DocumentationLibrary";
@@ -32,6 +33,9 @@ export function CommandCenter() {
   const hydrationError = useStem((state) => state.hydrationError);
   const drilldown = useStem((state) => state.drilldown);
   const seedReviewPhytomerId = useStem((state) => state.seedReviewPhytomerId);
+  const runsBySession = useStem((state) => state.runsBySession);
+  const openDrilldown = useStem((state) => state.openDrilldown);
+  const openSeedReview = useStem((state) => state.openSeedReview);
   const operatorName = useConnection((state) => state.operatorName);
   const resetConnection = useConnection((state) => state.reset);
   const [page, setPage] = useState<PrimaryPage>("home");
@@ -86,6 +90,21 @@ export function CommandCenter() {
   function openWorkspaceEntry(target: WorkspaceTarget) {
     setWorkspaceFocusTarget(target);
     navigate("workspaces");
+  }
+
+  function openFruitReview(item: FruitInventoryItem) {
+    if (item.producerKind === "seed" && item.phytomerId && item.producerIdentity.trim()) {
+      openSeedReview(item.phytomerId, item.producerIdentity);
+      navigate("work");
+      return;
+    }
+    if (item.producerKind !== "sprout") return;
+    const matches = Object.values(runsBySession)
+      .flat()
+      .filter((run: SproutRun) => run.runId === item.producerIdentity);
+    if (matches.length !== 1) return;
+    openDrilldown(matches[0]);
+    navigate("work");
   }
 
   const reviewing = Boolean(drilldown || seedReviewPhytomerId);
@@ -204,6 +223,8 @@ export function CommandCenter() {
             hidden={page !== "fruit" && page !== "workspaces"}
             focusFruitId={fruitFocusId}
             focusWorkspaceTarget={workspaceFocusTarget}
+            onReviewFruit={openFruitReview}
+            onCloseWorkspaceDetails={() => setWorkspaceFocusTarget(null)}
             contextualTopic={contextHelp?.page === page ? contextHelp.topicId : null}
             onContextHelp={openContextHelp}
             onCloseContextHelp={closeContextHelp}

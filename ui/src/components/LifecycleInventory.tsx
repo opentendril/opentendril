@@ -9,15 +9,17 @@ import type {
   LifecycleInventory,
   LifecycleRunWorkspace,
   LifecycleSourceStatus,
+  SproutRun,
 } from "../lib/types";
+import { seedGitEvidence } from "../lib/fruit";
 import { ContextHelpButton, ContextualHelpPanel, type DocumentationTarget } from "./DocumentationLibrary";
 
 const sections = [
   { source: "fruit", title: "Fruit", empty: "No Fruit entries were reported." },
   {
     source: "run-workspace",
-    title: "RunWorkspaces",
-    empty: "No RunWorkspace entries were reported.",
+    title: "Execution workspaces",
+    empty: "No execution workspaces were reported.",
   },
   {
     source: "delegated-workspace",
@@ -42,6 +44,12 @@ function sourceStatus(
   return found;
 }
 
+function sourceLabel(source: string): string {
+  if (source === "run-workspace") return "execution workspace";
+  if (source === "delegated-workspace") return "delegated workspace";
+  return "Fruit";
+}
+
 function Fact({ label, value }: { label: string; value: string }) {
   return (
     <>
@@ -49,6 +57,117 @@ function Fact({ label, value }: { label: string; value: string }) {
       <dd>{value}</dd>
     </>
   );
+}
+
+function PlotFact({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="plot-fact">
+      <span>{label}</span>
+      <span>{value}</span>
+    </span>
+  );
+}
+
+function formatTimestamp(value?: string): string {
+  if (!value?.trim()) return "Not recorded";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown";
+  if (
+    date.getUTCFullYear() === 1 &&
+    date.getUTCMonth() === 0 &&
+    date.getUTCDate() === 1 &&
+    date.getUTCHours() === 0 &&
+    date.getUTCMinutes() === 0 &&
+    date.getUTCSeconds() === 0 &&
+    date.getUTCMilliseconds() === 0
+  ) {
+    return "Not recorded";
+  }
+  return date.toLocaleString();
+}
+
+function reviewStateLabel(state: string): string {
+  switch (state) {
+    case "outstanding":
+      return "Awaiting Git review";
+    case "unknown":
+      return "Git review unknown";
+    case "closed-unmerged":
+      return "Closed without merging";
+    case "merged":
+      return "Merged";
+    default:
+      return state.trim() || "Review state not reported";
+  }
+}
+
+function dispositionLabel(disposition?: string): string {
+  switch (disposition) {
+    case "unreviewed":
+      return "Not yet reviewed";
+    case "keep":
+      return "Kept active";
+    case "archive":
+      return "Archived";
+    default:
+      return "Not reported";
+  }
+}
+
+function ownershipLabel(state?: string): string {
+  switch (state?.trim().toLowerCase()) {
+    case "matched":
+      return "Verified match";
+    case "missing-registry":
+      return "Ownership record unavailable";
+    case "mismatched":
+    case "missing":
+      return "Not matched";
+    case "unknown":
+    case "unverified":
+      return "Not verified";
+    default:
+      return state?.trim().replace(/[-_]+/g, " ") || "Not known";
+  }
+}
+
+function historyLabel(state?: string): string {
+  switch (state?.trim().toLowerCase()) {
+    case "matched":
+      return "Matches current history";
+    case "contradictory":
+      return "Evidence conflicts";
+    case "historical":
+      return "Older allocation";
+    case "unknown":
+      return "Not known";
+    case "missing":
+      return "Not available";
+    default:
+      return state?.trim().replace(/[-_]+/g, " ") || "Not reported";
+  }
+}
+
+function sameWorkspaceTarget(a: WorkspaceTarget | null, b: WorkspaceTarget | null): boolean {
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === "run-workspace"
+    ? a.allocationRunId === (b as typeof a).allocationRunId
+    : a.pollen === (b as typeof a).pollen && a.substrate === (b as typeof a).substrate;
+}
+
+function inspectionMatchesTarget(inspection: WorkspaceInspection | null, target: WorkspaceTarget): boolean {
+  if (!inspection || inspection.kind !== target.kind) return false;
+  return inspection.kind === "run-workspace"
+    ? target.kind === "run-workspace" && inspection.allocationRunId === target.allocationRunId
+    : target.kind === "delegated-workspace" &&
+      inspection.pollen === target.pollen &&
+      inspection.substrate === target.substrate;
+}
+
+function workspaceTargetLabel(target: WorkspaceTarget): string {
+  return target.kind === "run-workspace"
+    ? `execution workspace ${target.allocationRunId}`
+    : `delegated workspace for ${target.pollen} on ${target.substrate}`;
 }
 
 interface FruitDispositionSelection {
@@ -78,15 +197,22 @@ function FruitRow({
   item,
   busy,
   focused,
+  canReview,
+  onReview,
   onSelectDisposition,
 }: {
   item: FruitInventoryItem;
   busy: boolean;
   focused: boolean;
+  canReview: boolean;
+  onReview: (item: FruitInventoryItem) => void;
   onSelectDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
 }) {
   const canMutate = Boolean(item.fruitId && item.disposition && item.visibility);
   const event = item.dispositionEvent;
+  const gitEvidence = seedGitEvidence(null, null, item);
+  const stateLabel = reviewStateLabel(item.reviewState);
+  const restore = item.visibility === "archived";
   return (
     <article
       className="lifecycle-row fruit-row"
@@ -100,36 +226,63 @@ function FruitRow({
         <div>
           <h3>{item.repository || "Fruit claim"}</h3>
           <p>
-            {item.branch || "Branch not reported"} · Git review {item.reviewState}
+            {item.branch || "Branch not reported"} · {stateLabel}
           </p>
         </div>
-        <span className={`review-pill review-${item.reviewState}`}>{item.reviewState}</span>
       </div>
       <p className="lifecycle-row-reason">
         {item.disposition === "unreviewed"
-          ? "This claim remains active for Botanist review."
+          ? "This Fruit is active and ready for engineering review."
           : item.visibility === "archived"
-            ? "This claim is archived from the active inventory and remains available in the Archived and All views."
+            ? "This Fruit is hidden from Active and remains available in Archived and All."
             : item.disposition === "keep"
-              ? "This claim is kept in the active inventory."
-              : "The Stem did not report a disposition or visibility reason."}
+              ? "This Fruit is kept in Active."
+              : "The Stem did not report why this Fruit is visible here."}
       </p>
+      <div className="fruit-timeline" data-testid="fruit-evidence-freshness">
+        {item.createdAt ? <span>Created {formatTimestamp(item.createdAt)}</span> : null}
+        {item.startedAt ? <span>Started {formatTimestamp(item.startedAt)}</span> : null}
+        {item.finishedAt ? <span>Completed {formatTimestamp(item.finishedAt)}</span> : null}
+        {event?.observedAt ? <span>Git state observed {formatTimestamp(event.observedAt)}</span> : null}
+        {event?.recordedAt ? <span>Last action {formatTimestamp(event.recordedAt)}</span> : null}
+      </div>
+      <div className="fruit-git-links" data-testid="fruit-git-links">
+        {gitEvidence.repositoryUrl ? (
+          <a href={gitEvidence.repositoryUrl} target="_blank" rel="noopener noreferrer">Repository ↗</a>
+        ) : null}
+        {gitEvidence.branchUrl ? (
+          <a href={gitEvidence.branchUrl} target="_blank" rel="noopener noreferrer">Branch ↗</a>
+        ) : null}
+        {gitEvidence.commitUrl ? (
+          <a href={gitEvidence.commitUrl} target="_blank" rel="noopener noreferrer">Commit ↗</a>
+        ) : null}
+        {gitEvidence.pullRequestUrl ? (
+          <a href={gitEvidence.pullRequestUrl} target="_blank" rel="noopener noreferrer">
+            Pull request #{item.pullRequest} ↗
+          </a>
+        ) : null}
+        {gitEvidence.note ? <span className="lifecycle-link-note">{gitEvidence.note}</span> : null}
+      </div>
       <details className="lifecycle-technical">
-        <summary>Review evidence and technical details</summary>
+        <summary>Record details</summary>
         <dl className="lifecycle-facts">
           {item.fruitId ? <Fact label="Fruit ID" value={item.fruitId} /> : null}
           <Fact label="Producer" value={`${item.producerKind} ${item.producerIdentity}`.trim()} />
           <Fact label="Repository" value={item.repository || "unreported"} />
           <Fact label="Branch" value={item.branch} />
           <Fact label="Commit" value={item.commit} />
-          <Fact label="Git review" value={item.reviewState} />
+          <Fact label="Git review" value={stateLabel} />
           {item.unknownReason ? <Fact label="Unknown" value={item.unknownReason} /> : null}
-          {item.pullRequest ? <Fact label="Pull request" value={`#${item.pullRequest}`} /> : null}
-          {item.disposition ? <Fact label="Disposition" value={item.disposition} /> : null}
+          {item.pullRequest ? <Fact label="Pull request" value={String(item.pullRequest)} /> : null}
+          <Fact label="Created" value={formatTimestamp(item.createdAt)} />
+          <Fact label="Started" value={formatTimestamp(item.startedAt)} />
+          <Fact label="Completed" value={formatTimestamp(item.finishedAt)} />
+          <Fact label="Disposition" value={dispositionLabel(item.disposition)} />
           {item.visibility ? <Fact label="Visibility" value={item.visibility} /> : null}
           {event ? (
             <>
-              <Fact label="Recorded at" value={event.recordedAt} />
+              <Fact label="Action recorded" value={formatTimestamp(event.recordedAt)} />
+              <Fact label="Git state observed" value={formatTimestamp(event.observedAt)} />
               <Fact label="Decision event" value={String(event.eventId)} />
               {event.actor ? <Fact label="Actor" value={event.actor} /> : null}
               <Fact
@@ -147,32 +300,43 @@ function FruitRow({
           ) : null}
         </dl>
       </details>
-      {canMutate ? (
-        <div className="lifecycle-actions">
-          {item.visibility !== "archived" ? (
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              data-testid={`archive-fruit-${item.fruitId}`}
-              onClick={() => onSelectDisposition(item, "archive")}
-            >
-              Archive
-            </button>
-          ) : null}
-          {item.visibility === "archived" || item.disposition === "unreviewed" ? (
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              data-testid={`keep-fruit-${item.fruitId}`}
-              onClick={() => onSelectDisposition(item, "keep")}
-            >
-              {item.visibility === "archived" ? "Restore (keep)" : "Keep"}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="lifecycle-actions">
+        {canReview ? (
+          <button
+            type="button"
+            className="btn-quiet"
+            disabled={busy}
+            data-testid={`review-fruit-${item.fruitId}`}
+            onClick={() => onReview(item)}
+          >
+            Review
+          </button>
+        ) : (
+          <span className="lifecycle-link-note">Captured engineering evidence is not linked to this Fruit record.</span>
+        )}
+        {canMutate && item.visibility !== "archived" ? (
+          <button
+            type="button"
+            className="btn-quiet"
+            disabled={busy}
+            data-testid={`archive-fruit-${item.fruitId}`}
+            onClick={() => onSelectDisposition(item, "archive")}
+          >
+            Archive
+          </button>
+        ) : null}
+        {canMutate && (restore || item.disposition === "unreviewed") ? (
+          <button
+            type="button"
+            className="btn-quiet"
+            disabled={busy}
+            data-testid={`keep-fruit-${item.fruitId}`}
+            onClick={() => onSelectDisposition(item, "keep")}
+          >
+            {restore ? "Restore" : "Keep"}
+          </button>
+        ) : null}
+      </div>
     </article>
   );
 }
@@ -192,6 +356,8 @@ function FruitDispositionPanel({
   const [ackUnverified, setAckUnverified] = useState(false);
   const { item, action, expected, fruitId } = selection;
   const requiresUnknownAck = action === "archive" && expected.reviewState === "unknown";
+  const restoring = action === "keep" && expected.visibility === "archived";
+  const actionLabel = action === "archive" ? "Archive" : restoring ? "Restore" : "Keep";
 
   useEffect(() => {
     setConfirmed(false);
@@ -204,24 +370,34 @@ function FruitDispositionPanel({
       aria-label="Fruit disposition confirmation"
       data-testid="fruit-disposition-panel"
     >
-      <h2>{action === "archive" ? "Archive Fruit claim" : "Keep Fruit claim"}</h2>
+      <div className="lifecycle-detail-heading">
+        <h2>{actionLabel} Fruit</h2>
+        <button type="button" className="lifecycle-close" onClick={onClose} aria-label="Close Fruit confirmation">
+          ×
+        </button>
+      </div>
       <dl className="lifecycle-facts">
         <Fact label="Fruit ID" value={fruitId} />
         <Fact label="Producer" value={`${expected.producerKind} ${expected.producerIdentity}`.trim()} />
         <Fact label="Repository" value={expected.repository || "unreported"} />
         <Fact label="Branch" value={expected.branch} />
         <Fact label="Commit" value={expected.commit} />
-        <Fact label="Git review" value={expected.reviewState} />
+        <Fact label="Git review" value={reviewStateLabel(expected.reviewState)} />
         {expected.unknownReason ? <Fact label="Unknown" value={expected.unknownReason} /> : null}
-        <Fact label="Current disposition" value={expected.disposition} />
-        <Fact label="Current visibility" value={expected.visibility} />
+        <Fact label="Current disposition" value={dispositionLabel(expected.disposition)} />
+        <Fact
+          label="Current visibility"
+          value={expected.visibility === "archived" ? "Archived" : expected.visibility === "active" ? "Active" : "Not reported"}
+        />
         <Fact label="Last event" value={String(expected.lastEventId)} />
-        <Fact label="Target disposition" value={action} />
+        <Fact label="Target action" value={actionLabel} />
       </dl>
       <p className="lifecycle-consequences">
         {action === "archive"
-          ? "Consequences: archiving changes inventory visibility to archived only. It does not change Git review state, and it does not delete or modify Git refs, commits, pull requests, workspaces, the original Fruit claim, provenance, or prior audit history. Archived Fruit remains discoverable in the Archived and All views and can be restored with Keep."
-          : "Consequences: recording Keep sets disposition to keep and visibility to active (restoring archived Fruit to active inventory). It does not accept, merge, or modify any Git ref, commit, pull request, or workspace."}
+          ? "Archive moves this Fruit out of Active. It remains available in Archived and All. Git review state, Git refs, commits, pull requests, workspaces, provenance, and the original claim are unchanged."
+          : restoring
+            ? "Restore moves this Fruit back to Active. Git review state, Git refs, commits, pull requests, and workspaces are unchanged."
+            : "Keep records this Fruit as active for ongoing review. It does not accept, merge, or modify any Git ref, commit, pull request, or workspace."}
       </p>
       {requiresUnknownAck ? (
         <>
@@ -253,7 +429,7 @@ function FruitDispositionPanel({
           disabled={busy}
           onChange={(event) => setConfirmed(event.target.checked)}
         />
-        <span>I confirm this exact Fruit target and its consequences.</span>
+        <span>I confirm {actionLabel.toLowerCase()} for this exact Fruit and understand the consequences above.</span>
       </label>
       <div className="lifecycle-actions">
         <button
@@ -270,7 +446,7 @@ function FruitDispositionPanel({
             })
           }
         >
-          {action === "archive" ? "Confirm archive" : "Confirm keep"}
+          {action === "archive" ? "Confirm archive" : restoring ? "Confirm restore" : "Confirm keep"}
         </button>
         <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
           Cancel
@@ -283,289 +459,299 @@ function FruitDispositionPanel({
 function RunWorkspaceRow({
   item,
   busy,
-  focused,
-  onInspect,
+  selected,
+  onSelect,
 }: {
   item: LifecycleRunWorkspace;
   busy: boolean;
-  focused: boolean;
-  onInspect: (allocationRunId: string) => void;
+  selected: boolean;
+  onSelect: (allocationRunId: string) => void;
 }) {
-  const canInspect = Boolean(item.allocationRunId && !item.historical);
+  const label = item.allocationRunId || item.path || "unidentified execution workspace";
   return (
-    <article
-      className="lifecycle-row"
-      data-testid="lifecycle-run-workspace-row"
-      data-activity-target={focused ? "true" : undefined}
-      aria-current={focused ? "location" : undefined}
-      tabIndex={focused ? -1 : undefined}
+    <button
+      type="button"
+      className={selected ? "lifecycle-row plot-row plot-row-selected" : "lifecycle-row plot-row"}
+      data-testid={`inspect-run-workspace-${item.allocationRunId || "unidentified"}`}
+      data-kind="lifecycle-run-workspace-row"
+      data-plot-target={`run:${label}`}
+      aria-pressed={selected}
+      disabled={busy}
+      aria-label={`Select execution workspace ${label}`}
+      onClick={() => item.allocationRunId && onSelect(item.allocationRunId)}
     >
-      <dl className="lifecycle-facts">
-        <Fact label="Allocation" value={item.allocationRunId || "unreported"} />
-        <Fact label="Repository" value={item.repository} />
-        <Fact label="Branch" value={item.branch} />
-        <Fact label="Ownership" value={item.ownershipState} />
-        <Fact label="Clean" value={item.cleanKnown ? String(item.clean) : "unknown"} />
-        <Fact label="Reported reclaimable" value={String(item.autoReconcileable)} />
-        <Fact label="Reason" value={item.reason} />
-      </dl>
-      {canInspect ? (
-        <div className="lifecycle-actions">
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={busy}
-            data-testid={`inspect-run-workspace-${item.allocationRunId}`}
-            onClick={() => onInspect(item.allocationRunId!)}
-          >
-            Inspect
-          </button>
-        </div>
-      ) : null}
-    </article>
+      <span className="plot-row-heading">
+        <strong>{item.repository || "Execution workspace"}</strong>
+        <span>{selected ? "Selected" : "View details"}</span>
+      </span>
+      <span className="plot-facts">
+        <PlotFact label="Run" value={item.allocationRunId || "Not reported"} />
+        <PlotFact label="Repository" value={item.repository || "Not reported"} />
+        <PlotFact label="Branch" value={item.branch || "Not reported"} />
+        <PlotFact label="Ownership" value={ownershipLabel(item.ownershipState)} />
+        <PlotFact label="Workspace status" value={!item.cleanKnown ? "Cleanliness not known" : item.clean ? "Clean" : "Has uncommitted changes"} />
+        <PlotFact label="Retention reason" value={item.reason || "Not reported"} />
+      </span>
+    </button>
   );
 }
 
 function DelegatedRow({
   item,
   busy,
-  focused,
-  onInspect,
+  selected,
+  onSelect,
 }: {
   item: LifecycleDelegatedWorkspace;
   busy: boolean;
-  focused: boolean;
-  onInspect: (pollen: string, substrate: string) => void;
+  selected: boolean;
+  onSelect: (pollen: string, substrate: string) => void;
 }) {
-  const canInspect = Boolean(item.pollen && item.substrate);
+  const label = `${item.substrate || "unknown Substrate"} · ${item.pollen || "unknown Pollen"}`;
   return (
-    <article
-      className="lifecycle-row"
-      data-testid="lifecycle-delegated-row"
-      data-activity-target={focused ? "true" : undefined}
-      aria-current={focused ? "location" : undefined}
-      tabIndex={focused ? -1 : undefined}
+    <button
+      type="button"
+      className={selected ? "lifecycle-row plot-row plot-row-selected" : "lifecycle-row plot-row"}
+      data-testid={`inspect-delegated-workspace-${item.substrate || "unknown"}-${item.pollen || "unknown"}`}
+      data-kind="lifecycle-delegated-row"
+      data-plot-target={`delegated:${label}`}
+      aria-pressed={selected}
+      disabled={busy}
+      aria-label={`Select delegated workspace ${label}`}
+      onClick={() => item.pollen && item.substrate && onSelect(item.pollen, item.substrate)}
     >
-      <dl className="lifecycle-facts">
-        <Fact label="Pollen" value={item.pollen || "unreported"} />
-        <Fact label="Substrate" value={item.substrate || "unreported"} />
-        <Fact label="Repository" value={item.repository || "unreported"} />
-        <Fact label="Branch" value={item.currentBranch || "unreported"} />
-        <Fact label="Verified" value={String(item.workspaceVerified)} />
-        <Fact label="Reported reclaimable" value={String(item.autoReclaimable)} />
-        <Fact label="Fruit" value={item.fruitState || "unreported"} />
-        <Fact label="Reason" value={item.reason} />
-      </dl>
-      {canInspect ? (
-        <div className="lifecycle-actions">
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={busy}
-            data-testid={`inspect-delegated-workspace-${item.substrate}-${item.pollen}`}
-            onClick={() => onInspect(item.pollen, item.substrate)}
-          >
-            Inspect
-          </button>
-        </div>
-      ) : null}
-    </article>
+      <span className="plot-row-heading">
+        <strong>{item.repository || item.substrate || "Delegated workspace"}</strong>
+        <span>{selected ? "Selected" : "View details"}</span>
+      </span>
+      <span className="plot-facts">
+        <PlotFact label="Requester" value={item.pollen || "Not reported"} />
+        <PlotFact label="Substrate" value={item.substrate || "Not reported"} />
+        <PlotFact label="Repository" value={item.repository || "Not reported"} />
+        <PlotFact label="Branch" value={item.currentBranch || "Not reported"} />
+        <PlotFact label="Identity" value={item.workspaceVerified ? "Verified" : "Not verified"} />
+        <PlotFact label="Workspace status" value={!item.cleanKnown ? "Cleanliness not known" : item.clean ? "Clean" : "Has uncommitted changes"} />
+        <PlotFact label="Fruit" value={item.fruitState || "Not reported"} />
+        <PlotFact label="Retention reason" value={item.reason || "Not reported"} />
+      </span>
+    </button>
+  );
+}
+
+type WorkspaceConfirmationAction = "delete" | "reconcile";
+
+function WorkspaceActionConfirmation({
+  action,
+  consequences,
+  disabled,
+  onConfirm,
+  onCancel,
+}: {
+  action: WorkspaceConfirmationAction;
+  consequences: string;
+  disabled: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const label = action === "delete" ? "Delete" : "Reconcile";
+  return (
+    <div className="workspace-action-confirmation" role="group" aria-label={`${label} confirmation`}>
+      <h3>Confirm {label.toLowerCase()}</h3>
+      <p>{consequences}</p>
+      <label className="lifecycle-confirm-label">
+        <input
+          type="checkbox"
+          data-testid="workspace-confirm-checkbox"
+          checked={confirmed}
+          disabled={disabled}
+          onChange={(event) => setConfirmed(event.target.checked)}
+        />
+        <span>I understand this exact workspace action and its consequences.</span>
+      </label>
+      <div className="lifecycle-actions">
+        <button
+          type="button"
+          className="btn-primary"
+          data-testid={action === "delete" ? "confirm-abandon-workspace" : "confirm-reconcile-workspace"}
+          disabled={disabled || !confirmed}
+          onClick={() => {
+            setConfirmed(false);
+            onConfirm();
+          }}
+        >
+          {action === "delete" ? "Confirm delete" : "Confirm reconciliation"}
+        </button>
+        <button type="button" className="btn-quiet" disabled={disabled} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
   );
 }
 
 function WorkspaceInspectionPanel({
   inspection,
+  observedAt,
   busy,
-  onReinspect,
+  onRefresh,
   onReconcile,
-  onAbandonRun,
-  onAbandonDelegated,
+  onDeleteRun,
+  onDeleteDelegated,
   onClose,
 }: {
   inspection: WorkspaceInspection;
+  observedAt: string | null;
   busy: boolean;
-  onReinspect: () => void;
+  onRefresh: () => void;
   onReconcile: (allocationRunId: string) => void;
-  onAbandonRun: (allocationRunId: string, expected: LifecycleRunWorkspace) => void;
-  onAbandonDelegated: (
+  onDeleteRun: (allocationRunId: string, expected: LifecycleRunWorkspace) => void;
+  onDeleteDelegated: (
     pollen: string,
     substrate: string,
     expected: LifecycleDelegatedWorkspace,
   ) => void;
   onClose: () => void;
 }) {
-  const [confirmed, setConfirmed] = useState(false);
-
-  useEffect(() => {
-    setConfirmed(false);
-  }, [inspection]);
+  const [confirmingAction, setConfirmingAction] = useState<WorkspaceConfirmationAction | null>(null);
+  useEffect(() => setConfirmingAction(null), [inspection]);
 
   if (inspection.kind === "run-workspace") {
     const { report, allocationRunId } = inspection;
-    const cleanAllowed =
+    const canDelete =
       report.cleanKnown &&
       report.clean &&
       !report.historical &&
-      Boolean(report.allocationRunId) &&
+      report.allocationRunId === allocationRunId &&
       report.historyState !== "contradictory";
     const blockedReason = !report.cleanKnown
-      ? "The Stem refuses Greenhouse abandonment when workspace cleanliness cannot be established."
+      ? "workspace cleanliness was not verified"
       : !report.clean
-        ? "The Stem refuses Greenhouse abandonment for dirty workspaces."
-        : report.historical || !report.allocationRunId || report.historyState === "contradictory"
-          ? "Exact non-contradictory allocation evidence is required before abandonment."
+        ? "the workspace has uncommitted changes"
+        : report.historical || report.allocationRunId !== allocationRunId || report.historyState === "contradictory"
+          ? "the exact current allocation could not be verified"
           : null;
 
+    const fruitGitEvidence = seedGitEvidence({
+      fruitRepository: report.fruitRepository,
+      branch: report.fruitBranch,
+      commit: report.fruitCommit,
+    });
     return (
-      <section
-        className="lifecycle-inspect-panel"
-        aria-label="Workspace inspection and confirmation"
-        data-testid="workspace-inspection-panel"
-      >
-        <h2>RunWorkspace inspection</h2>
+      <section className="lifecycle-inspect-panel" aria-label="Execution workspace details" data-testid="workspace-inspection-panel">
+        <div className="lifecycle-detail-heading">
+          <h2>Execution workspace details</h2>
+          <button type="button" className="lifecycle-close" onClick={onClose} aria-label="Close Plot details">×</button>
+        </div>
+        {observedAt ? <p className="lifecycle-freshness">Evidence checked {formatTimestamp(observedAt)}</p> : null}
         <dl className="lifecycle-facts">
-          <Fact label="Allocation" value={report.allocationRunId || allocationRunId} />
-          <Fact label="Repository" value={report.repository} />
-          <Fact label="Path" value={report.path || "unreported"} />
-          <Fact label="Branch" value={report.branch} />
-          <Fact label="Head" value={report.headKnown ? report.head || "unreported" : "unknown"} />
-          <Fact label="Ownership" value={report.ownershipState} />
-          <Fact label="History" value={report.historyState || "unreported"} />
-          <Fact label="Clean" value={report.cleanKnown ? String(report.clean) : "unknown"} />
-          <Fact
-            label="Unique commits"
-            value={report.uniqueCommitsKnown ? String(report.uniqueCommits ?? 0) : "unknown"}
-          />
+          <Fact label="Run" value={report.allocationRunId || allocationRunId} />
+          <Fact label="Repository" value={report.repository || "Not reported"} />
+          <Fact label="Path" value={report.path || "Not reported"} />
+          <Fact label="Branch" value={report.branch || "Not reported"} />
+          <Fact label="Head commit" value={report.headKnown ? report.head || "Not reported" : "Not known"} />
+          <Fact label="Ownership" value={ownershipLabel(report.ownershipState)} />
+          <Fact label="History" value={historyLabel(report.historyState)} />
+          <Fact label="Workspace status" value={!report.cleanKnown ? "Cleanliness not known" : report.clean ? "Clean" : "Has uncommitted changes"} />
+          <Fact label="Created" value={formatTimestamp(report.createdAt)} />
+          <Fact label="Unique commits" value={report.uniqueCommitsKnown ? String(report.uniqueCommits ?? 0) : "Not known"} />
           {report.fruitBranch ? <Fact label="Fruit branch" value={report.fruitBranch} /> : null}
           {report.fruitCommit ? <Fact label="Fruit commit" value={report.fruitCommit} /> : null}
-          <Fact label="Reported reclaimable" value={String(report.autoReconcileable)} />
-          <Fact label="Reason" value={report.reason} />
+          <Fact label="Retention reason" value={report.reason || "Not reported"} />
         </dl>
+        {fruitGitEvidence.repositoryUrl || fruitGitEvidence.branchUrl || fruitGitEvidence.commitUrl ? (
+          <div className="fruit-git-links" data-testid="plot-fruit-git-links">
+            {fruitGitEvidence.repositoryUrl ? <a href={fruitGitEvidence.repositoryUrl} target="_blank" rel="noopener noreferrer">Fruit repository ↗</a> : null}
+            {fruitGitEvidence.branchUrl ? <a href={fruitGitEvidence.branchUrl} target="_blank" rel="noopener noreferrer">Fruit branch ↗</a> : null}
+            {fruitGitEvidence.commitUrl ? <a href={fruitGitEvidence.commitUrl} target="_blank" rel="noopener noreferrer">Fruit commit ↗</a> : null}
+          </div>
+        ) : null}
+        {fruitGitEvidence.note ? <p className="lifecycle-link-note">{fruitGitEvidence.note}</p> : null}
         <p className="lifecycle-consequences">
-          Consequences: removing this linked worktree leaves any branch carrying committed Fruit
-          preserved for review. No Fruit archival or remote Git ref deletion occurs. Reconcile
-          removes state only if Core proves it clean and terminal; abandon requires fresh
-          evidence and a clean workspace verified under the Stem lock.
+          Delete removes this exact linked workspace after the Stem verifies it is clean and unchanged. The Stem may also remove its owned local branch when it has no commits beyond its recorded base. A branch carrying committed Fruit remains available for review. Fruit claims and remote branch references are not deleted.
         </p>
         {blockedReason ? (
           <p className="lifecycle-unavailable" data-testid="workspace-abandon-blocked" role="status">
-            {blockedReason}
+            Delete is unavailable because {blockedReason}. The Stem will continue to enforce this restriction.
           </p>
         ) : null}
-        <label className="lifecycle-confirm-label">
-          <input
-            type="checkbox"
-            data-testid="workspace-confirm-checkbox"
-            checked={confirmed}
-            disabled={busy || (!cleanAllowed && !report.autoReconcileable)}
-            onChange={(event) => setConfirmed(event.target.checked)}
+        {confirmingAction === "delete" ? (
+          <WorkspaceActionConfirmation
+            action="delete"
+            disabled={busy}
+            consequences={`This requests deletion of execution workspace ${allocationRunId}. The Stem rechecks exact identity, freshness, and cleanliness. If its owned local branch has no commits beyond its recorded base, the Stem may remove it; a branch carrying committed Fruit remains available for review. Fruit claims and remote branch references are not deleted.`}
+            onConfirm={() => onDeleteRun(allocationRunId, report)}
+            onCancel={() => setConfirmingAction(null)}
           />
-          <span>I confirm this exact target and its consequences.</span>
-        </label>
+        ) : null}
+        {confirmingAction === "reconcile" ? (
+          <WorkspaceActionConfirmation
+            action="reconcile"
+            disabled={busy}
+            consequences={`This asks the Stem to reconcile execution workspace ${allocationRunId}. The Stem removes it only if its own current evidence proves it safe and terminal.`}
+            onConfirm={() => onReconcile(allocationRunId)}
+            onCancel={() => setConfirmingAction(null)}
+          />
+        ) : null}
         <div className="lifecycle-actions">
-          <button type="button" className="btn-ghost" disabled={busy} onClick={onReinspect}>
-            Re-inspect
-          </button>
+          <button type="button" className="btn-quiet" data-testid="refresh-workspace-evidence" disabled={busy} onClick={onRefresh}>Refresh evidence</button>
           {report.autoReconcileable ? (
-            <button
-              type="button"
-              className="btn-ghost"
-              data-testid="confirm-reconcile-workspace"
-              disabled={busy || !confirmed}
-              onClick={() => onReconcile(allocationRunId)}
-            >
-              Reconcile workspace
-            </button>
+            <button type="button" className="btn-quiet" data-testid="begin-reconcile-workspace" disabled={busy} onClick={() => setConfirmingAction("reconcile")}>Reconcile</button>
           ) : null}
-          <button
-            type="button"
-            className="btn-ghost"
-            data-testid="confirm-abandon-workspace"
-            disabled={busy || !cleanAllowed || !confirmed}
-            onClick={() => onAbandonRun(allocationRunId, report)}
-          >
-            Abandon workspace
-          </button>
-          <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <button type="button" className="btn-quiet" data-testid="begin-delete-workspace" disabled={busy || !canDelete} onClick={() => setConfirmingAction("delete")}>Delete</button>
         </div>
       </section>
     );
   }
 
   const { report, pollen, substrate } = inspection;
-  const cleanAllowed = report.workspaceVerified && report.cleanKnown && report.clean;
+  const canDelete = report.workspaceVerified && report.cleanKnown && report.clean;
   const blockedReason = !report.workspaceVerified
-    ? "The Stem refuses abandonment when delegated workspace identity cannot be verified."
+    ? "the workspace identity was not verified"
     : !report.cleanKnown
-      ? "The Stem refuses Greenhouse abandonment when workspace cleanliness cannot be established."
+      ? "workspace cleanliness was not verified"
       : !report.clean
-        ? "The Stem refuses Greenhouse abandonment for dirty workspaces."
+        ? "the workspace has uncommitted changes"
         : null;
-
   return (
-    <section
-      className="lifecycle-inspect-panel"
-      aria-label="Workspace inspection and confirmation"
-      data-testid="workspace-inspection-panel"
-    >
-      <h2>Delegated workspace inspection</h2>
+    <section className="lifecycle-inspect-panel" aria-label="Delegated workspace details" data-testid="workspace-inspection-panel">
+      <div className="lifecycle-detail-heading">
+        <h2>Delegated workspace details</h2>
+        <button type="button" className="lifecycle-close" onClick={onClose} aria-label="Close Plot details">×</button>
+      </div>
+      {observedAt ? <p className="lifecycle-freshness">Evidence checked {formatTimestamp(observedAt)}</p> : null}
       <dl className="lifecycle-facts">
-        <Fact label="Pollen" value={report.pollen || pollen} />
+        <Fact label="Requester" value={report.pollen || pollen} />
         <Fact label="Substrate" value={report.substrate || substrate} />
-        <Fact label="Repository" value={report.repository || "unreported"} />
-        <Fact label="Path" value={report.path || "unreported"} />
-        <Fact label="Branch" value={report.currentBranch || "unreported"} />
-        <Fact label="Head" value={report.head || "unreported"} />
-        <Fact label="Verified" value={String(report.workspaceVerified)} />
-        <Fact label="Branch owned" value={String(report.branchOwned)} />
-        <Fact label="Clean" value={report.cleanKnown ? String(report.clean) : "unknown"} />
-        <Fact
-          label="Unique work"
-          value={report.uniqueWorkKnown ? String(report.uniqueWork ?? false) : "unknown"}
-        />
-        <Fact label="Fruit" value={report.fruitState || "unreported"} />
-        <Fact label="Reported reclaimable" value={String(report.autoReclaimable)} />
-        <Fact label="Reason" value={report.reason} />
+        <Fact label="Repository" value={report.repository || "Not reported"} />
+        <Fact label="Path" value={report.path || "Not reported"} />
+        <Fact label="Branch" value={report.currentBranch || "Not reported"} />
+        <Fact label="Head commit" value={report.head || "Not reported"} />
+        <Fact label="Identity" value={report.workspaceVerified ? "Verified" : "Not verified"} />
+        <Fact label="Branch ownership" value={report.branchOwned ? "Owned by this workspace" : "Not owned"} />
+        <Fact label="Workspace status" value={!report.cleanKnown ? "Cleanliness not known" : report.clean ? "Clean" : "Has uncommitted changes"} />
+        <Fact label="Unique work" value={report.uniqueWorkKnown ? report.uniqueWork ? "Present" : "None reported" : "Not known"} />
+        <Fact label="Fruit" value={report.fruitState || "Not reported"} />
+        <Fact label="Retention reason" value={report.reason || "Not reported"} />
       </dl>
       <p className="lifecycle-consequences">
-        Consequences: abandoning removes only this exact linked worktree after the Stem verifies
-        it is clean and unchanged under lock. Unowned, open, closed-unmerged, unverified, or
-        unique-work branches remain preserved for review. No Fruit archival or remote Git ref
-        deletion occurs.
+        Delete removes this exact delegated workspace after the Stem verifies it is clean and unchanged. The Stem may remove its exact owned local branch only when it proves the branch has no unique work or its Fruit is verified merged; otherwise, the branch remains available for review. Fruit claims and remote branch references are not deleted.
       </p>
       {blockedReason ? (
         <p className="lifecycle-unavailable" data-testid="workspace-abandon-blocked" role="status">
-          {blockedReason}
+          Delete is unavailable because {blockedReason}. The Stem will continue to enforce this restriction.
         </p>
       ) : null}
-      <label className="lifecycle-confirm-label">
-        <input
-          type="checkbox"
-          data-testid="workspace-confirm-checkbox"
-          checked={confirmed}
-          disabled={busy || !cleanAllowed}
-          onChange={(event) => setConfirmed(event.target.checked)}
+      {confirmingAction === "delete" ? (
+        <WorkspaceActionConfirmation
+          action="delete"
+          disabled={busy}
+          consequences={`This requests deletion of the delegated workspace for ${pollen} on ${substrate}. The Stem rechecks exact identity, freshness, and cleanliness. It may also remove the exact owned local branch when no-unique-work or verified-merged checks pass; otherwise, the branch remains available for review. Fruit claims and remote branch references are not deleted.`}
+          onConfirm={() => onDeleteDelegated(pollen, substrate, report)}
+          onCancel={() => setConfirmingAction(null)}
         />
-        <span>I confirm this exact target and its consequences.</span>
-      </label>
+      ) : null}
       <div className="lifecycle-actions">
-        <button type="button" className="btn-ghost" disabled={busy} onClick={onReinspect}>
-          Re-inspect
-        </button>
-        <button
-          type="button"
-          className="btn-ghost"
-          data-testid="confirm-abandon-workspace"
-          disabled={busy || !cleanAllowed || !confirmed}
-          onClick={() => onAbandonDelegated(pollen, substrate, report)}
-        >
-          Abandon workspace
-        </button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
-          Cancel
-        </button>
+        <button type="button" className="btn-quiet" data-testid="refresh-workspace-evidence" disabled={busy} onClick={onRefresh}>Refresh evidence</button>
+        <button type="button" className="btn-quiet" data-testid="begin-delete-workspace" disabled={busy || !canDelete} onClick={() => setConfirmingAction("delete")}>Delete</button>
       </div>
     </section>
   );
@@ -588,26 +774,30 @@ function SectionRows({
   busy,
   fruitFilter,
   focusFruitId,
+  runsBySession,
+  onReviewFruit,
   onSelectFruitDisposition,
-  onInspectRun,
-  onInspectDelegated,
-  focusWorkspaceTarget,
+  onSelectRun,
+  onSelectDelegated,
+  selectedWorkspaceTarget,
 }: {
   source: (typeof sections)[number]["source"];
   inventory: LifecycleInventory | null;
   busy: boolean;
   fruitFilter: FruitVisibilityFilter;
   focusFruitId: string | null;
+  runsBySession: Record<string, SproutRun[]>;
+  onReviewFruit: (item: FruitInventoryItem) => void;
   onSelectFruitDisposition: (item: FruitInventoryItem, action: "keep" | "archive") => void;
-  onInspectRun: (allocationRunId: string) => void;
-  onInspectDelegated: (pollen: string, substrate: string) => void;
-  focusWorkspaceTarget: WorkspaceTarget | null;
+  onSelectRun: (allocationRunId: string) => void;
+  onSelectDelegated: (pollen: string, substrate: string) => void;
+  selectedWorkspaceTarget: WorkspaceTarget | null;
 }) {
   const status = sourceStatus(inventory, source);
   if (status.state !== "available") {
     return (
       <p className="lifecycle-unavailable" data-testid={`lifecycle-unavailable-${source}`} role="status">
-        {source} evidence is unavailable. {status.reason}
+        {sourceLabel(source)} evidence is unavailable. {status.reason}
       </p>
     );
   }
@@ -637,6 +827,12 @@ function SectionRows({
         item={item}
         busy={busy}
         focused={Boolean(item.fruitId && item.fruitId === focusFruitId)}
+        canReview={
+          (item.producerKind === "seed" && Boolean(item.phytomerId && item.producerIdentity.trim())) ||
+          (item.producerKind === "sprout" &&
+            Object.values(runsBySession).flat().filter((run) => run.runId === item.producerIdentity).length === 1)
+        }
+        onReview={onReviewFruit}
         onSelectDisposition={onSelectFruitDisposition}
       />
     ));
@@ -646,7 +842,7 @@ function SectionRows({
     if (items == null) {
       return (
         <p className="lifecycle-unavailable" data-testid="lifecycle-unavailable-run-workspace" role="status">
-          run-workspace evidence is unavailable. entries were not reported
+          Execution workspace entries are unavailable because the Stem did not report them.
         </p>
       );
     }
@@ -658,11 +854,11 @@ function SectionRows({
         key={item.allocationRunId || item.path || item.branch}
         item={item}
         busy={busy}
-        focused={
-          focusWorkspaceTarget?.kind === "run-workspace" &&
-          focusWorkspaceTarget.allocationRunId === item.allocationRunId
+        selected={
+          selectedWorkspaceTarget?.kind === "run-workspace" &&
+          selectedWorkspaceTarget.allocationRunId === item.allocationRunId
         }
-        onInspect={onInspectRun}
+        onSelect={onSelectRun}
       />
     ));
   }
@@ -670,7 +866,7 @@ function SectionRows({
   if (items == null) {
     return (
       <p className="lifecycle-unavailable" data-testid="lifecycle-unavailable-delegated-workspace" role="status">
-        delegated-workspace evidence is unavailable. entries were not reported
+        Delegated workspace entries are unavailable because the Stem did not report them.
       </p>
     );
   }
@@ -682,12 +878,12 @@ function SectionRows({
       key={`${item.substrate}:${item.pollen}:${item.path}`}
       item={item}
       busy={busy}
-      focused={
-        focusWorkspaceTarget?.kind === "delegated-workspace" &&
-        focusWorkspaceTarget.pollen === item.pollen &&
-        focusWorkspaceTarget.substrate === item.substrate
+      selected={
+        selectedWorkspaceTarget?.kind === "delegated-workspace" &&
+        selectedWorkspaceTarget.pollen === item.pollen &&
+        selectedWorkspaceTarget.substrate === item.substrate
       }
-      onInspect={onInspectDelegated}
+      onSelect={onSelectDelegated}
     />
   ));
 }
@@ -698,6 +894,8 @@ export function LifecycleInventory({
   focusFruitId = null,
   focusWorkspaceTarget = null,
   contextualTopic = null,
+  onReviewFruit,
+  onCloseWorkspaceDetails,
   onContextHelp,
   onCloseContextHelp,
   onLearnMore,
@@ -707,6 +905,8 @@ export function LifecycleInventory({
   focusFruitId?: string | null;
   focusWorkspaceTarget?: WorkspaceTarget | null;
   contextualTopic?: string | null;
+  onReviewFruit: (item: FruitInventoryItem) => void;
+  onCloseWorkspaceDetails: () => void;
   onContextHelp: (topicId: string) => void;
   onCloseContextHelp: () => void;
   onLearnMore: (target: DocumentationTarget) => void;
@@ -714,9 +914,13 @@ export function LifecycleInventory({
   const inventory = useStem((state) => state.lifecycleInventory);
   const status = useStem((state) => state.lifecycleStatus);
   const error = useStem((state) => state.lifecycleError);
+  const lifecycleObservedAt = useStem((state) => state.lifecycleObservedAt);
   const refresh = useStem((state) => state.loadLifecycleInventory);
   const inspection = useStem((state) => state.workspaceInspection);
+  const inspectionObservedAt = useStem((state) => state.workspaceInspectionObservedAt);
   const inspecting = useStem((state) => state.workspaceInspecting);
+  const operationTarget = useStem((state) => state.workspaceOperationTarget);
+  const runsBySession = useStem((state) => state.runsBySession);
   const busy = useStem((state) => state.workspaceActionBusy);
   const notice = useStem((state) => state.workspaceNotice);
   const fruitOperation = useStem((state) => state.fruitDispositionOperation);
@@ -732,8 +936,10 @@ export function LifecycleInventory({
   const clearInspection = useStem((state) => state.clearWorkspaceInspection);
   const [fruitFilter, setFruitFilter] = useState<FruitVisibilityFilter>("active");
   const [fruitSelection, setFruitSelection] = useState<FruitDispositionSelection | null>(null);
+  const [selectedWorkspaceTarget, setSelectedWorkspaceTarget] = useState<WorkspaceTarget | null>(null);
 
   const previousFruitOperation = useRef<{ phase: string; fruitId: string } | null>(null);
+  const activityFocusRef = useRef<WorkspaceTarget | null>(null);
   useEffect(() => {
     const previous = previousFruitOperation.current;
     if (
@@ -774,13 +980,50 @@ export function LifecycleInventory({
 
   useEffect(() => {
     if (!focusWorkspaceTarget || hidden || isFruitPage) return;
-    const target = document.querySelector<HTMLElement>(
-      '.lifecycle-row[data-activity-target="true"]',
-    );
-    if (!target) return;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "center", behavior: "auto" });
-  }, [focusWorkspaceTarget, hidden, isFruitPage, inventory]);
+    setSelectedWorkspaceTarget(focusWorkspaceTarget);
+    if (
+      inspectionMatchesTarget(inspection, focusWorkspaceTarget) ||
+      (inspecting && sameWorkspaceTarget(operationTarget, focusWorkspaceTarget)) ||
+      (notice && sameWorkspaceTarget(notice.target, focusWorkspaceTarget)) ||
+      activityFocusRef.current === focusWorkspaceTarget
+    ) {
+      return;
+    }
+    activityFocusRef.current = focusWorkspaceTarget;
+    if (focusWorkspaceTarget.kind === "run-workspace") {
+      void inspectRun(focusWorkspaceTarget.allocationRunId);
+    } else {
+      void inspectDelegated(focusWorkspaceTarget.pollen, focusWorkspaceTarget.substrate);
+    }
+  }, [
+    focusWorkspaceTarget,
+    hidden,
+    isFruitPage,
+    inspection,
+    inspecting,
+    operationTarget,
+    notice,
+    inspectRun,
+    inspectDelegated,
+  ]);
+
+  function selectRunWorkspace(allocationRunId: string) {
+    const target: WorkspaceTarget = { kind: "run-workspace", allocationRunId };
+    setSelectedWorkspaceTarget(target);
+    if (!inspectionMatchesTarget(inspection, target)) void inspectRun(allocationRunId);
+  }
+
+  function selectDelegatedWorkspace(pollen: string, substrate: string) {
+    const target: WorkspaceTarget = { kind: "delegated-workspace", pollen, substrate };
+    setSelectedWorkspaceTarget(target);
+    if (!inspectionMatchesTarget(inspection, target)) void inspectDelegated(pollen, substrate);
+  }
+
+  function closeWorkspaceDetails() {
+    setSelectedWorkspaceTarget(null);
+    clearInspection();
+    onCloseWorkspaceDetails();
+  }
 
   return (
     <section
@@ -804,7 +1047,7 @@ export function LifecycleInventory({
           <p>
             {isFruitPage
               ? "Review the Stem-reported Git state and manage inventory visibility without changing Git."
-              : "Inspect distinct RunWorkspaces and delegated workspaces using the Stem's reported evidence."}
+              : "Select an execution or delegated workspace to see its latest evidence and available actions."}
           </p>
         </div>
         <button
@@ -830,6 +1073,17 @@ export function LifecycleInventory({
       {status === "idle" ? (
         <p className="lifecycle-status" role="status">
           Waiting for the first lifecycle observation from the Stem.
+        </p>
+      ) : null}
+      {lifecycleObservedAt ? (
+        <p
+          className="lifecycle-freshness"
+          data-testid="lifecycle-evidence-freshness"
+          role="status"
+        >
+          Last received from the Stem {formatTimestamp(lifecycleObservedAt)}
+          {status === "loading" ? " · refresh in progress; previous evidence is retained" : ""}
+          {status === "error" ? " · stale because the latest refresh failed" : ""}
         </p>
       ) : null}
       {status === "loading" ? (
@@ -889,9 +1143,9 @@ export function LifecycleInventory({
           ) : null}
           {fruitAvailable && inventory?.fruitCounts ? (
             <p className="lifecycle-review-pressure" data-testid="fruit-review-pressure">
-              All claims review pressure: {inventory.fruitCounts.outstanding} outstanding,{" "}
-              {inventory.fruitCounts.unknown} unknown, {inventory.fruitCounts.closedUnmerged}{" "}
-              closed-unmerged, {inventory.fruitCounts.merged} merged (
+              Git review summary: {inventory.fruitCounts.outstanding} awaiting review,{" "}
+              {inventory.fruitCounts.unknown} with unknown status, {inventory.fruitCounts.closedUnmerged}{" "}
+              closed without merging, {inventory.fruitCounts.merged} merged (
               {inventory.fruitCounts.total} total)
               {status === "error" ? " · stale observation" : ""}
             </p>
@@ -942,14 +1196,24 @@ export function LifecycleInventory({
           ) : null}
           {inspecting ? (
             <p className="lifecycle-status" role="status">
-              Inspecting the exact workspace evidence…
+              Checking evidence for the selected Plot…
             </p>
+          ) : null}
+          {inspecting && operationTarget ? (
+            <section className="lifecycle-inspect-panel" aria-label="Plot details loading" data-testid="workspace-inspection-loading">
+              <div className="lifecycle-detail-heading">
+                <h2>Checking {workspaceTargetLabel(operationTarget)}</h2>
+                <button type="button" className="lifecycle-close" onClick={closeWorkspaceDetails} aria-label="Close Plot details">×</button>
+              </div>
+              <p className="lifecycle-freshness">The previous selection is cleared while fresh evidence for this exact Plot is checked.</p>
+            </section>
           ) : null}
           {inspection ? (
             <WorkspaceInspectionPanel
               inspection={inspection}
+              observedAt={inspectionObservedAt}
               busy={busy || inspecting}
-              onReinspect={() => {
+              onRefresh={() => {
                 if (inspection.kind === "run-workspace") {
                   void inspectRun(inspection.allocationRunId);
                 } else {
@@ -957,11 +1221,11 @@ export function LifecycleInventory({
                 }
               }}
               onReconcile={(id) => void reconcileRun(id)}
-              onAbandonRun={(id, expected) => void abandonRun(id, expected)}
-              onAbandonDelegated={(pollen, substrate, expected) =>
+              onDeleteRun={(id, expected) => void abandonRun(id, expected)}
+              onDeleteDelegated={(pollen, substrate, expected) =>
                 void abandonDelegated(pollen, substrate, expected)
               }
-              onClose={clearInspection}
+              onClose={closeWorkspaceDetails}
             />
           ) : null}
         </>
@@ -977,7 +1241,7 @@ export function LifecycleInventory({
               data-testid={`lifecycle-section-${section.source}`}
             >
               <div className="lifecycle-section-heading">
-                <h2>{section.title}</h2>
+                {section.source !== "fruit" ? <h2>{section.title}</h2> : null}
                 {section.source === "run-workspace" &&
                 sourceStatus(inventory, section.source).state === "available" &&
                 inventory?.runWorkspaces != null ? (
@@ -996,10 +1260,12 @@ export function LifecycleInventory({
                 <SectionRows
                   source={section.source}
                   inventory={inventory}
-                  busy={busy || inspecting || fruitBusy}
+                  busy={section.source === "fruit" ? busy || fruitBusy : busy}
                   fruitFilter={fruitFilter}
                   focusFruitId={focusFruitId}
-                  focusWorkspaceTarget={focusWorkspaceTarget}
+                  runsBySession={runsBySession}
+                  onReviewFruit={onReviewFruit}
+                  selectedWorkspaceTarget={selectedWorkspaceTarget}
                   onSelectFruitDisposition={(item, action) => {
                     if (!item.fruitId) return;
                     setFruitSelection({
@@ -1009,10 +1275,8 @@ export function LifecycleInventory({
                       expected: fruitExpectedSnapshot(item),
                     });
                   }}
-                  onInspectRun={(id) => void inspectRun(id)}
-                  onInspectDelegated={(pollen, substrate) =>
-                    void inspectDelegated(pollen, substrate)
-                  }
+                  onSelectRun={selectRunWorkspace}
+                  onSelectDelegated={selectDelegatedWorkspace}
                 />
               </div>
             </section>
