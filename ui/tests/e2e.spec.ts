@@ -1013,6 +1013,13 @@ test("reviews a completed Seed directly and a different Phytomer without changin
     await page.getByTestId(`engineering-tab-${tab}`).click();
   }
   expect(evidenceRequests).toHaveLength(historicalEvidenceRequests);
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("button", { name: "Canopy", exact: true }).click();
+  await page.locator(
+    `.dashboard-work-list li[data-session-id="${activeId}"] button[aria-label^="Open active Workbench for Phytomer"]`,
+  ).click();
+  await expect(page.getByRole("heading", { name: "Cultivation", exact: true, level: 1 })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Engineering output review" })).not.toBeVisible();
+  await expect(activeWorkbenchContext).toHaveText(activeId);
 });
 
 test("withholds conflicting Fruit provenance and distinguishes missing evidence in Seed review", async ({ page }) => {
