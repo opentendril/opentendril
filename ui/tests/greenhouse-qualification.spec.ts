@@ -540,7 +540,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: path.join(evidenceDir, "engineering-review-narrow.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to Workbench and Garden" }).click();
-    await expect(page.locator(".garden")).toBeVisible();
+    await expect(page.getByTestId("garden-secondary")).toBeVisible();
     checks.push("narrow review preserves active context and returns to the supporting Garden without changing the Phytomer");
 
     await flushRequests();
