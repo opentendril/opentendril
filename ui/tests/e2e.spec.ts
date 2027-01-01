@@ -588,7 +588,7 @@ test("renders plain-language Fruit review and handles all timestamp states", asy
   await expect(reviewSummary).not.toContainText(/All claims review pressure|outstanding|closed-unmerged/);
 
   const absentRow = page.getByTestId("lifecycle-fruit-row").filter({ hasText: "owner/absent" });
-  await expect(absentRow.locator(".lifecycle-row-summary").getByText("Awaiting Git review", { exact: true })).toHaveCount(1);
+  await expect(absentRow.locator(".lifecycle-row-summary")).toContainText("Awaiting Git review");
   await expect(absentRow.locator(".fruit-timeline")).not.toContainText("Created");
   await absentRow.getByText("Record details", { exact: true }).click();
   await expect(absentRow.locator(".lifecycle-facts")).toContainText("Not recorded");
@@ -4872,7 +4872,9 @@ test.describe("lifecycle inventory", () => {
       await page.getByTestId("inspect-run-workspace-alloc-clean").click();
       const inspectPanel = page.getByTestId("workspace-inspection-panel");
       await expect(inspectPanel).toContainText("alloc-clean");
-      await expect(inspectPanel).toContainText("Delete removes only this exact linked workspace");
+      await expect(inspectPanel).toContainText("Delete removes this exact linked workspace");
+      await expect(inspectPanel).toContainText("may also remove its owned local branch");
+      await expect(inspectPanel).toContainText("Fruit claims and remote branch references are not deleted");
       await expect(page.getByTestId("workspace-confirm-checkbox")).toHaveCount(0);
       await expect(page.getByTestId("begin-delete-workspace")).toBeEnabled();
 
