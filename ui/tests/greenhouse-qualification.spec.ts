@@ -411,6 +411,18 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(betaPhytomerCard.locator(".substrate-chip")).toHaveText(
       "greenhouse-qualification-beta",
     );
+    await expect(page.getByTestId("seed-workbench")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Event pulse", exact: true })).toBeVisible();
+    const gardenSecondary = page.getByTestId("garden-secondary");
+    await expect(gardenSecondary).not.toHaveAttribute("open", "");
+    await gardenSecondary.locator("summary").click();
+    await expect(page.getByRole("region", { name: "Living orchestration garden" })).toBeVisible();
+    await page.screenshot({
+      path: path.join(evidenceDir, "cultivation-garden-open-1440x900.png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+    await gardenSecondary.locator("summary").click();
     await page.screenshot({
       path: path.join(evidenceDir, "cultivation-desktop.png"),
       fullPage: true,
