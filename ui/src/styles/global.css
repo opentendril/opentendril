@@ -1912,26 +1912,15 @@ input, textarea, select { font: inherit; }
 
 .work-layout {
   display: grid;
-  grid-template-columns: minmax(220px, 250px) minmax(0, 1fr) minmax(300px, 350px);
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "rail garden chat";
   gap: 12px;
   flex: 1;
   min-height: 0;
 }
 
 .work-layout .rail,
-.work-layout .garden-zone,
 .work-layout .chat-zone {
   min-width: 0;
   min-height: 0;
-}
-
-@media (min-width: 921px) {
-  .greenhouse-shell.reviewing .work-layout {
-    grid-template-columns: minmax(160px, 0.45fr) minmax(0, 2fr) minmax(310px, 0.9fr);
-    grid-template-areas: "rail garden chat";
-  }
 }
 
 .lifecycle-page {
@@ -2367,11 +2356,6 @@ input, textarea, select { font: inherit; }
     padding: 10px 12px;
   }
 
-  .work-layout {
-    grid-template-columns: minmax(195px, 220px) minmax(0, 1fr) minmax(280px, 320px);
-    gap: 10px;
-  }
-
   .topbar-error {
     max-width: 260px;
   }
@@ -2451,27 +2435,6 @@ input, textarea, select { font: inherit; }
 
   .work-host {
     min-height: calc(100dvh - 150px);
-  }
-
-  .work-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(160px, auto) minmax(340px, 52dvh) auto;
-    grid-template-areas:
-      "rail"
-      "garden"
-      "chat";
-  }
-
-  .work-layout .rail {
-    max-height: 340px;
-  }
-
-  .work-layout .garden-zone {
-    min-height: 340px;
-  }
-
-  .work-layout .chat-zone {
-    min-height: 400px;
   }
 
   .lifecycle-section-grid {
@@ -2805,26 +2768,6 @@ input, textarea, select { font: inherit; }
     flex-direction: column;
   }
 
-  .greenhouse-shell.reviewing .work-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(340px, auto) minmax(400px, auto);
-    grid-template-areas:
-      "garden"
-      "chat";
-  }
-
-  .greenhouse-shell.reviewing .work-layout .rail {
-    display: none;
-  }
-
-  .greenhouse-shell.reviewing .work-layout .garden-zone {
-    min-height: 340px;
-  }
-
-  .greenhouse-shell.reviewing .work-layout .chat-zone {
-    display: flex;
-    min-height: 400px;
-  }
 }
 
 /* ── Release-matched Help and contextual documentation ─────────────────── */
@@ -3355,12 +3298,14 @@ input, textarea, select { font: inherit; }
   display: flex;
   flex-direction: column;
   height: min(32dvh, 280px);
-  min-height: 180px;
+  min-height: 0;
 }
 
 .garden-secondary[open] .garden {
   flex: 1;
-  min-height: 0;
+  display: block;
+  height: 220px;
+  min-height: 220px;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -3389,6 +3334,18 @@ input, textarea, select { font: inherit; }
       "evidence";
   }
 
+  .greenhouse-shell.reviewing .work-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "evidence"
+      "workbench";
+  }
+
+  .greenhouse-shell.reviewing .work-layout .rail {
+    display: none;
+  }
+
   .work-layout .rail {
     max-height: 340px;
   }
@@ -3410,22 +3367,7 @@ input, textarea, select { font: inherit; }
   .garden-secondary[open] {
     height: min(40dvh, 260px);
   }
-}
 
-/* Keep the expanded Garden compact and give its canvas an explicit visible size. */
-.garden-secondary[open] {
-  display: block;
-  height: auto;
-  min-height: 0;
-}
-
-.garden-secondary[open] .garden {
-  display: block;
-  height: 220px;
-  min-height: 220px;
-}
-
-@media (max-width: 920px) {
   .garden-secondary[open] .garden {
     height: 180px;
     min-height: 180px;

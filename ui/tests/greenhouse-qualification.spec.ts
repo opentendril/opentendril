@@ -456,6 +456,8 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.setViewportSize({ width: 1440, height: 900 });
     checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.getByTestId("review-completed-seed")).toBeVisible();
     await page.getByTestId("review-completed-seed").click();
     const review = page.getByRole("dialog", { name: "Engineering output review" });
@@ -463,16 +465,62 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     await expect(page.getByTestId("review-active-context")).toContainText("Qualification Fruit alpha");
     await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await flushRequests();
+    const evidenceRequestsBeforeViewportChanges = evidenceRequestCount();
+
     await page.screenshot({ path: path.join(evidenceDir, "engineering-summary-desktop.png"), fullPage: true });
     for (const viewport of comparisonViewports) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      if (viewport.width <= 560) {
+        const reviewBounds = await review.boundingBox();
+        expect(reviewBounds).not.toBeNull();
+        expect(
+          reviewBounds!.y,
+          "narrow Engineering review should open in the first viewport without a blank grid track",
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          reviewBounds!.y,
+          "narrow Engineering review should open in the first viewport without a blank grid track",
+        ).toBeLessThan(320);
+      }
       await page.screenshot({
         path: path.join(evidenceDir, `engineering-review-${viewport.name}.png`),
         animations: "disabled",
       });
       await assertNoHorizontalOverflow(`Cultivation evidence review ${viewport.name}`);
+      if (viewport.width <= 560) {
+        await page.screenshot({
+          path: path.join(evidenceDir, "engineering-review-narrow.png"),
+          fullPage: true,
+          animations: "disabled",
+        });
+      }
     }
+    await flushRequests();
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeViewportChanges);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const evidenceRequestsBeforeNarrowClose = evidenceRequestCount();
+    await page.getByRole("button", { name: "Close review" }).click();
+    await expect(page.getByTestId("seed-workbench")).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const workbenchBoundsAfterNarrowClose = await page.getByTestId("seed-workbench").boundingBox();
+    const gardenSummaryAfterNarrowClose = await page.getByTestId("garden-secondary").locator("summary").boundingBox();
+    expect(workbenchBoundsAfterNarrowClose).not.toBeNull();
+    expect(gardenSummaryAfterNarrowClose).not.toBeNull();
+    expect(workbenchBoundsAfterNarrowClose!.y).toBeLessThan(844);
+    expect(gardenSummaryAfterNarrowClose!.y).toBeGreaterThan(workbenchBoundsAfterNarrowClose!.y);
+    await expect(page.getByTestId("garden-secondary")).not.toHaveAttribute("open", "");
+    await assertNoHorizontalOverflow("Cultivation after closing narrow Engineering review");
+    await flushRequests();
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeNarrowClose);
+
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     checks.push("historical alpha review presents captured Seed facts while active Workbench context remains unchanged");
 
     await flushRequests();
