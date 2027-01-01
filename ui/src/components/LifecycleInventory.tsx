@@ -1130,9 +1130,9 @@ export function LifecycleInventory({
           ) : null}
           {fruitAvailable && inventory?.fruitCounts ? (
             <p className="lifecycle-review-pressure" data-testid="fruit-review-pressure">
-              All claims review pressure: {inventory.fruitCounts.outstanding} outstanding,{" "}
-              {inventory.fruitCounts.unknown} unknown, {inventory.fruitCounts.closedUnmerged}{" "}
-              closed-unmerged, {inventory.fruitCounts.merged} merged (
+              Git review summary: {inventory.fruitCounts.outstanding} awaiting review,{" "}
+              {inventory.fruitCounts.unknown} with unknown status, {inventory.fruitCounts.closedUnmerged}{" "}
+              closed without merging, {inventory.fruitCounts.merged} merged (
               {inventory.fruitCounts.total} total)
               {status === "error" ? " · stale observation" : ""}
             </p>
