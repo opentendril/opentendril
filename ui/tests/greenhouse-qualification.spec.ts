@@ -525,7 +525,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.getByTestId("engineering-tab-logs").click();
     await expect(page.getByTestId("seed-logs-unavailable")).toBeVisible();
     await flushRequests();
-    const historicalEvidenceRequestsBeforeTabs = requests.length;
+    const historicalEvidenceRequestsBeforeTabs = evidenceRequestCount();
     for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
       await page.getByTestId(`engineering-tab-${tab}`).click();
     }
