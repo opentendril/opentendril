@@ -552,6 +552,57 @@ async function openWorkspacesPage(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Plots", exact: true, level: 1 })).toBeVisible();
 }
 
+test("renders plain-language Fruit review and handles all timestamp states", async ({ page }) => {
+  const lifecycle = emptyLifecycleInventory();
+  lifecycle.sources[0] = { source: "fruit", state: "available", itemCount: 4 };
+  const timestampItem = (fruitId: string, repository: string, createdAt?: string) => ({
+    fruitId,
+    producerKind: "sprout",
+    producerIdentity: fruitId,
+    repository,
+    branch: `feature/${fruitId}`,
+    commit: "a".repeat(40),
+    reviewState: "outstanding",
+    disposition: "unreviewed",
+    visibility: "active",
+    ...(createdAt !== undefined ? { createdAt } : {}),
+  });
+  lifecycle.fruit = [
+    timestampItem("fruit-timestamp-absent", "owner/absent"),
+    timestampItem("fruit-timestamp-zero", "owner/zero", "0001-01-01T00:00:00Z"),
+    timestampItem("fruit-timestamp-invalid", "owner/invalid", "not-a-timestamp"),
+    timestampItem("fruit-timestamp-valid", "owner/valid", "2026-12-20T11:15:00Z"),
+  ] as NonNullable<LifecycleInventory["fruit"]>;
+  lifecycle.fruitCounts = { outstanding: 4, unknown: 0, closedUnmerged: 0, merged: 0, total: 4 };
+
+  await mockStemBackend(page, { sessions: [], lifecycle });
+  await completeOnboarding(page, testApiKey);
+  await openFruitPage(page);
+
+  const fruitSection = page.getByTestId("lifecycle-section-fruit");
+  await expect(fruitSection.getByRole("heading", { name: "Fruit", exact: true })).toHaveCount(0);
+  const reviewSummary = page.getByTestId("fruit-review-pressure");
+  await expect(reviewSummary).toContainText("4 awaiting review");
+  await expect(reviewSummary).toContainText("0 with unknown status");
+  await expect(reviewSummary).toContainText("0 closed without merging");
+  await expect(reviewSummary).not.toContainText(/All claims review pressure|outstanding|closed-unmerged/);
+
+  const absentRow = page.getByTestId("lifecycle-fruit-row").filter({ hasText: "owner/absent" });
+  await expect(absentRow.locator(".lifecycle-row-summary").getByText("Awaiting Git review", { exact: true })).toHaveCount(1);
+  await expect(absentRow.locator(".fruit-timeline")).not.toContainText("Created");
+  await absentRow.getByText("Record details", { exact: true }).click();
+  await expect(absentRow.locator(".lifecycle-facts")).toContainText("Not recorded");
+
+  const zeroRow = page.getByTestId("lifecycle-fruit-row").filter({ hasText: "owner/zero" });
+  await expect(zeroRow.locator(".fruit-timeline")).toContainText("Created Not recorded");
+
+  const invalidRow = page.getByTestId("lifecycle-fruit-row").filter({ hasText: "owner/invalid" });
+  await expect(invalidRow.locator(".fruit-timeline")).toContainText("Created Unknown");
+
+  const validRow = page.getByTestId("lifecycle-fruit-row").filter({ hasText: "owner/valid" });
+  await expect(validRow.locator(".fruit-timeline")).toContainText(/Created .*2026/);
+});
+
 test("validates exact captured Git evidence before rendering review links", () => {
   const commit = "a".repeat(40);
   const run: SeedRun = {
