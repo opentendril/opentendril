@@ -229,7 +229,6 @@ function FruitRow({
             {item.branch || "Branch not reported"} · {stateLabel}
           </p>
         </div>
-        <span className={`review-pill review-${item.reviewState}`}>{stateLabel}</span>
       </div>
       <p className="lifecycle-row-reason">
         {item.disposition === "unreviewed"
