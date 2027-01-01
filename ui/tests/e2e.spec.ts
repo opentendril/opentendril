@@ -5221,7 +5221,7 @@ test.describe("lifecycle inventory", () => {
     await expect(page.getByTestId("fruit-unknown-warning")).toHaveCount(0);
     await page.getByTestId("fruit-confirm-checkbox").check();
     await page.getByTestId("confirm-fruit-disposition").click();
-    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 outstanding, 1 unknown");
+    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 awaiting review, 1 with unknown status");
     await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
     await expect(page.getByTestId("fruit-visibility")).toHaveText("Visibility: archived");
 
