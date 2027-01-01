@@ -434,6 +434,16 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
         animations: "disabled",
       });
       await assertNoHorizontalOverflow(`Cultivation ${viewport.name}`);
+      if (viewport.width <= 560) {
+        const workbenchBounds = await page.getByTestId("seed-workbench").boundingBox();
+        const eventBounds = await page.getByRole("heading", { name: "Event pulse", exact: true }).boundingBox();
+        const gardenSummaryBounds = await gardenSecondary.locator("summary").boundingBox();
+        expect(workbenchBounds).not.toBeNull();
+        expect(eventBounds).not.toBeNull();
+        expect(gardenSummaryBounds).not.toBeNull();
+        expect(gardenSummaryBounds!.y).toBeGreaterThan(workbenchBounds!.y);
+        expect(gardenSummaryBounds!.y).toBeGreaterThan(eventBounds!.y);
+      }
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
