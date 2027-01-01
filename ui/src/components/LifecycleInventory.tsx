@@ -653,7 +653,7 @@ function WorkspaceInspectionPanel({
           <Fact label="Retention reason" value={report.reason || "Not reported"} />
         </dl>
         <p className="lifecycle-consequences">
-          Delete removes only this exact linked workspace after the Stem verifies it is clean and unchanged. Committed Fruit remains available for review. No remote Git branch or Fruit claim is deleted.
+          Delete removes this exact linked workspace after the Stem verifies it is clean and unchanged. The Stem may also remove its owned local branch when it has no commits beyond its recorded base. A branch carrying committed Fruit remains available for review. Fruit claims and remote branch references are not deleted.
         </p>
         {blockedReason ? (
           <p className="lifecycle-unavailable" data-testid="workspace-abandon-blocked" role="status">
