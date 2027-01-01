@@ -38,6 +38,7 @@ export function CommandCenter() {
   const seedRunByPhytomer = useStem((state) => state.seedRunByPhytomer);
   const openDrilldown = useStem((state) => state.openDrilldown);
   const openSeedReview = useStem((state) => state.openSeedReview);
+  const closeDrilldown = useStem((state) => state.closeDrilldown);
   const operatorName = useConnection((state) => state.operatorName);
   const resetConnection = useConnection((state) => state.reset);
   const [page, setPage] = useState<PrimaryPage>("home");
