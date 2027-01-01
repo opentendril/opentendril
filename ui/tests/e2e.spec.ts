@@ -4822,6 +4822,9 @@ test.describe("lifecycle inventory", () => {
       path: "/tmp/run-workspaces/alloc-clean",
       branch: "sprout/task-clean",
       head: "deadbeef",
+      fruitRepository: "example/project",
+      fruitBranch: "feature/plot-review",
+      fruitCommit: "a".repeat(40),
       headKnown: true,
       ownershipState: "matched",
       historyState: "matched",
@@ -4872,6 +4875,10 @@ test.describe("lifecycle inventory", () => {
       await page.getByTestId("inspect-run-workspace-alloc-clean").click();
       const inspectPanel = page.getByTestId("workspace-inspection-panel");
       await expect(inspectPanel).toContainText("alloc-clean");
+      const fruitGitLinks = inspectPanel.getByTestId("plot-fruit-git-links");
+      await expect(fruitGitLinks.getByRole("link", { name: "Fruit repository ↗" })).toHaveAttribute("href", "https://github.com/example/project");
+      await expect(fruitGitLinks.getByRole("link", { name: "Fruit branch ↗" })).toHaveAttribute("href", "https://github.com/example/project/tree/feature/plot-review");
+      await expect(fruitGitLinks.getByRole("link", { name: "Fruit commit ↗" })).toHaveAttribute("href", `https://github.com/example/project/commit/${"a".repeat(40)}`);
       await expect(inspectPanel).toContainText("Delete removes this exact linked workspace");
       await expect(inspectPanel).toContainText("may also remove its owned local branch");
       await expect(inspectPanel).toContainText("Fruit claims and remote branch references are not deleted");
