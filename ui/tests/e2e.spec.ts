@@ -5134,7 +5134,7 @@ test.describe("lifecycle inventory", () => {
     await openWorkPage(page);
     await expect(page.getByTestId("fruit-review-state")).toHaveText("outstanding");
     await openFruitPage(page);
-    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 outstanding, 1 unknown");
+    await expect(page.getByTestId("fruit-review-pressure")).toContainText("1 awaiting review, 1 with unknown status");
     await expect(page.getByTestId("lifecycle-fruit-row")).toHaveCount(2);
 
     // Archive unknown Fruit: must require explicit unverified acknowledgement.
