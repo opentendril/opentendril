@@ -476,7 +476,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("historical alpha review presents captured Seed facts while active Workbench context remains unchanged");
 
     await flushRequests();
-    const evidenceRequestsBeforeTabs = requests.length;
+    const evidenceRequestsBeforeTabs = evidenceRequestCount();
     await page.getByTestId("engineering-tab-changes").click();
     await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
     await expect(page.getByTestId("engineering-panel-changes")).toContainText("diff --git");
@@ -492,7 +492,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     await page.screenshot({ path: path.join(evidenceDir, "engineering-verification-desktop.png"), fullPage: true });
     await flushRequests();
-    expect(requests.length).toBe(evidenceRequestsBeforeTabs);
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeTabs);
     checks.push("Summary, Changes, Logs, Events, and Verification use captured evidence with no requests from tab changes");
 
     await page.getByTestId("engineering-tab-summary").click();
