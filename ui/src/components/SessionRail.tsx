@@ -123,14 +123,14 @@ export function SessionRail() {
                   type="button"
                   className="btn-quiet seed-review-entry"
                   data-testid="review-seed-output"
-                  aria-label={`Review Seed output for Phytomer ${shortId(session)}`}
+                  aria-label={`Review output for Phytomer ${session.sessionId}`}
                   aria-pressed={seedReviewPhytomerId === session.sessionId}
                   disabled={seedReviewStatusByPhytomer[session.sessionId]?.phase === "loading"}
                   onClick={() => openSeedReview(session.sessionId)}
                 >
                   {seedReviewStatusByPhytomer[session.sessionId]?.phase === "loading"
-                    ? "Reading Seed evidence…"
-                    : "Review Seed output"}
+                    ? "Reading evidence…"
+                    : "Review"}
                 </button>
               ) : null}
             </div>
