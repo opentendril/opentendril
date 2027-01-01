@@ -87,6 +87,7 @@ export function CommandCenter() {
 
   function openSessionReview(sessionId: string) {
     if (sessionId === activeSessionId) {
+      closeDrilldown();
       navigate("work");
       return;
     }
