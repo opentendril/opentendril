@@ -91,6 +91,7 @@ test("deletes a real clean Plot on the disposable Stem and captures local Git st
   await details.getByTestId("begin-delete-workspace").click();
   await expect(page.getByTestId("workspace-confirm-checkbox")).toBeVisible();
   await expect(details).toContainText("owned local branch");
+  await expect(details).toContainText("Fruit claims and remote branch references are not deleted");
   await page.getByTestId("workspace-confirm-checkbox").check();
 
   await page.setViewportSize({ width: 1440, height: 900 });
