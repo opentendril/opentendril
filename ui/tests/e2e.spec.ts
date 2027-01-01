@@ -5058,6 +5058,9 @@ test.describe("lifecycle inventory", () => {
     await page.getByTestId("refresh-workspace-evidence").click();
     const beforeReads = inventoryReads;
     await page.getByTestId("begin-delete-workspace").click();
+    const inspection = page.getByTestId("workspace-inspection-panel");
+    await expect(inspection).toContainText("may remove the exact owned local branch");
+    await expect(inspection).toContainText("Fruit claims and remote branch references are not deleted");
     await page.getByTestId("workspace-confirm-checkbox").check();
     await page.getByTestId("confirm-abandon-workspace").click();
     await expect(page.getByTestId("workspace-action-notice")).toContainText("branch preserved");
