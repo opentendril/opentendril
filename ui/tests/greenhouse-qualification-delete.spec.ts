@@ -112,9 +112,11 @@ test("deletes a real clean Plot on the disposable Stem and captures local Git st
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === deletePath,
   );
+  const deleteStartedAt = Date.now();
   await page.getByTestId("confirm-abandon-workspace").click();
   const deleteResponse = await deleteResponsePromise;
-  const duration = deleteResponse.request().timing().responseEnd;
+  const requestDuration = deleteResponse.request().timing().responseEnd;
+  const duration = requestDuration >= 0 ? Math.round(requestDuration) : Date.now() - deleteStartedAt;
   const result = (await deleteResponse.json()) as {
     workspaceRemoved?: boolean;
     branchDeleted?: boolean;
