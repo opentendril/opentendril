@@ -1,12 +1,103 @@
-import { useStem } from "../state/store";
-import type { SproutRun } from "../lib/types";
+import type {
+  FruitInventoryItem,
+  LifecycleDelegatedWorkspace,
+  LifecycleRunWorkspace,
+  SproutRun,
+} from "../lib/types";
+import { useStem, type WorkspaceTarget } from "../state/store";
 import { ContextHelpButton, ContextualHelpPanel, type DocumentationTarget } from "./DocumentationLibrary";
 
 type HomeDestination = "work" | "fruit" | "workspaces";
 
+function timestampValue(value?: string): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || new Date(parsed).getUTCFullYear() <= 1) return null;
+  return parsed;
+}
+
+function dateTimeLabel(value?: string): string {
+  const parsed = timestampValue(value);
+  if (parsed === null) return "Time not recorded";
+  return new Date(parsed).toLocaleString([], {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fruitReviewLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case "outstanding":
+    case "unreviewed":
+    case "open":
+      return "Awaiting Git review";
+    case "unknown":
+      return "Git state not verified";
+    case "closed-unmerged":
+      return "Closed without merge";
+    case "merged":
+    case "closed-merged":
+      return "Merged";
+    default:
+      return state ? state.replaceAll("-", " ") : "Review state not reported";
+  }
+}
+
+function fruitSummary(item: FruitInventoryItem): string {
+  const identity = [item.repository, item.branch].filter(Boolean).join(" · ");
+  return identity || item.fruitId || "Reviewable output";
+}
+
+function delegatedFruitLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case "unknown":
+    case "unavailable":
+    case "not-reported":
+      return "Fruit state not verified";
+    case "none":
+    case "no-fruit":
+      return "No Fruit reported";
+    default:
+      return "Fruit evidence reported";
+  }
+}
+
+function releaseStateLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case "available":
+    case "current":
+    case "stable":
+      return "Current release information available";
+    case "update-available":
+      return "A newer release is available";
+    case "stale":
+      return "Last known; refresh needed";
+    case "unavailable":
+      return "Release check unavailable";
+    case "checking":
+    case "loading":
+      return "Checking release information";
+    default:
+      return "Release check not reported";
+  }
+}
+
+function runWorkspaceTarget(item: LifecycleRunWorkspace): WorkspaceTarget | null {
+  return item.allocationRunId
+    ? { kind: "run-workspace", allocationRunId: item.allocationRunId }
+    : null;
+}
+
+function delegatedWorkspaceTarget(item: LifecycleDelegatedWorkspace): WorkspaceTarget {
+  return { kind: "delegated-workspace", pollen: item.pollen, substrate: item.substrate };
+}
+
 function relativeTime(iso: string): string {
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return "";
+  const parsed = timestampValue(iso);
+  if (parsed === null) return "";
   const minutes = Math.max(0, Math.floor((Date.now() - parsed) / 60_000));
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes}m ago`;
@@ -19,7 +110,10 @@ function workLabel(goal: string | undefined, runs: SproutRun[]): string {
   const durableGoal = goal?.trim();
   if (durableGoal) return durableGoal;
   const transcript = [...runs]
-    .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt))
+    .sort(
+      (left, right) =>
+        (timestampValue(right.startedAt) ?? 0) - (timestampValue(left.startedAt) ?? 0),
+    )
     .map((run) => run.transcript?.trim() ?? "")
     .find((value) => value.length > 0);
   return transcript || "Phytomer";
@@ -125,8 +219,14 @@ export function HomeDashboard({
   onContextHelp,
   onCloseContextHelp,
   onLearnMore,
+  onOpenSession,
+  onOpenFruit,
+  onOpenWorkspace,
 }: {
   onNavigate: (page: HomeDestination) => void;
+  onOpenSession: (sessionId: string) => void;
+  onOpenFruit: (fruitId: string) => void;
+  onOpenWorkspace: (target: WorkspaceTarget) => void;
   contextualHelpOpen: boolean;
   onContextHelp: () => void;
   onCloseContextHelp: () => void;
@@ -174,9 +274,19 @@ export function HomeDashboard({
     lifecycleInventory !== null,
     lifecycleError,
   );
+  const fruitItems = fruitAvailability ? lifecycleInventory?.fruit ?? [] : [];
+  const runWorkspaceItems =
+    runWorkspaceSource?.state === "available" ? lifecycleInventory?.runWorkspaces ?? [] : [];
+  const delegatedWorkspaceItems =
+    delegatedWorkspaceSource?.state === "available"
+      ? lifecycleInventory?.delegatedWorkspaces ?? []
+      : [];
 
   const recentSessions = [...sessions]
-    .sort((left, right) => Date.parse(right.lastActiveAt) - Date.parse(left.lastActiveAt))
+    .sort(
+      (left, right) =>
+        (timestampValue(right.lastActiveAt) ?? 0) - (timestampValue(left.lastActiveAt) ?? 0),
+    )
     .slice(0, 3);
   const recentEvents = ticker.slice(-4).reverse();
   const release = lifecycleInventory?.release;
@@ -266,19 +376,52 @@ export function HomeDashboard({
                   runs,
                 );
                 const active = session.sessionId === activeSessionId;
+                const seed = seedRunByPhytomer[session.sessionId];
+                const hasCapturedOutput = Boolean(seed?.handle || runs.length > 0);
+                const timestamp = dateTimeLabel(session.lastActiveAt);
+                const row = (
+                  <>
+                    <span className="dashboard-work-label" title={label}>
+                      {label}
+                    </span>
+                    <span className="dashboard-work-meta">
+                      {active ? "Active Workbench" : session.origin}
+                      {relativeTime(session.lastActiveAt)
+                        ? ` · ${relativeTime(session.lastActiveAt)}`
+                        : ""}
+                      <time dateTime={session.lastActiveAt} title={timestamp}>
+                        {timestamp}
+                      </time>
+                    </span>
+                  </>
+                );
                 return (
-                  <li key={session.sessionId}>
-                    <button type="button" onClick={() => onNavigate("work")}>
-                      <span className="dashboard-work-label" title={label}>
-                        {label}
-                      </span>
-                      <span className="dashboard-work-meta">
-                        {active ? "Active Phytomer" : session.origin}
-                        {relativeTime(session.lastActiveAt)
-                          ? ` · ${relativeTime(session.lastActiveAt)}`
-                          : ""}
-                      </span>
-                    </button>
+                  <li key={session.sessionId} data-session-id={session.sessionId}>
+                    {active ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate("work")}
+                        aria-label={`Open active Workbench for Phytomer ${session.sessionId}`}
+                      >
+                        {row}
+                      </button>
+                    ) : hasCapturedOutput ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSession(session.sessionId)}
+                        aria-label={`Review captured work in Phytomer ${session.sessionId}`}
+                      >
+                        {row}
+                      </button>
+                    ) : (
+                      <div
+                        role="group"
+                        className="dashboard-work-row"
+                        aria-label={`No captured review for Phytomer ${session.sessionId}`}
+                      >
+                        {row}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -289,65 +432,147 @@ export function HomeDashboard({
         <section className="dashboard-card" aria-labelledby="home-fruit-title">
           <div className="dashboard-card-heading">
             <div>
-              <p className="page-eyebrow">Review</p>
-              <h2 id="home-fruit-title">Fruit review pressure</h2>
+              <p className="page-eyebrow">Reviewable output</p>
+              <h2 id="home-fruit-title">Fruit</h2>
             </div>
+            <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>
+              Open all Fruit
+            </button>
           </div>
           {fruitAvailability && lifecycleInventory?.fruitCounts ? (
-            <div className="dashboard-pressure">
-              <strong>{lifecycleInventory.fruitCounts.outstanding}</strong>
-              <span>outstanding</span>
-              <strong>{lifecycleInventory.fruitCounts.unknown}</strong>
-              <span>unknown</span>
-            </div>
+            <dl className="dashboard-pressure" aria-label="Git review state">
+              <div>
+                <dt>Awaiting Git review</dt>
+                <dd>{lifecycleInventory.fruitCounts.outstanding}</dd>
+              </div>
+              <div>
+                <dt>Git state not verified</dt>
+                <dd>{lifecycleInventory.fruitCounts.unknown}</dd>
+              </div>
+              <div>
+                <dt>Closed without merge</dt>
+                <dd>{lifecycleInventory.fruitCounts.closedUnmerged}</dd>
+              </div>
+            </dl>
           ) : (
             <p className="dashboard-empty" role="status" data-testid="home-fruit-observation">
               {fruitAvailability
-                ? "Review pressure was not reported by the Stem."
-                : `${fruitObservation.label}${
-                    fruitObservation.detail ? ` · ${fruitObservation.detail}` : ""
-                  }`}
+                ? "Git review state was not reported by the Stem."
+                : `${fruitObservation.label}${fruitObservation.detail ? ` · ${fruitObservation.detail}` : ""}`}
             </p>
           )}
+          {fruitItems.length > 0 ? (
+            <ul className="dashboard-record-list" aria-label="Recent reviewable output">
+              {fruitItems.slice(0, 3).map((item) => (
+                <li
+                  key={item.fruitId ?? `${item.repository}-${item.branch}-${item.commit}`}
+                  data-testid="dashboard-fruit-record"
+                  data-fruit-id={item.fruitId}
+                >
+                  {item.fruitId ? (
+                    <button type="button" onClick={() => onOpenFruit(item.fruitId!)}>
+                      <span className="dashboard-record-label" title={fruitSummary(item)}>
+                        {fruitSummary(item)}
+                      </span>
+                      <span className="dashboard-record-meta">
+                        {fruitReviewLabel(item.reviewState)}
+                        {item.createdAt ? (
+                          <time dateTime={item.createdAt}>{dateTimeLabel(item.createdAt)}</time>
+                        ) : null}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="dashboard-record-row">
+                      <span className="dashboard-record-label">{fruitSummary(item)}</span>
+                      <span className="dashboard-record-meta">{fruitReviewLabel(item.reviewState)}</span>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : fruitAvailability ? (
+            <p className="dashboard-empty">No reviewable output was reported.</p>
+          ) : null}
           {fruitAvailability && lifecycleInventory?.fruitCounts ? (
             <p className="dashboard-detail">
-              {lifecycleInventory.fruitCounts.total} total claims reported
+              {lifecycleInventory.fruitCounts.total} output records reported
               {lifecycleStatus === "error"
-                ? " · stale observation"
+                ? " · last observation is stale"
                 : lifecycleStatus === "loading"
-                  ? " · previously observed; refresh in progress"
-                  : ""}
+                  ? " · refresh in progress; showing the last observation"
+                  : " · latest lifecycle observation"}
             </p>
           ) : null}
-          <button type="button" className="btn-quiet" onClick={() => onNavigate("fruit")}>
-            Review Fruit
-          </button>
         </section>
 
         <section className="dashboard-card" aria-labelledby="home-workspaces-title">
           <div className="dashboard-card-heading">
             <div>
-              <p className="page-eyebrow">Retained state</p>
-              <h2 id="home-workspaces-title">Workspaces</h2>
+              <p className="page-eyebrow">Retained work</p>
+              <h2 id="home-workspaces-title">Plots</h2>
             </div>
             <button type="button" className="btn-quiet" onClick={() => onNavigate("workspaces")}>
-              View Plots
+              Open all Plots
             </button>
           </div>
           <dl className="dashboard-source-list">
             <div>
-              <dt>RunWorkspaces</dt>
+              <dt>Execution workspaces</dt>
               <dd data-testid="home-run-workspace-count">{runWorkspaces.label}</dd>
               {runWorkspaces.detail ? <small>{runWorkspaces.detail}</small> : null}
             </div>
             <div>
               <dt>Delegated workspaces</dt>
-              <dd data-testid="home-delegated-workspace-count">
-                {delegatedWorkspaces.label}
-              </dd>
+              <dd data-testid="home-delegated-workspace-count">{delegatedWorkspaces.label}</dd>
               {delegatedWorkspaces.detail ? <small>{delegatedWorkspaces.detail}</small> : null}
             </div>
           </dl>
+          {runWorkspaceItems.length + delegatedWorkspaceItems.length > 0 ? (
+            <ul className="dashboard-record-list" aria-label="Recent retained workspaces">
+              {runWorkspaceItems.slice(0, 2).map((item) => {
+                const target = runWorkspaceTarget(item);
+                return (
+                  <li
+                    key={item.allocationRunId ?? `${item.repository}-${item.branch}`}
+                    data-testid="dashboard-workspace-record"
+                    data-allocation-run-id={item.allocationRunId}
+                  >
+                    {target ? (
+                      <button type="button" onClick={() => onOpenWorkspace(target)}>
+                        <span className="dashboard-record-label" title={`${item.repository} · ${item.branch}`}>{item.repository} · {item.branch}</span>
+                        <span className="dashboard-record-meta">{item.cleanKnown ? item.clean ? "No uncommitted changes reported" : "Uncommitted changes reported" : "Work state not verified"}<time dateTime={item.createdAt}>{dateTimeLabel(item.createdAt)}</time></span>
+                      </button>
+                    ) : (
+                      <div className="dashboard-record-row">
+                        <span className="dashboard-record-label">{item.repository} · {item.branch}</span>
+                        <span className="dashboard-record-meta">Work record unavailable</span>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+              {delegatedWorkspaceItems.slice(0, 2).map((item) => (
+                <li
+                  key={`${item.pollen}-${item.substrate}`}
+                  data-testid="dashboard-workspace-record"
+                  data-pollen={item.pollen}
+                  data-substrate={item.substrate}
+                >
+                  <button type="button" onClick={() => onOpenWorkspace(delegatedWorkspaceTarget(item))}>
+                    <span
+                      className="dashboard-record-label"
+                      title={`${item.repository} · ${item.currentBranch ?? "branch not reported"}`}
+                    >
+                      {item.repository} · {item.currentBranch ?? "branch not reported"}
+                    </span>
+                    <span className="dashboard-record-meta">
+                      {item.workspaceVerified ? "Workspace observed" : "Workspace not verified"} · {delegatedFruitLabel(item.fruitState)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
 
         <section className="dashboard-card" aria-labelledby="home-events-title">
@@ -367,7 +592,9 @@ export function HomeDashboard({
             <ul className="dashboard-events">
               {recentEvents.map((event, index) => (
                 <li key={`${event.type}-${event.timestamp ?? index}-${index}`}>
-                  <time>{eventLabel(event.timestamp)}</time>
+                  <time dateTime={event.timestamp} title={dateTimeLabel(event.timestamp)}>
+                    {eventLabel(event.timestamp)}
+                  </time>
                   <span>{event.type}</span>
                 </li>
               ))}
@@ -396,8 +623,8 @@ export function HomeDashboard({
                 </dd>
               </div>
               <div>
-                <dt>Discovery</dt>
-                <dd>{release.state}</dd>
+                <dt>Check</dt>
+                <dd>{releaseStateLabel(release.state)}</dd>
               </div>
             </dl>
           ) : null}

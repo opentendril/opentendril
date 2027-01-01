@@ -14,6 +14,7 @@ import type {
   EventRecord,
   FruitInventoryItem,
   LifecycleInventory,
+  LifecycleRunWorkspace,
   PendingConfirmation,
   PhytomerObservation,
   SeedRun,
@@ -4154,6 +4155,102 @@ test.describe("Botanist pending confirmations", () => {
   });
 });
 
+test("Canopy opens exact work, Fruit, and Plot records while retaining Workbench context", async ({ page }) => {
+  const activeId = "tendril-e2e-dashboard-active";
+  const historicalId = "tendril-e2e-dashboard-historical";
+  const activeSession = makeSession({
+    sessionId: activeId,
+    lastActiveAt: "2026-09-03T12:00:00Z",
+    preferences: { substrate: "active-substrate" },
+  });
+  const historicalSession = makeSession({
+    sessionId: historicalId,
+    lastActiveAt: "2026-09-02T12:00:00Z",
+    preferences: { substrate: "history-substrate" },
+  });
+  const activeRun = makeRun(activeId, "dashboard-active-run");
+  const historicalRun = makeRun(historicalId, "dashboard-historical-run");
+  const fruit: FruitInventoryItem = {
+    fruitId: "fruit-dashboard-exact",
+    producerKind: "sprout",
+    producerIdentity: historicalRun.runId,
+    phytomerId: historicalId,
+    repository: "example/project",
+    branch: "feature/dashboard-record",
+    commit: "d".repeat(40),
+    createdAt: "2026-09-02T12:00:00Z",
+    reviewState: "outstanding",
+    disposition: "unreviewed",
+    visibility: "active",
+  };
+  const workspace: LifecycleRunWorkspace = {
+    allocationRunId: "dashboard-plot-exact",
+    repository: "example/project",
+    path: "/tmp/dashboard-plot-exact",
+    branch: "sprout/dashboard-plot-exact",
+    createdAt: "2026-09-02T12:00:00Z",
+    ownershipState: "matched",
+    clean: false,
+    cleanKnown: true,
+    autoReconcileable: false,
+    reason: "retained for review",
+  };
+  const lifecycle = emptyLifecycleInventory();
+  lifecycle.fruit = [fruit];
+  lifecycle.fruitCounts = { outstanding: 1, unknown: 0, closedUnmerged: 0, merged: 0, total: 1 };
+  lifecycle.runWorkspaces = [workspace];
+  lifecycle.sources = [
+    { source: "fruit", state: "available", itemCount: 1 },
+    { source: "run-workspace", state: "available", itemCount: 1 },
+    { source: "delegated-workspace", state: "available", itemCount: 0 },
+  ];
+  await mockStemBackend(page, {
+    sessions: [activeSession, historicalSession],
+    runsBySession: {
+      [activeId]: [activeRun],
+      [historicalId]: [historicalRun],
+    },
+    eventsBySession: {
+      [activeId]: [makeEvent(activeId, activeRun.runId, 1)],
+      [historicalId]: [makeEvent(historicalId, historicalRun.runId, 2)],
+    },
+    lifecycle,
+  });
+  await page.route("**/v1/lifecycle/run-workspaces/dashboard-plot-exact", async (route) => {
+    await route.fulfill({ status: 200, json: workspace });
+  });
+
+  await completeOnboarding(page, testApiKey);
+  await openWorkPage(page);
+  const activeWorkbenchContext = await page.locator(".chat-head .mono").textContent();
+  await openHomePage(page);
+  const historicalRecord = page.locator(
+    `[data-session-id="${historicalId}"] button[aria-label^="Review captured work in Phytomer"]`,
+  );
+  await historicalRecord.click();
+  const review = page.getByRole("dialog", { name: "Engineering output review" });
+  await expect(review).toBeVisible();
+  await expect(review).toContainText(historicalRun.transcript || "");
+  await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+
+  await page.getByRole("button", { name: "Close review" }).click();
+  await openHomePage(page);
+  const dashboardFruit = page.locator(
+    '[data-testid="dashboard-fruit-record"][data-fruit-id="fruit-dashboard-exact"]',
+  );
+  await dashboardFruit.getByRole("button").click();
+  await expect(
+    page.locator('[data-testid="lifecycle-fruit-row"][data-fruit-id="fruit-dashboard-exact"]'),
+  ).toHaveAttribute("data-focused", "true");
+
+  await openHomePage(page);
+  await page.locator(
+    '[data-testid="dashboard-workspace-record"][data-allocation-run-id="dashboard-plot-exact"] button',
+  ).click();
+  await expect(page.getByTestId("workspace-inspection-panel")).toContainText("dashboard-plot-exact");
+  await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+});
+
 test.describe("Workbench information architecture", () => {
   test("labels work by Seed goal, then transcript, then Phytomer", async ({ page }) => {
     const seedSession = makeSession({
@@ -4269,26 +4366,26 @@ test.describe("lifecycle inventory", () => {
     await firstReadStarted;
     await expect(page.getByTestId("home-fruit-observation")).toContainText("Loading");
     await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Loading");
-    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+    await expect(page.getByText("99 output records reported")).toHaveCount(0);
 
     releaseFirstRead();
     await expect(page.getByTestId("home-fruit-observation")).toContainText("Unavailable");
     await expect(page.getByTestId("home-run-workspace-count")).toHaveText("Unavailable");
     await expect(page.getByTestId("home-delegated-workspace-count")).toHaveText("Unavailable");
-    await expect(page.getByText("99 total claims reported")).toHaveCount(0);
+    await expect(page.getByText("99 output records reported")).toHaveCount(0);
 
     await openWorkspacesPage(page);
     await page.getByTestId("refresh-lifecycle-inventory").click();
     await expect.poll(() => lifecycleReads).toBe(2);
     await openHomePage(page);
-    await expect(page.getByText("3 total claims reported")).toBeVisible();
+    await expect(page.getByText("3 output records reported")).toBeVisible();
     await expect(page.getByTestId("home-run-workspace-count")).toHaveText("0 reported");
 
     await openWorkspacesPage(page);
     await page.getByTestId("refresh-lifecycle-inventory").click();
     await expect.poll(() => lifecycleReads).toBe(3);
     await openHomePage(page);
-    await expect(page.getByText("3 total claims reported · stale observation")).toBeVisible();
+    await expect(page.getByText("3 output records reported · last observation is stale")).toBeVisible();
     await expect(
       page.getByText("Previously observed; refresh failed, so this evidence is stale.").first(),
     ).toBeVisible();
