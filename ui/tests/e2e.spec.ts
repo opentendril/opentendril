@@ -1516,9 +1516,10 @@ test.describe("Command Center sprout-run observation", () => {
     await expect(
       drawer.getByText("llm returned 401: User not found (provider=openrouter model=anthropic/claude-sonnet-4.6)"),
     ).toBeHidden();
-    await expect(page.getByLabel("Living orchestration garden")).toHaveCount(0);
-    await expect(page.locator(".ticker-secondary")).toBeVisible();
-    await expect(page.locator(".ticker-secondary")).not.toHaveAttribute("open");
+    await expect(page.getByLabel("Living orchestration garden")).toBeHidden();
+    const gardenSecondary = page.getByTestId("garden-secondary");
+    await expect(gardenSecondary).toBeVisible();
+    await expect(gardenSecondary).not.toHaveAttribute("open");
   });
 
   test("does not classify failure stage or diagnostic code from raw error text", async ({
