@@ -103,7 +103,7 @@ function safeCommit(value: string): string | null {
 }
 
 export function seedGitEvidence(
-  run?: SeedRun | null,
+  run?: Pick<SeedRun, "fruitRepository" | "branch" | "commit"> | null,
   observation?: Pick<PhytomerObservation, "branch" | "commit"> | null,
   fruit?: FruitInventoryItem | null,
 ): SeedGitEvidence {
