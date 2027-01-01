@@ -14,9 +14,15 @@ import (
 func TestCreateGreenhouseQualificationPlot(t *testing.T) {
 	repository := strings.TrimSpace(os.Getenv("GREENHOUSE_FIXTURE_SUBSTRATE_ALPHA"))
 	evidenceDir := strings.TrimSpace(os.Getenv("GREENHOUSE_QUALIFICATION_EVIDENCE_DIR"))
-	if repository == "" || evidenceDir == "" {
-		t.Fatal("disposable Substrate and qualification evidence directory are required")
+	fixtureHome := strings.TrimSpace(os.Getenv("GREENHOUSE_FIXTURE_HOME"))
+	if repository == "" || evidenceDir == "" || fixtureHome == "" {
+		t.Fatal("disposable Substrate, Stem home, and qualification evidence directory are required")
 	}
+	// The conductor package's TestMain uses a private temporary HOME for normal
+	// test isolation. This tagged workflow fixture must share the packaged
+	// disposable Stem's explicit HOME so its real RunWorkspace persists for the
+	// browser-driven lifecycle inspection and Delete.
+	t.Setenv("HOME", fixtureHome)
 
 	baseCommit, err := runGitCommand(context.Background(), repository, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
