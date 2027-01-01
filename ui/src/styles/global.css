@@ -3305,3 +3305,109 @@ input, textarea, select { font: inherit; }
     padding: 14px;
   }
 }
+
+/* Cultivation keeps the active Workbench and engineering activity ahead of Garden. */
+.work-layout {
+  grid-template-columns: minmax(190px, 0.58fr) minmax(0, 1.42fr) minmax(280px, 0.95fr);
+  grid-template-areas: "rail workbench evidence";
+}
+
+.work-layout .chat-zone {
+  grid-area: workbench;
+}
+
+.work-evidence-zone {
+  grid-area: evidence;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.work-evidence-zone > .ticker,
+.work-evidence-zone > .run-review,
+.work-evidence-zone > [role="dialog"] {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 220px;
+}
+
+.garden-secondary {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: rgba(11, 18, 13, 0.8);
+}
+
+.garden-secondary > summary {
+  cursor: pointer;
+  padding: 11px 13px;
+  color: var(--ink-mute);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.garden-secondary[open] {
+  display: flex;
+  flex-direction: column;
+  height: min(32dvh, 280px);
+  min-height: 180px;
+}
+
+.garden-secondary[open] .garden {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+@media (min-width: 921px) {
+  .greenhouse-shell.reviewing .work-layout {
+    grid-template-columns: minmax(160px, 0.55fr) minmax(300px, 1.2fr) minmax(0, 1.4fr);
+    grid-template-areas: "rail workbench evidence";
+  }
+}
+
+@media (max-width: 1160px) {
+  .work-layout {
+    grid-template-columns: minmax(170px, 0.55fr) minmax(0, 1.2fr) minmax(220px, 0.9fr);
+  }
+}
+
+@media (max-width: 920px) {
+  .work-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(160px, auto) auto auto;
+    grid-template-areas:
+      "rail"
+      "workbench"
+      "evidence";
+  }
+
+  .work-layout .rail {
+    max-height: 340px;
+  }
+
+  .work-layout .chat-zone {
+    min-height: 440px;
+  }
+
+  .work-evidence-zone {
+    min-height: 320px;
+  }
+
+  .work-evidence-zone > .ticker,
+  .work-evidence-zone > .run-review,
+  .work-evidence-zone > [role="dialog"] {
+    min-height: 240px;
+  }
+
+  .garden-secondary[open] {
+    height: min(40dvh, 260px);
+  }
+}
