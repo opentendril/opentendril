@@ -33,9 +33,12 @@ export function CommandCenter() {
   const hydrationError = useStem((state) => state.hydrationError);
   const drilldown = useStem((state) => state.drilldown);
   const seedReviewPhytomerId = useStem((state) => state.seedReviewPhytomerId);
+  const activeSessionId = useStem((state) => state.activeSessionId);
   const runsBySession = useStem((state) => state.runsBySession);
+  const seedRunByPhytomer = useStem((state) => state.seedRunByPhytomer);
   const openDrilldown = useStem((state) => state.openDrilldown);
   const openSeedReview = useStem((state) => state.openSeedReview);
+  const closeDrilldown = useStem((state) => state.closeDrilldown);
   const operatorName = useConnection((state) => state.operatorName);
   const resetConnection = useConnection((state) => state.reset);
   const [page, setPage] = useState<PrimaryPage>("home");
@@ -80,6 +83,33 @@ export function CommandCenter() {
 
   function closeDocumentation() {
     setPage(helpReturnPage);
+  }
+
+  function openSessionReview(sessionId: string) {
+    if (sessionId === activeSessionId) {
+      closeDrilldown();
+      navigate("work");
+      return;
+    }
+    const seed = seedRunByPhytomer[sessionId];
+    if (seed?.handle) {
+      openSeedReview(sessionId, seed.handle);
+      navigate("work");
+      return;
+    }
+    const latestRun = [...(runsBySession[sessionId] ?? [])]
+      .sort((left, right) => {
+        const leftTime = Date.parse(left.startedAt);
+        const rightTime = Date.parse(right.startedAt);
+        return (
+          (Number.isFinite(rightTime) ? rightTime : 0) -
+          (Number.isFinite(leftTime) ? leftTime : 0)
+        );
+      })[0];
+    if (latestRun) {
+      openDrilldown({ ...latestRun, sessionId: latestRun.sessionId ?? sessionId });
+      navigate("work");
+    }
   }
 
   function openFruitEntry(fruitId: string) {
@@ -172,6 +202,9 @@ export function CommandCenter() {
           <div className="page-host home-host" hidden={page !== "home"}>
             <HomeDashboard
               onNavigate={navigate}
+              onOpenSession={openSessionReview}
+              onOpenFruit={openFruitEntry}
+              onOpenWorkspace={openWorkspaceEntry}
               contextualHelpOpen={contextHelp?.page === "home"}
               onContextHelp={() => openContextHelp("canopy")}
               onCloseContextHelp={closeContextHelp}
@@ -203,17 +236,20 @@ export function CommandCenter() {
               ) : null}
               <div className="work-layout">
                 <SessionRail />
-                <section className="garden-zone" aria-label="Work observation">
+                <ChatPanel />
+                <section className="work-evidence-zone" aria-label="Engineering evidence and activity" data-testid="work-evidence-zone">
                   {drilldown ? (
                     <DrilldownDrawer onOpenFruit={openFruitEntry} />
                   ) : seedReviewPhytomerId ? (
                     <SeedOutputReview onOpenFruit={openFruitEntry} />
                   ) : (
-                    <GardenCanvas />
+                    <EventTicker />
                   )}
-                  <EventTicker collapsed={reviewing} />
+                  <details className="garden-secondary" data-testid="garden-secondary">
+                    <summary>Garden visualization</summary>
+                    <GardenCanvas />
+                  </details>
                 </section>
-                <ChatPanel />
               </div>
             </section>
           ) : null}

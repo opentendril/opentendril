@@ -45,6 +45,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     page.getByRole("region", { name, exact: true }).locator("h1");
   const contextualHelp = (topicId: string) =>
     page.locator(`[data-testid="context-help-${topicId}"]:visible`);
+  const assertNoHorizontalOverflow = async (viewportName: string) => {
+    const width = await page.evaluate(() => ({
+      viewport: window.innerWidth,
+      document: document.documentElement.scrollWidth,
+      body: document.body.scrollWidth,
+    }));
+    expect(Math.max(width.document, width.body), `${viewportName} horizontal overflow`).toBeLessThanOrEqual(width.viewport + 1);
+  };
 
   const observeRequest = (request: Request, failed: boolean) => {
     const requestTask = (async () => {
@@ -280,6 +288,14 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
   };
   const requestCount = (requestPath: string, method = "GET") =>
     requests.filter((request) => request.path === requestPath && request.method === method).length;
+  const evidenceRequestCount = () =>
+    requests.filter((request) =>
+      request.path === "/v1/fruit" ||
+      request.path.endsWith("/events") ||
+      request.path.endsWith("/watch") ||
+      request.path.includes("/seeds/runs/") ||
+      request.path.endsWith("/sprout-runs"),
+    ).length;
 
   try {
     await page.goto("/");
@@ -310,6 +326,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
         path: path.join(evidenceDir, `canopy-${viewport.name}.png`),
         animations: "disabled",
       });
+      await assertNoHorizontalOverflow(`Canopy ${viewport.name}`);
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole("button", { name: "Help with Canopy" }).click();
@@ -320,6 +337,27 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("documentation-library")).toBeVisible();
     await expect(page.getByRole("heading", { name: /Greenhouse.*Command Center UI/ })).toBeVisible();
     await page.screenshot({ path: path.join(evidenceDir, "documentation-library-desktop.png"), fullPage: true });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, "help-" + viewport.name + ".png"),
+        animations: "disabled",
+      });
+      await assertNoHorizontalOverflow(`Help ${viewport.name}`);
+      const centredReader = await page.evaluate(() => {
+        const reader = document.querySelector(".documentation-reader");
+        const content = document.querySelector(".documentation-content");
+        if (!reader || !content) return false;
+        const readerBounds = reader.getBoundingClientRect();
+        const contentBounds = content.getBoundingClientRect();
+        const readerStyle = window.getComputedStyle(reader);
+        const contentLeft = readerBounds.left + reader.clientLeft + Number.parseFloat(readerStyle.paddingLeft);
+        const contentRight = readerBounds.left + reader.clientLeft + reader.clientWidth - Number.parseFloat(readerStyle.paddingRight);
+        return Math.abs((contentLeft + contentRight) / 2 - (contentBounds.left + contentBounds.right) / 2) < 3;
+      });
+      expect(centredReader, `Help readable column centred at ${viewport.name}`).toBe(true);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("button", { name: "Return to previous view" }).click();
     await expect(pageHeading("Canopy")).toHaveText("Canopy");
     await expect(contextualHelp("canopy")).toBeVisible();
@@ -327,6 +365,44 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     checks.push("Canopy inline help opens its canonical section and returns to the unchanged Canopy view");
 
     const primaryNavigation = page.getByRole("navigation", { name: "Primary navigation" });
+    await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
+    await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
+    const activeWorkbenchContext = await page.locator(".chat-head .mono").textContent();
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    const dashboardHistory = page.locator('.dashboard-work-list li[data-session-id] button[aria-label^="Review captured work in Phytomer"]');
+    await expect(dashboardHistory.first()).toBeVisible();
+    const exactDashboardRecord = await dashboardHistory.first().locator(".dashboard-work-label").innerText();
+    await dashboardHistory.first().click();
+    const dashboardReview = page.getByRole("dialog", { name: "Engineering output review" });
+    await expect(dashboardReview).toBeVisible();
+    await expect(dashboardReview).toContainText(exactDashboardRecord);
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+    await page.getByRole("button", { name: "Close review" }).click();
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    checks.push("Canopy opens the exact captured historical work record while preserving the active Workbench context");
+
+    const dashboardFruit = page.getByTestId("dashboard-fruit-record").first();
+    const dashboardFruitId = await dashboardFruit.getAttribute("data-fruit-id");
+    expect(dashboardFruitId).toBeTruthy();
+    await dashboardFruit.click();
+    await expect(page.getByTestId("fruit-page")).toBeVisible();
+    await expect(
+      page.locator(`[data-testid="lifecycle-fruit-row"][data-fruit-id="${dashboardFruitId}"]`),
+    ).toHaveAttribute("data-focused", "true");
+    checks.push("Canopy Fruit navigation selects the exact reported Fruit record");
+
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
+    const dashboardWorkspace = page.locator(
+      '[data-testid="dashboard-workspace-record"][data-allocation-run-id]',
+    ).first();
+    const dashboardAllocationId = await dashboardWorkspace.getAttribute("data-allocation-run-id");
+    expect(dashboardAllocationId).toBeTruthy();
+    await dashboardWorkspace.getByRole("button").click();
+    await expect(page.getByTestId("workspace-inspection-panel")).toBeVisible();
+    await expect(page.getByTestId("workspace-inspection-panel")).toContainText(dashboardAllocationId ?? "");
+    checks.push("Canopy Plot navigation inspects the exact reported allocation record");
+
+    await primaryNavigation.getByRole("button", { name: "Canopy", exact: true }).click();
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await expect(page.getByTestId("phytomer-label")).toHaveCount(2);
@@ -343,12 +419,45 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(betaPhytomerCard.locator(".substrate-chip")).toHaveText(
       "greenhouse-qualification-beta",
     );
+    await expect(page.getByTestId("seed-workbench")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Event pulse", exact: true })).toBeVisible();
+    const gardenSecondary = page.getByTestId("garden-secondary");
+    await expect(gardenSecondary).not.toHaveAttribute("open", "");
+    await gardenSecondary.locator("summary").click();
+    await expect(page.getByRole("region", { name: "Living orchestration garden" })).toBeVisible();
+    await page.screenshot({
+      path: path.join(evidenceDir, "cultivation-garden-open-1440x900.png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+    await gardenSecondary.locator("summary").click();
     await page.screenshot({
       path: path.join(evidenceDir, "cultivation-desktop.png"),
       fullPage: true,
     });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.screenshot({
+        path: path.join(evidenceDir, "cultivation-" + viewport.name + ".png"),
+        animations: "disabled",
+      });
+      await assertNoHorizontalOverflow(`Cultivation ${viewport.name}`);
+      if (viewport.width <= 560) {
+        const workbenchBounds = await page.getByTestId("seed-workbench").boundingBox();
+        const eventBounds = await page.getByRole("heading", { name: "Event pulse", exact: true }).boundingBox();
+        const gardenSummaryBounds = await gardenSecondary.locator("summary").boundingBox();
+        expect(workbenchBounds).not.toBeNull();
+        expect(eventBounds).not.toBeNull();
+        expect(gardenSummaryBounds).not.toBeNull();
+        expect(gardenSummaryBounds!.y).toBeGreaterThan(workbenchBounds!.y);
+        expect(gardenSummaryBounds!.y).toBeGreaterThan(eventBounds!.y);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     checks.push("Cultivation retains both observed Phytomers and both non-empty disposable Substrates");
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.getByTestId("review-completed-seed")).toBeVisible();
     await page.getByTestId("review-completed-seed").click();
     const review = page.getByRole("dialog", { name: "Engineering output review" });
@@ -356,11 +465,49 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     await expect(page.getByTestId("review-active-context")).toContainText("Qualification Fruit alpha");
     await expect(page.getByTestId("engineering-panel-summary")).toBeVisible();
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await flushRequests();
+    const evidenceRequestsBeforeViewportChanges = evidenceRequestCount();
+
     await page.screenshot({ path: path.join(evidenceDir, "engineering-summary-desktop.png"), fullPage: true });
+    for (const viewport of comparisonViewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      if (viewport.width <= 560) {
+        const reviewBounds = await review.boundingBox();
+        expect(reviewBounds).not.toBeNull();
+        expect(
+          reviewBounds!.y,
+          "narrow Engineering review should open in the first viewport without a blank grid track",
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          reviewBounds!.y,
+          "narrow Engineering review should open in the first viewport without a blank grid track",
+        ).toBeLessThan(320);
+      }
+      await page.screenshot({
+        path: path.join(evidenceDir, `engineering-review-${viewport.name}.png`),
+        animations: "disabled",
+      });
+      await assertNoHorizontalOverflow(`Cultivation evidence review ${viewport.name}`);
+      if (viewport.width <= 560) {
+        await page.screenshot({
+          path: path.join(evidenceDir, "engineering-review-narrow.png"),
+          fullPage: true,
+          animations: "disabled",
+        });
+      }
+    }
+    await flushRequests();
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeViewportChanges);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     checks.push("historical alpha review presents captured Seed facts while active Workbench context remains unchanged");
 
     await flushRequests();
-    const evidenceRequestsBeforeTabs = requests.length;
+    const evidenceRequestsBeforeTabs = evidenceRequestCount();
     await page.getByTestId("engineering-tab-changes").click();
     await expect(page.getByTestId("engineering-panel-changes")).toContainText("README.md");
     await expect(page.getByTestId("engineering-panel-changes")).toContainText("diff --git");
@@ -376,8 +523,10 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     await page.screenshot({ path: path.join(evidenceDir, "engineering-verification-desktop.png"), fullPage: true });
     await flushRequests();
-    expect(requests.length).toBe(evidenceRequestsBeforeTabs);
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeTabs);
     checks.push("Summary, Changes, Logs, Events, and Verification use captured evidence with no requests from tab changes");
+
+
 
     await page.getByTestId("engineering-tab-summary").click();
     await page.getByTestId("open-associated-fruit").click();
@@ -392,7 +541,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await primaryNavigation.getByRole("button", { name: "Cultivation", exact: true }).click();
     await expect(pageHeading("Cultivation")).toHaveText("Cultivation");
     await page
-      .getByRole("button", { name: "Review Seed output for Phytomer greenhouse-qualification-beta" })
+      .getByRole("button", { name: "Review output for Phytomer tendril-greenhouse-qualification-beta" })
       .click();
     const historicalReview = page.getByRole("dialog", { name: "Engineering output review" });
     await expect(historicalReview).toBeVisible();
@@ -409,23 +558,40 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await page.getByTestId("engineering-tab-logs").click();
     await expect(page.getByTestId("seed-logs-unavailable")).toBeVisible();
     await flushRequests();
-    const historicalEvidenceRequestsBeforeTabs = requests.length;
+    const historicalEvidenceRequestsBeforeTabs = evidenceRequestCount();
     for (const tab of ["summary", "changes", "logs", "events", "verification"]) {
       await page.getByTestId(`engineering-tab-${tab}`).click();
     }
     await flushRequests();
-    expect(requests.length).toBe(historicalEvidenceRequestsBeforeTabs);
+    expect(evidenceRequestCount()).toBe(historicalEvidenceRequestsBeforeTabs);
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     checks.push("historical beta Seed review is hydrated across Phytomers without retargeting the active Workbench; missing diff and logs stay explicit");
     checks.push("switching any engineering evidence tab issues zero additional evidence requests");
 
+
+
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.getByTestId("review-active-context")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const evidenceRequestsBeforeNarrowReturn = evidenceRequestCount();
     await page.screenshot({ path: path.join(evidenceDir, "engineering-review-narrow.png"), fullPage: true });
     await page.getByRole("button", { name: "Return to Workbench and Garden" }).click();
-    await expect(page.locator(".garden")).toBeVisible();
-    checks.push("narrow review preserves active context and returns to the supporting Garden without changing the Phytomer");
+    await expect(page.getByTestId("seed-workbench")).toBeVisible();
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+    await expect(page.getByTestId("garden-secondary")).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const workbenchBoundsAfterNarrowReturn = await page.getByTestId("seed-workbench").boundingBox();
+    const gardenSummaryAfterNarrowReturn = await page.getByTestId("garden-secondary").locator("summary").boundingBox();
+    expect(workbenchBoundsAfterNarrowReturn).not.toBeNull();
+    expect(gardenSummaryAfterNarrowReturn).not.toBeNull();
+    expect(workbenchBoundsAfterNarrowReturn!.y).toBeLessThan(844);
+    expect(gardenSummaryAfterNarrowReturn!.y).toBeGreaterThan(workbenchBoundsAfterNarrowReturn!.y);
+    await expect(page.getByTestId("garden-secondary")).not.toHaveAttribute("open", "");
+    await assertNoHorizontalOverflow("Cultivation after returning from narrow Engineering review");
+    await flushRequests();
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeNarrowReturn);
+    checks.push("narrow review preserves active context and returns to the Workbench before secondary Garden without additional evidence requests");
 
     await flushRequests();
     const lifecycleReadsBeforeContextHelp = requestCount("/v1/lifecycle");

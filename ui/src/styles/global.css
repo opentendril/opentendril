@@ -1195,7 +1195,11 @@ input, textarea, select { font: inherit; }
   font-family: var(--font-mono);
   font-size: 12px;
 }
-.tool-name { color: var(--sap); overflow: hidden; text-overflow: ellipsis; }
+.tool-name {
+  min-width: 0;
+  color: var(--sap);
+  overflow-wrap: anywhere;
+}
 .tool-status { color: var(--ink-mute); }
 .tool-status.success { color: var(--chlorophyll); }
 .tool-status.error,
@@ -1630,6 +1634,7 @@ input, textarea, select { font: inherit; }
 
 .dashboard-card {
   min-width: 0;
+  overflow: hidden;
   padding: 17px 18px;
   border: 1px solid var(--glass-border);
   border-radius: 14px;
@@ -1661,18 +1666,23 @@ input, textarea, select { font: inherit; }
   list-style: none;
 }
 
-.dashboard-work-list li button {
+.dashboard-work-list li button,
+.dashboard-work-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  min-height: 42px;
+  min-height: 48px;
   padding: 9px 11px;
   border: 1px solid var(--glass-border);
   border-radius: 9px;
   background: #17231a;
+  color: inherit;
   text-align: left;
+}
+
+.dashboard-work-list li button {
   cursor: pointer;
 }
 
@@ -1682,6 +1692,7 @@ input, textarea, select { font: inherit; }
 }
 
 .dashboard-work-label {
+  min-width: 0;
   overflow: hidden;
   color: var(--ink);
   text-overflow: ellipsis;
@@ -1689,9 +1700,22 @@ input, textarea, select { font: inherit; }
 }
 
 .dashboard-work-meta {
+  display: grid;
   flex: none;
+  justify-items: end;
+  gap: 3px;
+  max-width: 42%;
   color: var(--ink-faint);
   font-size: 11px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-work-meta time,
+.dashboard-record-meta time {
+  color: var(--ink-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .dashboard-empty {
@@ -1702,10 +1726,81 @@ input, textarea, select { font: inherit; }
 
 .dashboard-pressure {
   display: grid;
-  grid-template-columns: auto 1fr auto 1fr;
+  gap: 7px;
+  margin: 3px 0 12px;
+}
+
+.dashboard-pressure > div {
+  display: flex;
   align-items: baseline;
-  gap: 6px 9px;
-  margin: 3px 0 8px;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.dashboard-pressure dt {
+  color: var(--ink-mute);
+  font-size: 12px;
+}
+
+.dashboard-pressure dd {
+  margin: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.dashboard-record-list {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard-record-list li button,
+.dashboard-record-row {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--glass-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.dashboard-record-list li button {
+  cursor: pointer;
+}
+
+.dashboard-record-list li button:hover .dashboard-record-label {
+  color: var(--sap);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dashboard-record-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard-record-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .dashboard-pressure strong {
@@ -1817,16 +1912,12 @@ input, textarea, select { font: inherit; }
 
 .work-layout {
   display: grid;
-  grid-template-columns: minmax(220px, 250px) minmax(0, 1fr) minmax(300px, 350px);
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "rail garden chat";
   gap: 12px;
   flex: 1;
   min-height: 0;
 }
 
 .work-layout .rail,
-.work-layout .garden-zone,
 .work-layout .chat-zone {
   min-width: 0;
   min-height: 0;
@@ -2265,11 +2356,6 @@ input, textarea, select { font: inherit; }
     padding: 10px 12px;
   }
 
-  .work-layout {
-    grid-template-columns: minmax(195px, 220px) minmax(0, 1fr) minmax(280px, 320px);
-    gap: 10px;
-  }
-
   .topbar-error {
     max-width: 260px;
   }
@@ -2349,27 +2435,6 @@ input, textarea, select { font: inherit; }
 
   .work-host {
     min-height: calc(100dvh - 150px);
-  }
-
-  .work-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(160px, auto) minmax(340px, 52dvh) auto;
-    grid-template-areas:
-      "rail"
-      "garden"
-      "chat";
-  }
-
-  .work-layout .rail {
-    max-height: 340px;
-  }
-
-  .work-layout .garden-zone {
-    min-height: 340px;
-  }
-
-  .work-layout .chat-zone {
-    min-height: 400px;
   }
 
   .lifecycle-section-grid {
@@ -2639,9 +2704,11 @@ input, textarea, select { font: inherit; }
 }
 
 .engineering-diff {
-  max-height: 48vh;
+  max-height: min(58vh, 720px);
   overflow: auto;
-  white-space: pre;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .engineering-event-list {
@@ -2701,20 +2768,6 @@ input, textarea, select { font: inherit; }
     flex-direction: column;
   }
 
-  .greenhouse-shell.reviewing .work-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-    grid-template-areas: "garden";
-  }
-
-  .greenhouse-shell.reviewing .work-layout .rail,
-  .greenhouse-shell.reviewing .work-layout .chat-zone {
-    display: none;
-  }
-
-  .greenhouse-shell.reviewing .work-layout .garden-zone {
-    min-height: calc(100dvh - 215px);
-  }
 }
 
 /* ── Release-matched Help and contextual documentation ─────────────────── */
@@ -2973,6 +3026,14 @@ input, textarea, select { font: inherit; }
   scrollbar-gutter: stable;
 }
 
+.documentation-article-heading,
+.documentation-content,
+.documentation-external-links {
+  width: min(100%, 86ch);
+  margin-right: auto;
+  margin-left: auto;
+}
+
 .documentation-article-heading {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--glass-border);
@@ -3185,5 +3246,130 @@ input, textarea, select { font: inherit; }
 
   .documentation-reader {
     padding: 14px;
+  }
+}
+
+/* Cultivation keeps the active Workbench and engineering activity ahead of Garden. */
+.work-layout {
+  grid-template-columns: minmax(190px, 0.58fr) minmax(0, 1.42fr) minmax(280px, 0.95fr);
+  grid-template-areas: "rail workbench evidence";
+}
+
+.work-layout .chat-zone {
+  grid-area: workbench;
+}
+
+.work-evidence-zone {
+  grid-area: evidence;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.work-evidence-zone > .ticker,
+.work-evidence-zone > .run-review,
+.work-evidence-zone > [role="dialog"] {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 220px;
+}
+
+.garden-secondary {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: rgba(11, 18, 13, 0.8);
+}
+
+.garden-secondary > summary {
+  cursor: pointer;
+  padding: 11px 13px;
+  color: var(--ink-mute);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.garden-secondary[open] {
+  display: flex;
+  flex-direction: column;
+  height: min(32dvh, 280px);
+  min-height: 0;
+}
+
+.garden-secondary[open] .garden {
+  flex: 1;
+  display: block;
+  height: 220px;
+  min-height: 220px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+@media (min-width: 921px) {
+  .greenhouse-shell.reviewing .work-layout {
+    grid-template-columns: minmax(160px, 0.55fr) minmax(300px, 1.2fr) minmax(0, 1.4fr);
+    grid-template-areas: "rail workbench evidence";
+  }
+}
+
+@media (max-width: 1160px) {
+  .work-layout {
+    grid-template-columns: minmax(170px, 0.55fr) minmax(0, 1.2fr) minmax(220px, 0.9fr);
+  }
+}
+
+@media (max-width: 920px) {
+  .work-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(160px, auto) auto auto;
+    grid-template-areas:
+      "rail"
+      "workbench"
+      "evidence";
+  }
+
+  .greenhouse-shell.reviewing .work-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "evidence"
+      "workbench";
+  }
+
+  .greenhouse-shell.reviewing .work-layout .rail {
+    display: none;
+  }
+
+  .work-layout .rail {
+    max-height: 340px;
+  }
+
+  .work-layout .chat-zone {
+    min-height: 440px;
+  }
+
+  .work-evidence-zone {
+    min-height: 320px;
+  }
+
+  .work-evidence-zone > .ticker,
+  .work-evidence-zone > .run-review,
+  .work-evidence-zone > [role="dialog"] {
+    min-height: 240px;
+  }
+
+  .garden-secondary[open] {
+    height: min(40dvh, 260px);
+  }
+
+  .garden-secondary[open] .garden {
+    height: 180px;
+    min-height: 180px;
   }
 }
