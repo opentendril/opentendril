@@ -630,6 +630,11 @@ function WorkspaceInspectionPanel({
           ? "the exact current allocation could not be verified"
           : null;
 
+    const fruitGitEvidence = seedGitEvidence({
+      fruitRepository: report.fruitRepository,
+      branch: report.fruitBranch,
+      commit: report.fruitCommit,
+    });
     return (
       <section className="lifecycle-inspect-panel" aria-label="Execution workspace details" data-testid="workspace-inspection-panel">
         <div className="lifecycle-detail-heading">
@@ -652,6 +657,14 @@ function WorkspaceInspectionPanel({
           {report.fruitCommit ? <Fact label="Fruit commit" value={report.fruitCommit} /> : null}
           <Fact label="Retention reason" value={report.reason || "Not reported"} />
         </dl>
+        {fruitGitEvidence.repositoryUrl || fruitGitEvidence.branchUrl || fruitGitEvidence.commitUrl ? (
+          <div className="fruit-git-links" data-testid="plot-fruit-git-links">
+            {fruitGitEvidence.repositoryUrl ? <a href={fruitGitEvidence.repositoryUrl} target="_blank" rel="noopener noreferrer">Fruit repository ↗</a> : null}
+            {fruitGitEvidence.branchUrl ? <a href={fruitGitEvidence.branchUrl} target="_blank" rel="noopener noreferrer">Fruit branch ↗</a> : null}
+            {fruitGitEvidence.commitUrl ? <a href={fruitGitEvidence.commitUrl} target="_blank" rel="noopener noreferrer">Fruit commit ↗</a> : null}
+          </div>
+        ) : null}
+        {fruitGitEvidence.note ? <p className="lifecycle-link-note">{fruitGitEvidence.note}</p> : null}
         <p className="lifecycle-consequences">
           Delete removes this exact linked workspace after the Stem verifies it is clean and unchanged. The Stem may also remove its owned local branch when it has no commits beyond its recorded base. A branch carrying committed Fruit remains available for review. Fruit claims and remote branch references are not deleted.
         </p>
