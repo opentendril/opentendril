@@ -409,7 +409,7 @@ export function HomeDashboard({
                     {active ? (
                       <button
                         type="button"
-                        onClick={() => onNavigate("work")}
+                        onClick={() => onOpenSession(session.sessionId)}
                         aria-label={`Open active Workbench for Phytomer ${session.sessionId}`}
                       >
                         {row}
