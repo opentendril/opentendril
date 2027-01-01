@@ -526,26 +526,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeTabs);
     checks.push("Summary, Changes, Logs, Events, and Verification use captured evidence with no requests from tab changes");
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => window.scrollTo(0, 0));
-    const evidenceRequestsBeforeNarrowClose = evidenceRequestCount();
-    await page.getByRole("button", { name: "Close review" }).click();
-    await expect(page.getByTestId("seed-workbench")).toBeVisible();
-    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
-    await page.evaluate(() => window.scrollTo(0, 0));
-    const workbenchBoundsAfterNarrowClose = await page.getByTestId("seed-workbench").boundingBox();
-    const gardenSummaryAfterNarrowClose = await page.getByTestId("garden-secondary").locator("summary").boundingBox();
-    expect(workbenchBoundsAfterNarrowClose).not.toBeNull();
-    expect(gardenSummaryAfterNarrowClose).not.toBeNull();
-    expect(workbenchBoundsAfterNarrowClose!.y).toBeLessThan(844);
-    expect(gardenSummaryAfterNarrowClose!.y).toBeGreaterThan(workbenchBoundsAfterNarrowClose!.y);
-    await expect(page.getByTestId("garden-secondary")).not.toHaveAttribute("open", "");
-    await assertNoHorizontalOverflow("Cultivation after closing narrow Engineering review");
-    await flushRequests();
-    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeNarrowClose);
 
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.evaluate(() => window.scrollTo(0, 0));
 
     await page.getByTestId("engineering-tab-summary").click();
     await page.getByTestId("open-associated-fruit").click();
@@ -586,6 +567,27 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     checks.push("historical beta Seed review is hydrated across Phytomers without retargeting the active Workbench; missing diff and logs stay explicit");
     checks.push("switching any engineering evidence tab issues zero additional evidence requests");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const evidenceRequestsBeforeNarrowClose = evidenceRequestCount();
+    await page.getByRole("button", { name: "Close review" }).click();
+    await expect(page.getByTestId("seed-workbench")).toBeVisible();
+    await expect(page.locator(".chat-head .mono")).toHaveText(activeWorkbenchContext ?? "");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const workbenchBoundsAfterNarrowClose = await page.getByTestId("seed-workbench").boundingBox();
+    const gardenSummaryAfterNarrowClose = await page.getByTestId("garden-secondary").locator("summary").boundingBox();
+    expect(workbenchBoundsAfterNarrowClose).not.toBeNull();
+    expect(gardenSummaryAfterNarrowClose).not.toBeNull();
+    expect(workbenchBoundsAfterNarrowClose!.y).toBeLessThan(844);
+    expect(gardenSummaryAfterNarrowClose!.y).toBeGreaterThan(workbenchBoundsAfterNarrowClose!.y);
+    await expect(page.getByTestId("garden-secondary")).not.toHaveAttribute("open", "");
+    await assertNoHorizontalOverflow("Cultivation after closing narrow Engineering review");
+    await flushRequests();
+    expect(evidenceRequestCount()).toBe(evidenceRequestsBeforeNarrowClose);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId("review-active-context")).toBeVisible();
