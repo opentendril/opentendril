@@ -69,9 +69,21 @@ function PlotFact({ label, value }: { label: string; value: string }) {
 }
 
 function formatTimestamp(value?: string): string {
-  if (!value) return "Not recorded";
+  if (!value?.trim()) return "Not recorded";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return "Unknown";
+  if (
+    date.getUTCFullYear() === 1 &&
+    date.getUTCMonth() === 0 &&
+    date.getUTCDate() === 1 &&
+    date.getUTCHours() === 0 &&
+    date.getUTCMinutes() === 0 &&
+    date.getUTCSeconds() === 0 &&
+    date.getUTCMilliseconds() === 0
+  ) {
+    return "Not recorded";
+  }
+  return date.toLocaleString();
 }
 
 function reviewStateLabel(state: string): string {
