@@ -225,6 +225,13 @@ substrates_payload="$(curl --fail --silent --show-error --max-time 5 \
   "http://127.0.0.1:$stem_port/v1/config/substrates")"
 python3 -c 'import json,sys; got=set(json.loads(sys.stdin.read())["substrates"]); want={"greenhouse-qualification-alpha","greenhouse-qualification-beta"}; assert got == want, "temporary Stem did not load both disposable Substrates"' <<<"$substrates_payload"
 
+if timeout --kill-after=10s 5m env GREENHOUSE_QUALIFICATION_EVIDENCE_DIR="$evidence_dir" go test -tags greenhouse_qualification ./cmd/stem/internal/conductor -run '^TestCreateGreenhouseQualificationPlot$' -count=1 >"$work_dir/plot-fixture.raw" 2>&1; then
+  :
+else
+  result=$?
+  exit "$result"
+fi
+
 export OT_VERSION="$(tr -d '[:space:]' <"${repo_root}/VERSION")"
 export OT_REVISION="$(git -C "$repo_root" rev-parse HEAD)"
 export OT_BUILD_KIND=development
