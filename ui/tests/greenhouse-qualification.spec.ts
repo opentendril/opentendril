@@ -530,7 +530,7 @@ test("qualifies the packaged Greenhouse against a disposable Stem", async ({ pag
       await page.getByTestId(`engineering-tab-${tab}`).click();
     }
     await flushRequests();
-    expect(requests.length).toBe(historicalEvidenceRequestsBeforeTabs);
+    expect(evidenceRequestCount()).toBe(historicalEvidenceRequestsBeforeTabs);
     await expect(page.getByTestId("review-active-context")).toContainText("greenhouse-qualification-alpha");
     checks.push("historical beta Seed review is hydrated across Phytomers without retargeting the active Workbench; missing diff and logs stay explicit");
     checks.push("switching any engineering evidence tab issues zero additional evidence requests");
