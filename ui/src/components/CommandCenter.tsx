@@ -236,17 +236,20 @@ export function CommandCenter() {
               ) : null}
               <div className="work-layout">
                 <SessionRail />
-                <section className="garden-zone" aria-label="Work observation">
+                <ChatPanel />
+                <section className="work-evidence-zone" aria-label="Engineering evidence and activity" data-testid="work-evidence-zone">
                   {drilldown ? (
                     <DrilldownDrawer onOpenFruit={openFruitEntry} />
                   ) : seedReviewPhytomerId ? (
                     <SeedOutputReview onOpenFruit={openFruitEntry} />
                   ) : (
-                    <GardenCanvas />
+                    <EventTicker />
                   )}
-                  <EventTicker collapsed={reviewing} />
+                  <details className="garden-secondary" data-testid="garden-secondary">
+                    <summary>Garden visualization</summary>
+                    <GardenCanvas />
+                  </details>
                 </section>
-                <ChatPanel />
               </div>
             </section>
           ) : null}
