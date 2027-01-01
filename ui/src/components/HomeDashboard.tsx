@@ -16,9 +16,11 @@ function timestampValue(value?: string): number | null {
   return parsed;
 }
 
-function dateTimeLabel(value?: string): string {
-  const parsed = timestampValue(value);
-  if (parsed === null) return "Time not recorded";
+export function formatDashboardTimestamp(value?: string): string {
+  if (!value) return "Not recorded";
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return "Invalid timestamp";
+  if (new Date(parsed).getUTCFullYear() <= 1) return "Not recorded";
   return new Date(parsed).toLocaleString([], {
     year: "numeric",
     month: "short",
@@ -51,17 +53,24 @@ function fruitSummary(item: FruitInventoryItem): string {
   return identity || item.fruitId || "Reviewable output";
 }
 
-function delegatedFruitLabel(state: string): string {
+export function formatDelegatedFruitState(state: string): string {
   switch (state.toLowerCase()) {
     case "unknown":
+    case "unverified":
     case "unavailable":
     case "not-reported":
-      return "Fruit state not verified";
+      return "Git state not verified";
+    case "open":
+      return "Open Git review";
+    case "closed-unmerged":
+      return "Closed without merge";
+    case "merged":
+      return "Merged";
     case "none":
     case "no-fruit":
       return "No Fruit reported";
     default:
-      return "Fruit evidence reported";
+      return "Fruit state reported";
   }
 }
 
@@ -378,7 +387,7 @@ export function HomeDashboard({
                 const active = session.sessionId === activeSessionId;
                 const seed = seedRunByPhytomer[session.sessionId];
                 const hasCapturedOutput = Boolean(seed?.handle || runs.length > 0);
-                const timestamp = dateTimeLabel(session.lastActiveAt);
+                const timestamp = formatDashboardTimestamp(session.lastActiveAt);
                 const row = (
                   <>
                     <span className="dashboard-work-label" title={label}>
@@ -477,7 +486,7 @@ export function HomeDashboard({
                       <span className="dashboard-record-meta">
                         {fruitReviewLabel(item.reviewState)}
                         {item.createdAt ? (
-                          <time dateTime={item.createdAt}>{dateTimeLabel(item.createdAt)}</time>
+                          <time dateTime={item.createdAt}>{formatDashboardTimestamp(item.createdAt)}</time>
                         ) : null}
                       </span>
                     </button>
@@ -540,7 +549,7 @@ export function HomeDashboard({
                     {target ? (
                       <button type="button" onClick={() => onOpenWorkspace(target)}>
                         <span className="dashboard-record-label" title={`${item.repository} · ${item.branch}`}>{item.repository} · {item.branch}</span>
-                        <span className="dashboard-record-meta">{item.cleanKnown ? item.clean ? "No uncommitted changes reported" : "Uncommitted changes reported" : "Work state not verified"}<time dateTime={item.createdAt}>{dateTimeLabel(item.createdAt)}</time></span>
+                        <span className="dashboard-record-meta">{item.cleanKnown ? item.clean ? "No uncommitted changes reported" : "Uncommitted changes reported" : "Work state not verified"}<time dateTime={item.createdAt}>{formatDashboardTimestamp(item.createdAt)}</time></span>
                       </button>
                     ) : (
                       <div className="dashboard-record-row">
@@ -566,7 +575,7 @@ export function HomeDashboard({
                       {item.repository} · {item.currentBranch ?? "branch not reported"}
                     </span>
                     <span className="dashboard-record-meta">
-                      {item.workspaceVerified ? "Workspace observed" : "Workspace not verified"} · {delegatedFruitLabel(item.fruitState)}
+                      {item.workspaceVerified ? "Workspace observed" : "Workspace not verified"} · {formatDelegatedFruitState(item.fruitState)}
                     </span>
                   </button>
                 </li>
@@ -592,7 +601,7 @@ export function HomeDashboard({
             <ul className="dashboard-events">
               {recentEvents.map((event, index) => (
                 <li key={`${event.type}-${event.timestamp ?? index}-${index}`}>
-                  <time dateTime={event.timestamp} title={dateTimeLabel(event.timestamp)}>
+                  <time dateTime={event.timestamp} title={formatDashboardTimestamp(event.timestamp)}>
                     {eventLabel(event.timestamp)}
                   </time>
                   <span>{event.type}</span>

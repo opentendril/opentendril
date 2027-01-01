@@ -10,6 +10,10 @@ import { writeFile } from "node:fs/promises";
 import { readSSEFrames } from "../src/lib/sse";
 import { seedStatusIsTerminal } from "../src/lib/seed";
 import { seedGitEvidence } from "../src/lib/fruit";
+import {
+  formatDashboardTimestamp,
+  formatDelegatedFruitState,
+} from "../src/components/HomeDashboard";
 import type {
   EventRecord,
   FruitInventoryItem,
@@ -23,6 +27,20 @@ import type {
 } from "../src/lib/types";
 
 const testApiKey = "e2e-test-key";
+
+test("Canopy timestamps distinguish absent, zero, invalid, and valid values", () => {
+  expect(formatDashboardTimestamp()).toBe("Not recorded");
+  expect(formatDashboardTimestamp("0001-01-01T00:00:00Z")).toBe("Not recorded");
+  expect(formatDashboardTimestamp("not-a-timestamp")).toBe("Invalid timestamp");
+  expect(formatDashboardTimestamp("2026-12-31T09:00:00Z")).toMatch(/2026/);
+});
+
+test("Canopy reports each delegated Fruit lifecycle state in plain language", () => {
+  expect(formatDelegatedFruitState("unverified")).toBe("Git state not verified");
+  expect(formatDelegatedFruitState("open")).toBe("Open Git review");
+  expect(formatDelegatedFruitState("closed-unmerged")).toBe("Closed without merge");
+  expect(formatDelegatedFruitState("merged")).toBe("Merged");
+});
 
 test("Seed terminal helper recognizes settled and historical terminal states", () => {
   for (const status of ["settled", "satisfied", "exhausted", "withered", "fruit-publication-failed"]) {
