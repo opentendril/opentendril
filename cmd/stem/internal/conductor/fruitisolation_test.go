@@ -473,11 +473,12 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	}
 	releaseClone()
 
-	for name, started := range map[string]<-chan struct{}{stepA: runnerA.started, stepB: runnerB.started} {
+	for _, started := range []<-chan struct{}{runnerA.started, runnerB.started} {
 		select {
 		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("run %s did not start after managed checkout materialisation", name)
+		case outcome := <-results:
+			receivedResults++
+			t.Fatalf("run %s ended before its Sprout runner started: %v", outcome.stepID, outcome.err)
 		}
 	}
 
