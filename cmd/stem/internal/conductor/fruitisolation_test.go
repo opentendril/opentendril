@@ -353,6 +353,168 @@ func TestRemoteManagedPublicationAllowDefaultBranchCommitDoesNotBypassIsolation(
 	}
 }
 
+func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DEFAULT_LLM_PROVIDER", "google")
+	t.Setenv("GOOGLE_API_KEY", "google-key")
+	t.Setenv("TENDRIL_TERRARIUM_PROVIDER", "docker")
+	managedRoot := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", managedRoot)
+	t.Setenv("HOME", t.TempDir())
+	chdirToTempDir(t)
+
+	remote := prepareBareRemoteRepo(t, "main")
+	writeSubstratesYAML(t, filepath.Join(mustGetwd(), "substrates.yaml"),
+		"substrates:\n  repo:\n    url: "+remote+"\n    branch: main\n    identity:\n      name: Fruit Test Bot\n      email: test@example.invalid\n    checkout:\n      mode: managed\n")
+
+	stepA := "materialize-a"
+	stepB := "materialize-b"
+	runnerA := newManagedWritingRunner("")
+	runnerB := newManagedWritingRunner("")
+	capture := newManagedRunCapture()
+	installRemoteManagedRunSeams(t, capture, map[string]sproutRunner{stepA: runnerA, stepB: runnerB})
+
+	managedBase := filepath.Join(managedRoot, "repo")
+	cloneEntered := make(chan struct{})
+	cloneRelease := make(chan struct{})
+	cloneFinished := make(chan struct{})
+	releaseClone := func() {
+		select {
+		case <-cloneRelease:
+		default:
+			close(cloneRelease)
+		}
+	}
+	originalClone := cloneCheckoutFn
+	cloneCheckoutFn = func(dest, url, branch string, gitEnv []string) error {
+		if !sameFilePath(dest, managedBase) {
+			return originalClone(dest, url, branch, gitEnv)
+		}
+		defer close(cloneFinished)
+		if err := os.MkdirAll(filepath.Join(dest, ".git"), 0o755); err != nil {
+			return err
+		}
+		close(cloneEntered)
+		<-cloneRelease
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+		return originalClone(dest, url, branch, gitEnv)
+	}
+
+	preparationAttempted := make(chan struct{}, 2)
+	originalBeforeResolve := beforeResolveManagedRunStartCommitLock
+	beforeResolveManagedRunStartCommitLock = func() {
+		select {
+		case preparationAttempted <- struct{}{}:
+		default:
+		}
+	}
+
+	factoryEntered := make(chan string, 1)
+	originalNewSprout := newSproutFn
+	newSproutFn = func(ctx context.Context, workspace, sourcePath, genotypeName string, client llmCaller, session toolSession, bus *eventbus.Bus, gotStepID, sessionID, renderedTaskContext string) (sproutRunner, error) {
+		if gotStepID == stepB {
+			factoryEntered <- workspace
+			<-cloneFinished
+		}
+		return originalNewSprout(ctx, workspace, sourcePath, genotypeName, client, session, bus, gotStepID, sessionID, renderedTaskContext)
+	}
+
+	results := make(chan struct {
+		stepID string
+		report SproutRunReport
+		err    error
+	}, 2)
+	runsStarted := 0
+	receivedResults := 0
+	startRun := func(stepID string) {
+		runsStarted++
+		go func() {
+			report, err := (&DockerOrchestrator{Substrate: "repo", StepID: stepID, DisableMergeBack: true}).RunSprout(context.Background(), "probe managed materialisation")
+			results <- struct {
+				stepID string
+				report SproutRunReport
+				err    error
+			}{stepID: stepID, report: report, err: err}
+		}()
+	}
+	t.Cleanup(func() {
+		releaseClone()
+		runnerA.releaseRun()
+		runnerB.releaseRun()
+		for receivedResults < runsStarted {
+			<-results
+			receivedResults++
+		}
+		cloneCheckoutFn = originalClone
+		beforeResolveManagedRunStartCommitLock = originalBeforeResolve
+		newSproutFn = originalNewSprout
+	})
+
+	startRun(stepA)
+	select {
+	case <-cloneEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold managed checkout never entered clone materialisation")
+	}
+	startRun(stepB)
+
+	// The clone is held after its .git metadata appears but before it has a
+	// usable repository identity. A correct managed run reaches its coordinated
+	// preparation boundary and waits for readiness. The old implementation
+	// reaches the Sprout factory with the managed base as its actual workspace.
+	var earlyWorkspace string
+	select {
+	case earlyWorkspace = <-factoryEntered:
+	case <-preparationAttempted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second run did not reach workspace preparation or the Sprout factory")
+	}
+	releaseClone()
+
+	for name, started := range map[string]<-chan struct{}{stepA: runnerA.started, stepB: runnerB.started} {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("run %s did not start after managed checkout materialisation", name)
+		}
+	}
+
+	mountA, sourceA, branchA := capture.get(stepA)
+	mountB, sourceB, branchB := capture.get(stepB)
+	if earlyWorkspace != "" && sameFilePath(earlyWorkspace, managedBase) {
+		t.Errorf("run %s selected managed base %q as its Sprout workspace while clone metadata was incomplete", stepB, earlyWorkspace)
+	}
+	if mountA == "" || sameFilePath(mountA, managedBase) {
+		t.Errorf("run %s workspace = %q, want an isolated RunWorkspace distinct from managed base %q", stepA, mountA, managedBase)
+	}
+	if mountB == "" || sameFilePath(mountB, managedBase) {
+		t.Errorf("run %s workspace = %q, want an isolated RunWorkspace distinct from managed base %q", stepB, mountB, managedBase)
+	}
+	if mountA == mountB {
+		t.Errorf("concurrent runs share workspace %q", mountA)
+	}
+	if sourceA != managedBase || sourceB != managedBase {
+		t.Errorf("managed source paths = %q and %q, want %q", sourceA, sourceB, managedBase)
+	}
+	if branchA != "sprout/task-"+stepA || branchB != "sprout/task-"+stepB {
+		t.Errorf("captured branches = %q and %q, want step-specific branches", branchA, branchB)
+	}
+
+	runnerA.releaseRun()
+	runnerB.releaseRun()
+	for receivedResults < runsStarted {
+		outcome := <-results
+		receivedResults++
+		if outcome.err != nil {
+			t.Errorf("run %s: %v", outcome.stepID, outcome.err)
+		}
+		if outcome.report.Outcome != SproutOutcomeComplete {
+			t.Errorf("run %s outcome = %q, want %q", outcome.stepID, outcome.report.Outcome, SproutOutcomeComplete)
+		}
+	}
+}
 // TestSequentialRemoteManagedRunsPublishDistinctFruit proves that reusing a
 // persistent managed checkout does not change its remote Fruit semantics.
 func TestSequentialRemoteManagedRunsPublishDistinctFruit(t *testing.T) {
