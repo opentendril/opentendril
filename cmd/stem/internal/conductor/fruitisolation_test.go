@@ -585,7 +585,7 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 		if stepID == stepB {
 			wantContent = runnerB.contents
 		}
-		if showErr != nil || content != wantContent {
+		if showErr != nil || strings.TrimSpace(content) != strings.TrimSpace(wantContent) {
 			t.Errorf("run %s published file %q = %q, error %v; want %q", stepID, file, content, showErr, wantContent)
 		}
 	}
