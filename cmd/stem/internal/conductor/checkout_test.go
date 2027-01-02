@@ -559,6 +559,42 @@ func TestIsManagedCheckoutPath(t *testing.T) {
 	}
 }
 
+func TestManagedCheckoutIdentityFailsClosedAtParentAndSymlinkBoundaries(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", root)
+	outside := t.TempDir()
+	escaped := filepath.Join(root, "escaped")
+	if err := os.Symlink(outside, escaped); err != nil {
+		t.Fatalf("create managed-root symlink: %v", err)
+	}
+	if isManagedCheckoutPath(escaped) {
+		t.Fatalf("managed path %q resolved outside managed root but was classified as managed", escaped)
+	}
+
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "t@example.com"},
+		{"config", "user.name", "Tester"},
+		{"commit", "--allow-empty", "-q", "-m", "root"},
+	} {
+		if _, err := runGitCommand(ctx, root, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	placeholder := filepath.Join(root, "demo")
+	if err := os.MkdirAll(placeholder, 0o755); err != nil {
+		t.Fatalf("mkdir managed placeholder: %v", err)
+	}
+
+	unlockGit := lockRunWorkspaceGit(placeholder)
+	_, err := resolveManagedExecutionCheckout(ctx, placeholder, placeholder)
+	unlockGit()
+	if err == nil {
+		t.Fatal("managed workspace preparation accepted a placeholder that resolves only through its parent repository")
+	}
+}
+
 func TestRepoRootDoesNotEscapeManagedCheckoutIntoParentGitRepo(t *testing.T) {
 	parent := t.TempDir()
 	ctx := context.Background()
