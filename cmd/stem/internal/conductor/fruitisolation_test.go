@@ -878,6 +878,104 @@ func TestDirectManagedCheckoutAliasToAnotherManagedSubstrateFailsBeforeExecution
 	}
 }
 
+// TestDirectManagedCheckoutPathPreservesValidExecutionBoundary proves a
+// valid direct managed path retains its own checkout identity and reaches
+// allocation without repository-root substitution.
+func TestDirectManagedCheckoutPathPreservesValidExecutionBoundary(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DEFAULT_LLM_PROVIDER", "google")
+	t.Setenv("GOOGLE_API_KEY", "google-key")
+	t.Setenv("TENDRIL_TERRARIUM_PROVIDER", "docker")
+	managedRoot := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", managedRoot)
+	t.Setenv("HOME", t.TempDir())
+	chdirToTempDir(t)
+
+	ctx := context.Background()
+	remote := prepareBareRemoteRepo(t, "main")
+	repository := filepath.Join(managedRoot, "repo")
+	if _, err := runGitCommand(ctx, managedRoot, "clone", "--branch", "main", remote, repository); err != nil {
+		t.Fatalf("clone direct managed checkout fixture: %v", err)
+	}
+	type repositoryState struct {
+		head      string
+		refs      string
+		status    string
+		worktrees string
+	}
+	snapshot := func() repositoryState {
+		t.Helper()
+		head, err := runGitCommand(ctx, repository, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatalf("resolve direct checkout HEAD: %v", err)
+		}
+		refs, err := runGitCommand(ctx, repository, "show-ref", "--head")
+		if err != nil {
+			t.Fatalf("resolve direct checkout refs: %v", err)
+		}
+		status, err := runGitCommand(ctx, repository, "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			t.Fatalf("resolve direct checkout status: %v", err)
+		}
+		worktrees, err := runGitCommand(ctx, repository, "worktree", "list", "--porcelain")
+		if err != nil {
+			t.Fatalf("resolve direct checkout worktrees: %v", err)
+		}
+		return repositoryState{
+			head:      strings.TrimSpace(head),
+			refs:      strings.TrimSpace(refs),
+			status:    strings.TrimSpace(status),
+			worktrees: strings.TrimSpace(worktrees),
+		}
+	}
+	before := snapshot()
+
+	capture := newManagedRunCapture()
+	installRemoteManagedRunSeams(t, capture, nil)
+	allocationCalls := 0
+	allocatedRepository := ""
+	allocatedStartCommit := ""
+	originalAllocate := createRunWorkspaceWithMetadataLockedFn
+	createRunWorkspaceWithMetadataLockedFn = func(_ context.Context, base, _ string, startCommit string, _ RunWorkspaceMetadata) (RunWorkspace, error) {
+		allocationCalls++
+		allocatedRepository = base
+		allocatedStartCommit = startCommit
+		return RunWorkspace{}, errors.New("valid direct managed path reached allocation")
+	}
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalAllocate })
+
+	factoryCalls := 0
+	originalNew := newSproutFn
+	newSproutFn = func(context.Context, string, string, string, llmCaller, toolSession, *eventbus.Bus, string, string, string) (sproutRunner, error) {
+		factoryCalls++
+		return nil, errors.New("allocation error must stop before Sprout creation")
+	}
+	t.Cleanup(func() { newSproutFn = originalNew })
+
+	report, err := (&DockerOrchestrator{Substrate: repository, StepID: "direct-managed-valid"}).RunSprout(ctx, "preserve valid direct managed path")
+	if err == nil || !strings.Contains(err.Error(), "valid direct managed path reached allocation") {
+		t.Fatalf("RunSprout error = %v, report = %+v; valid direct path should pass identity validation and reach the allocation seam", err, report)
+	}
+	if allocationCalls != 1 {
+		t.Errorf("valid direct managed path reached RunWorkspace allocation %d times, want 1", allocationCalls)
+	}
+	if allocatedRepository != repository {
+		t.Errorf("allocation base = %q, want the requested direct checkout %q", allocatedRepository, repository)
+	}
+	if allocatedStartCommit != before.head {
+		t.Errorf("allocation start commit = %q, want direct checkout HEAD %q", allocatedStartCommit, before.head)
+	}
+	if factoryCalls != 0 {
+		t.Errorf("allocation failure created %d Sprout factories", factoryCalls)
+	}
+	if len(capture.mounts) != 0 {
+		t.Errorf("allocation failure reached Sprout workspaces: %+v", capture.mounts)
+	}
+	if after := snapshot(); after != before {
+		t.Errorf("direct checkout changed before allocation completed: before=%+v after=%+v", before, after)
+	}
+}
+
 // TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback proves
 // a failed locked allocator cannot fall back to executing on the managed base.
 func TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback(t *testing.T) {
