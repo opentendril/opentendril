@@ -263,7 +263,7 @@ func isManagedCheckoutPath(path string) bool {
 	return pathIsUnder(pathResolved, rootResolved) || sameFilePath(pathResolved, rootResolved)
 }
 
-// resolveManagedExecutionCheckout validates the checkout identity while the
+// resolveManagedExecutionCheckout validates checkout identity before allocation.
 // caller holds its per-repository Git metadata lock. It deliberately rejects
 // parent-repository discovery: a managed placeholder must be its own checkout.
 func resolveManagedExecutionCheckout(ctx context.Context, path, expectedPath string) (string, error) {
