@@ -252,9 +252,169 @@ func isManagedCheckoutPath(path string) bool {
 	if err != nil {
 		return false
 	}
+	rootResolved, err := resolveRunWorkspacePath(rootAbs)
+	if err != nil {
+		return false
+	}
+	pathResolved, err := resolveRunWorkspacePath(pathAbs)
+	if err != nil {
+		return false
+	}
+	return pathIsUnder(pathResolved, rootResolved) || sameFilePath(pathResolved, rootResolved)
+}
+
+// isManagedCheckoutIntentPath preserves managed intent for paths named under
+// the managed root even when a symlink redirects them somewhere unsafe. Such
+// a path must fail managed workspace preparation, not fall through to an
+// unmanaged in-place execution mode.
+func isManagedCheckoutIntentPath(path string) bool {
+	if isManagedCheckoutPath(path) {
+		return true
+	}
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(managedCheckoutRoot())
+	if err != nil {
+		return false
+	}
+	pathAbs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return false
+	}
 	return pathIsUnder(pathAbs, rootAbs) || sameFilePath(pathAbs, rootAbs)
 }
 
+// resolveManagedCheckoutLocation requires a managed checkout path to name its
+// canonical location below the configured managed root. Resolving a symlink
+// first and then checking only that its target is somewhere under the root
+// would accept an alias to another managed Substrate.
+func resolveManagedCheckoutLocation(path, expectedPath string) (string, error) {
+	requested := strings.TrimSpace(path)
+	if requested == "" {
+		return "", fmt.Errorf("managed checkout path is required")
+	}
+	rootAbs, err := filepath.Abs(managedCheckoutRoot())
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout root: %w", err)
+	}
+	rootResolved, err := resolveRunWorkspacePath(rootAbs)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout root: %w", err)
+	}
+	pathAbs, err := filepath.Abs(requested)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout path: %w", err)
+	}
+	relative, err := filepath.Rel(rootAbs, pathAbs)
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("managed checkout path %q is not a checkout beneath the managed root", requested)
+	}
+	canonicalPath := filepath.Clean(filepath.Join(rootResolved, relative))
+	resolvedPath, err := resolveRunWorkspacePath(pathAbs)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout path: %w", err)
+	}
+	if !sameFilePath(resolvedPath, canonicalPath) {
+		return "", fmt.Errorf("managed checkout path %q redirects to %q instead of its canonical location %q", requested, resolvedPath, canonicalPath)
+	}
+	if expected := strings.TrimSpace(expectedPath); expected != "" {
+		expectedAbs, err := filepath.Abs(expected)
+		if err != nil {
+			return "", fmt.Errorf("resolve intended managed checkout path: %w", err)
+		}
+		expectedRelative, err := filepath.Rel(rootAbs, expectedAbs)
+		if err != nil || expectedRelative == "." || expectedRelative == ".." || strings.HasPrefix(expectedRelative, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("intended managed checkout path %q is not beneath the managed root", expected)
+		}
+		if !sameFilePath(pathAbs, expectedAbs) {
+			return "", fmt.Errorf("managed checkout path %q does not match intended checkout %q", pathAbs, expectedAbs)
+		}
+		expectedResolved, err := resolveRunWorkspacePath(expectedAbs)
+		if err != nil {
+			return "", fmt.Errorf("resolve intended managed checkout path: %w", err)
+		}
+		expectedCanonical := filepath.Clean(filepath.Join(rootResolved, expectedRelative))
+		if !sameFilePath(expectedResolved, expectedCanonical) || !sameFilePath(resolvedPath, expectedCanonical) {
+			return "", fmt.Errorf("managed checkout path %q is redirected from intended checkout %q", resolvedPath, expectedCanonical)
+		}
+	}
+	return canonicalPath, nil
+}
+
+// managedCheckoutReadyForMaterialization validates the managed path before a
+// clone, fetch, checkout, or reset can mutate it. An absent path or an empty
+// placeholder is a valid cold-clone target. An existing checkout must be a
+// standalone repository at its canonical location; malformed metadata,
+// non-empty placeholders, worktree aliases, and redirected paths fail closed.
+func managedCheckoutReadyForMaterialization(ctx context.Context, name, dest string) (bool, error) {
+	resolved, err := resolveManagedCheckoutLocation(dest, managedCheckoutDir(name))
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(resolved)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect managed checkout %q: %w", resolved, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("managed checkout target %q is not a directory", resolved)
+	}
+	metadataPath := filepath.Join(resolved, ".git")
+	metadata, err := os.Lstat(metadataPath)
+	if err == nil {
+		if !metadata.IsDir() {
+			return false, fmt.Errorf("managed checkout %q has non-directory Git metadata and cannot be refreshed safely", resolved)
+		}
+		base, identityErr := absoluteRunWorkspaceRepository(ctx, resolved)
+		if identityErr != nil {
+			return false, fmt.Errorf("managed checkout %q has invalid Git identity: %w", resolved, identityErr)
+		}
+		if !sameFilePath(base, resolved) {
+			return false, fmt.Errorf("managed checkout %q resolves to repository %q", resolved, base)
+		}
+		return true, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, fmt.Errorf("inspect managed checkout Git metadata %q: %w", metadataPath, err)
+	}
+	entries, err := os.ReadDir(resolved)
+	if err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("inspect managed checkout placeholder %q: %w", resolved, err)
+	}
+	if len(entries) != 0 {
+		return false, fmt.Errorf("managed checkout target %q is a non-empty placeholder without its own Git metadata", resolved)
+	}
+	return false, nil
+}
+
+// resolveManagedExecutionCheckout validates the checkout identity while the
+// caller holds its per-repository Git metadata lock. It deliberately rejects
+// parent-repository discovery: a managed placeholder must be its own checkout.
+func resolveManagedExecutionCheckout(ctx context.Context, path, expectedPath string) (string, error) {
+	resolvedPath, err := resolveManagedCheckoutLocation(path, expectedPath)
+	if err != nil {
+		return "", err
+	}
+	if !checkoutHasGitMetadata(resolvedPath) {
+		return "", fmt.Errorf("managed checkout %q is not a Git checkout", resolvedPath)
+	}
+	metadata, err := os.Lstat(filepath.Join(resolvedPath, ".git"))
+	if err != nil || !metadata.IsDir() {
+		return "", fmt.Errorf("managed checkout %q does not have standalone Git metadata", resolvedPath)
+	}
+	base, err := absoluteRunWorkspaceRepository(ctx, resolvedPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout identity: %w", err)
+	}
+	if !sameFilePath(base, resolvedPath) {
+		return "", fmt.Errorf("managed checkout %q resolves to parent repository %q", resolvedPath, base)
+	}
+	return base, nil
+}
 func escapedManagedCheckout(requested, resolved string) bool {
 	rootAbs, err := filepath.Abs(managedCheckoutRoot())
 	if err != nil {

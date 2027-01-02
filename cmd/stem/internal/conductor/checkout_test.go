@@ -331,13 +331,26 @@ func TestManagedCheckoutInitialCloneCannotRaceIntoTwoClones(t *testing.T) {
 	var once sync.Once
 	var mu sync.Mutex
 	cloneCalls, refreshCalls := 0, 0
-	cloneCheckoutFn = func(dest, _ string, _ string, _ []string) error {
+	cloneCheckoutFn = func(dest, _ string, branch string, _ []string) error {
 		mu.Lock()
 		cloneCalls++
 		mu.Unlock()
 		once.Do(func() { close(cloneStarted) })
 		<-releaseClone
-		return os.MkdirAll(filepath.Join(dest, ".git"), 0o755)
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			return err
+		}
+		for _, args := range [][]string{
+			{"init", "-q", "-b", branch},
+			{"config", "user.email", "clone-test@example.invalid"},
+			{"config", "user.name", "Clone Test"},
+			{"commit", "--allow-empty", "-q", "-m", "materialized"},
+		} {
+			if _, err := runGitCommand(context.Background(), dest, args...); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	refreshExistingCheckoutFn = func(string, string, []string, bool) error {
 		mu.Lock()
@@ -556,6 +569,45 @@ func TestIsManagedCheckoutPath(t *testing.T) {
 	}
 	if isManagedCheckoutPath("") {
 		t.Fatal("empty path was treated as a managed checkout")
+	}
+}
+
+func TestManagedCheckoutIdentityFailsClosedAtParentAndSymlinkBoundaries(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", root)
+	outside := t.TempDir()
+	escaped := filepath.Join(root, "escaped")
+	if err := os.Symlink(outside, escaped); err != nil {
+		t.Fatalf("create managed-root symlink: %v", err)
+	}
+	if isManagedCheckoutPath(escaped) {
+		t.Fatalf("managed path %q resolved outside managed root but was classified as managed", escaped)
+	}
+	if !isManagedCheckoutIntentPath(escaped) {
+		t.Fatalf("unsafe path %q lost managed execution intent after redirection", escaped)
+	}
+
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "t@example.com"},
+		{"config", "user.name", "Tester"},
+		{"commit", "--allow-empty", "-q", "-m", "root"},
+	} {
+		if _, err := runGitCommand(ctx, root, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	placeholder := filepath.Join(root, "demo")
+	if err := os.MkdirAll(placeholder, 0o755); err != nil {
+		t.Fatalf("mkdir managed placeholder: %v", err)
+	}
+
+	unlockGit := lockRunWorkspaceGit(placeholder)
+	_, err := resolveManagedExecutionCheckout(ctx, placeholder, placeholder)
+	unlockGit()
+	if err == nil {
+		t.Fatal("managed workspace preparation accepted a placeholder that resolves only through its parent repository")
 	}
 }
 

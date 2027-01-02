@@ -133,24 +133,25 @@ var (
 	createRunWorkspaceWithMetadataFn = func(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
 		return CreateRunWorkspaceWithMetadata(ctx, repository, stepID, startRevision, metadata)
 	}
-	terrariumNewProviderFn         = terrarium.NewProvider
-	osGetuidFn                     = os.Getuid
-	osGetgidFn                     = os.Getgid
-	dockerIsRootlessFn             = DockerIsRootless
-	collectStageableFilesFn        = collectStageableFiles
-	collectGitDiffFn               = collectGitDiff
-	commitTerrariumExecutionFn     = commitTerrariumExecution
-	publishManagedAPIFruitFn       = publishManagedAPIFruit
-	mergeTerrariumCommitFn         = mergeTerrariumCommit
-	pushTerrariumCommitFn          = pushTerrariumCommit
-	pushTerrariumCommitResultFn    = pushTerrariumCommitWithResult
-	runContainerFitnessTestFn      = runContainerFitnessTest
-	generateRepoMapFn              = GenerateRepoMap
-	generateMemoryMapFn            = generateSourceLocalMemoryMap
-	openRhizomeIndexFn             = openRhizomeIndex
-	runSproutPreflightChecksFn     = runSproutPreflightChecks
-	runVerifierCommandFn           = runVerifierCommand
-	materializeSproutBuildInputsFn = materializeSproutBuildInputs
+	createRunWorkspaceWithMetadataLockedFn = createRunWorkspaceWithMetadataLocked
+	terrariumNewProviderFn                 = terrarium.NewProvider
+	osGetuidFn                             = os.Getuid
+	osGetgidFn                             = os.Getgid
+	dockerIsRootlessFn                     = DockerIsRootless
+	collectStageableFilesFn                = collectStageableFiles
+	collectGitDiffFn                       = collectGitDiff
+	commitTerrariumExecutionFn             = commitTerrariumExecution
+	publishManagedAPIFruitFn               = publishManagedAPIFruit
+	mergeTerrariumCommitFn                 = mergeTerrariumCommit
+	pushTerrariumCommitFn                  = pushTerrariumCommit
+	pushTerrariumCommitResultFn            = pushTerrariumCommitWithResult
+	runContainerFitnessTestFn              = runContainerFitnessTest
+	generateRepoMapFn                      = GenerateRepoMap
+	generateMemoryMapFn                    = generateSourceLocalMemoryMap
+	openRhizomeIndexFn                     = openRhizomeIndex
+	runSproutPreflightChecksFn             = runSproutPreflightChecks
+	runVerifierCommandFn                   = runVerifierCommand
+	materializeSproutBuildInputsFn         = materializeSproutBuildInputs
 )
 
 func openTaskContextSourceMemory(ctx context.Context, sourceRepository string) (taskContextMemoryIndex, string, string, func()) {
@@ -254,7 +255,7 @@ func isWritableManagedRun(path string, plan *substrateExecutionPlan, investigati
 		return false
 	}
 
-	return isManagedCheckoutPath(path)
+	return plan.managedCheckoutPath != "" || isManagedCheckoutIntentPath(path)
 }
 
 var (
@@ -691,26 +692,40 @@ func (d *DockerOrchestrator) RunSprout(ctx context.Context, taskPrompt string) (
 	allocateManagedWorkspace := func() error {
 		var startCommit string
 		var err error
-		if d.SeedIntegrationCheckpoint {
-			startCommit = strings.TrimSpace(d.SeedStartRevision)
-			if startCommit == "" {
-				return fmt.Errorf("SeedIntegrationCheckpoint requires a non-empty SeedStartRevision")
+		beforeResolveManagedRunStartCommitLock()
+		err = func() error {
+			unlockGit := lockRunWorkspaceGit(sourcePath)
+			defer unlockGit()
+
+			resolvedBase, resolveErr := resolveManagedExecutionCheckout(ctx, sourcePath, plan.managedCheckoutPath)
+			if resolveErr != nil {
+				return resolveErr
 			}
-			if _, vErr := runGitCommand(ctx, sourcePath, "rev-parse", "--verify", startCommit+"^{commit}"); vErr != nil {
-				return fmt.Errorf("invalid SeedStartRevision %q: %w", startCommit, vErr)
+			sourcePath = resolvedBase
+
+			if d.SeedIntegrationCheckpoint {
+				startCommit = strings.TrimSpace(d.SeedStartRevision)
+				if startCommit == "" {
+					return fmt.Errorf("SeedIntegrationCheckpoint requires a non-empty SeedStartRevision")
+				}
+				if _, verifyErr := runGitCommand(ctx, sourcePath, "rev-parse", "--verify", startCommit+"^{commit}"); verifyErr != nil {
+					return fmt.Errorf("invalid SeedStartRevision %q: %w", startCommit, verifyErr)
+				}
+			} else {
+				startCommit, err = readManagedRunStartCommitFn(ctx, sourcePath)
+				if err != nil {
+					return err
+				}
 			}
-		} else {
-			startCommit, err = resolveManagedRunStartCommit(ctx, sourcePath)
-			if err != nil {
-				return err
-			}
-		}
-		managedWorkspace, err = createRunWorkspaceWithMetadataFn(ctx, sourcePath, stepID, startCommit, RunWorkspaceMetadata{
-			SproutRunID: strings.TrimSpace(d.SproutRunID),
-			Substrate:   strings.TrimSpace(d.Substrate),
-			PhytomerID:  strings.TrimSpace(d.SessionID),
-			Pollen:      core.PollenFromContext(callerCtx),
-		})
+
+			managedWorkspace, err = createRunWorkspaceWithMetadataLockedFn(ctx, sourcePath, stepID, startCommit, RunWorkspaceMetadata{
+				SproutRunID: strings.TrimSpace(d.SproutRunID),
+				Substrate:   strings.TrimSpace(d.Substrate),
+				PhytomerID:  strings.TrimSpace(d.SessionID),
+				Pollen:      core.PollenFromContext(callerCtx),
+			})
+			return err
+		}()
 		if err != nil {
 			return err
 		}
@@ -745,7 +760,8 @@ func (d *DockerOrchestrator) RunSprout(ctx context.Context, taskPrompt string) (
 		sourcePath = clonedPath
 		mountPath = clonedPath
 		statusPath = ""
-		gitRepo = isGitRepo(sourcePath)
+		managedRun = isWritableManagedRun(sourcePath, plan, d.Investigation)
+		gitRepo = managedRun || isGitRepo(sourcePath)
 		// Ephemeral checkouts are removed after the run; managed/path checkouts
 		// persist (they are Tendril-owned or user-chosen and refreshed on reuse).
 		if !persistent {
@@ -776,7 +792,6 @@ func (d *DockerOrchestrator) RunSprout(ctx context.Context, taskPrompt string) (
 			}
 			return report, err
 		}
-		managedRun = isWritableManagedRun(sourcePath, plan, d.Investigation)
 		if managedRun {
 			if err := allocateManagedWorkspace(); err != nil {
 				markFailure(core.FailureStageWorkspacePreparation, core.DiagnosticCodeWorkspacePreparationFailed)
@@ -787,9 +802,13 @@ func (d *DockerOrchestrator) RunSprout(ctx context.Context, taskPrompt string) (
 			}
 		}
 	} else {
-		sourcePath = repoRoot(sourcePath)
-		gitRepo = isGitRepo(sourcePath)
-		managedRun = gitRepo && isWritableManagedRun(sourcePath, plan, d.Investigation)
+		if plan.managedCheckoutPath != "" {
+			sourcePath = plan.managedCheckoutPath
+		} else if !isManagedCheckoutPath(sourcePath) {
+			sourcePath = repoRoot(sourcePath)
+		}
+		managedRun = isWritableManagedRun(sourcePath, plan, d.Investigation)
+		gitRepo = managedRun || isGitRepo(sourcePath)
 
 		// Before the isolation branch, the host stash and the shadow worktree,
 		// all of which are below this line.
@@ -3202,17 +3221,15 @@ var (
 )
 
 func materializeManagedCheckout(name, dest, url, branch string, cred ResolvedCredential, gitEnv []string) error {
-	// Reuse only a checkout that is itself a git repository. git-rev-parse
-	// walks parents, so an empty managed placeholder under Stem home (or
-	// any parent repo) would otherwise be "refreshed" as that parent and
-	// the Terrarium would bind-mount the still-empty directory as /app.
-	resolved, err := ResolveSubstrateWorkspace(name, &SubstrateSpec{Checkout: cred.Checkout})
-	if err != nil && !errors.Is(err, ErrWorkspaceAbsent) {
+	// The caller holds the per-repository Git metadata lock. Validate the
+	// canonical destination and repository identity before materialization can
+	// fetch, checkout, or reset an existing managed repository.
+	existing, err := managedCheckoutReadyForMaterialization(context.Background(), name, dest)
+	if err != nil {
 		return err
 	}
-	return materializeCheckout(dest, url, branch, gitEnv, true, strings.TrimSpace(resolved) != "")
+	return materializeCheckout(dest, url, branch, gitEnv, true, existing)
 }
-
 func materializeCheckout(dest, url, branch string, gitEnv []string, tendrilOwned, existing bool) error {
 	if existing {
 		return refreshExistingCheckoutFn(dest, branch, gitEnv, tendrilOwned)

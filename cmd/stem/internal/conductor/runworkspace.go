@@ -202,6 +202,26 @@ func CreateRunWorkspace(ctx context.Context, repository, stepID, startRevision s
 	if err != nil {
 		return RunWorkspace{}, err
 	}
+	unlockGit := lockRunWorkspaceGit(base)
+	defer unlockGit()
+	return createRunWorkspaceLocked(ctx, repository, stepID, startRevision, metadata)
+}
+
+// createRunWorkspaceWithMetadataLocked allocates under a lock already held by
+// the caller. Managed checkout readiness and RunWorkspace allocation must share
+// one lock window, so this path must never acquire the per-repository lock.
+func createRunWorkspaceWithMetadataLocked(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+	return createRunWorkspaceLocked(ctx, repository, stepID, startRevision, metadata)
+}
+
+func createRunWorkspaceLocked(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base, err := absoluteRunWorkspaceRepository(ctx, repository)
+	if err != nil {
+		return RunWorkspace{}, err
+	}
 	step := strings.TrimSpace(stepID)
 	if step == "" {
 		return RunWorkspace{}, fmt.Errorf("run workspace step ID is required")
@@ -239,9 +259,6 @@ func CreateRunWorkspace(ctx context.Context, repository, stepID, startRevision s
 	if sameFilePath(path, base) || pathIsUnder(path, base) {
 		return RunWorkspace{}, fmt.Errorf("run workspace path %q is inside the managed repository %q", path, base)
 	}
-
-	unlockGit := lockRunWorkspaceGit(base)
-	defer unlockGit()
 
 	allocations, err := LoadRunWorkspaceAllocations()
 	if err != nil {
