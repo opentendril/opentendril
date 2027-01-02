@@ -771,6 +771,113 @@ func TestExplicitRemoteManagedMaterializationRejectsUnsafeCheckoutBeforeMutation
 	}
 }
 
+// TestDirectManagedCheckoutAliasToAnotherManagedSubstrateFailsBeforeExecution
+// proves a direct managed path keeps its requested identity through execution
+// planning and rejects an alias before RunWorkspace allocation or Sprout setup.
+func TestDirectManagedCheckoutAliasToAnotherManagedSubstrateFailsBeforeExecution(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DEFAULT_LLM_PROVIDER", "google")
+	t.Setenv("GOOGLE_API_KEY", "google-key")
+	t.Setenv("TENDRIL_TERRARIUM_PROVIDER", "docker")
+	managedRoot := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", managedRoot)
+	t.Setenv("HOME", t.TempDir())
+	chdirToTempDir(t)
+
+	ctx := context.Background()
+	remote := prepareBareRemoteRepo(t, "main")
+	target := filepath.Join(managedRoot, "other")
+	if _, err := runGitCommand(ctx, managedRoot, "clone", "--branch", "main", remote, target); err != nil {
+		t.Fatalf("clone other managed Substrate fixture: %v", err)
+	}
+	if _, err := runGitCommand(ctx, target, "branch", "safety-marker"); err != nil {
+		t.Fatalf("create target branch marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "seed.txt"), []byte("preserve redirected target contents\n"), 0o644); err != nil {
+		t.Fatalf("dirty target seed: %v", err)
+	}
+	directPath := filepath.Join(managedRoot, "requested")
+	if err := os.Symlink(target, directPath); err != nil {
+		t.Fatalf("redirect direct managed path to another managed Substrate: %v", err)
+	}
+	type repositoryState struct {
+		head      string
+		refs      string
+		status    string
+		worktrees string
+		seed      string
+	}
+	snapshot := func() repositoryState {
+		t.Helper()
+		head, err := runGitCommand(ctx, target, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatalf("resolve target HEAD: %v", err)
+		}
+		refs, err := runGitCommand(ctx, target, "show-ref", "--head")
+		if err != nil {
+			t.Fatalf("resolve target refs: %v", err)
+		}
+		status, err := runGitCommand(ctx, target, "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			t.Fatalf("resolve target status: %v", err)
+		}
+		worktrees, err := runGitCommand(ctx, target, "worktree", "list", "--porcelain")
+		if err != nil {
+			t.Fatalf("resolve target worktrees: %v", err)
+		}
+		seed, err := os.ReadFile(filepath.Join(target, "seed.txt"))
+		if err != nil {
+			t.Fatalf("read target seed: %v", err)
+		}
+		return repositoryState{
+			head:      strings.TrimSpace(head),
+			refs:      strings.TrimSpace(refs),
+			status:    strings.TrimSpace(status),
+			worktrees: strings.TrimSpace(worktrees),
+			seed:      string(seed),
+		}
+	}
+	before := snapshot()
+
+	capture := newManagedRunCapture()
+	installRemoteManagedRunSeams(t, capture, nil)
+	allocationCalls := 0
+	originalAllocate := createRunWorkspaceWithMetadataLockedFn
+	createRunWorkspaceWithMetadataLockedFn = func(context.Context, string, string, string, RunWorkspaceMetadata) (RunWorkspace, error) {
+		allocationCalls++
+		return RunWorkspace{}, errors.New("direct managed alias reached RunWorkspace allocation")
+	}
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalAllocate })
+
+	factoryCalls := 0
+	originalNew := newSproutFn
+	newSproutFn = func(context.Context, string, string, string, llmCaller, toolSession, *eventbus.Bus, string, string, string) (sproutRunner, error) {
+		factoryCalls++
+		return nil, errors.New("direct managed alias reached Sprout creation")
+	}
+	t.Cleanup(func() { newSproutFn = originalNew })
+
+	report, err := (&DockerOrchestrator{Substrate: directPath, StepID: "direct-managed-alias"}).RunSprout(ctx, "reject direct managed alias")
+	if err == nil {
+		t.Fatalf("RunSprout succeeded against redirected direct managed path: %+v", report)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "redirect") {
+		t.Errorf("RunSprout error = %v, want managed path redirection rejection", err)
+	}
+	if allocationCalls != 0 {
+		t.Errorf("direct managed alias reached RunWorkspace allocation %d times", allocationCalls)
+	}
+	if factoryCalls != 0 {
+		t.Errorf("direct managed alias created %d Sprout factories", factoryCalls)
+	}
+	if len(capture.mounts) != 0 {
+		t.Errorf("direct managed alias reached Sprout workspaces: %+v", capture.mounts)
+	}
+	if after := snapshot(); after != before {
+		t.Errorf("redirect target changed before rejection: before=%+v after=%+v", before, after)
+	}
+}
+
 // TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback proves
 // a failed locked allocator cannot fall back to executing on the managed base.
 func TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback(t *testing.T) {
