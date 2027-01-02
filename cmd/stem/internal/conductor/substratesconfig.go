@@ -355,6 +355,17 @@ func resolveSubstrateExecutionPlan(d *DockerOrchestrator, config *SubstratesConf
 
 	var resolutionErr error
 	spec, isName := ResolveSubstrate(plan.name, config)
+	// An unnamed direct path under the managed root carries the caller's
+	// checkout identity. Preserve its lexical path before repoRoot can resolve
+	// a symlink alias to a different managed Substrate.
+	if !isName && isManagedCheckoutIntentPath(plan.hostPath) {
+		requestedPath, absErr := filepath.Abs(plan.hostPath)
+		if absErr != nil {
+			return nil, fmt.Errorf("resolve direct managed checkout path: %w", absErr)
+		}
+		plan.managedCheckoutPath = requestedPath
+		plan.hostPath = requestedPath
+	}
 	if isName && spec != nil {
 		plan.named = true
 		plan.readOnly = spec.ReadOnly
