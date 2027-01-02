@@ -444,7 +444,7 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	startRun := func(stepID string) {
 		runsStarted++
 		go func() {
-			report, err := (&DockerOrchestrator{Substrate: "repo", StepID: stepID, DisableMergeBack: true}).RunSprout(context.Background(), "probe managed materialisation")
+			report, err := (&DockerOrchestrator{Substrate: "repo", StepID: stepID}).RunSprout(context.Background(), "probe managed materialisation")
 			results <- struct {
 				stepID string
 				report SproutRunReport
