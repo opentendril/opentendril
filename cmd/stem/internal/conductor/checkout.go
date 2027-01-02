@@ -252,7 +252,60 @@ func isManagedCheckoutPath(path string) bool {
 	if err != nil {
 		return false
 	}
-	return pathIsUnder(pathAbs, rootAbs) || sameFilePath(pathAbs, rootAbs)
+	rootResolved, err := resolveRunWorkspacePath(rootAbs)
+	if err != nil {
+		return false
+	}
+	pathResolved, err := resolveRunWorkspacePath(pathAbs)
+	if err != nil {
+		return false
+	}
+	return pathIsUnder(pathResolved, rootResolved) || sameFilePath(pathResolved, rootResolved)
+}
+
+// resolveManagedExecutionCheckout validates the checkout identity while the
+// caller holds its per-repository Git metadata lock. It deliberately rejects
+// parent-repository discovery: a managed placeholder must be its own checkout.
+func resolveManagedExecutionCheckout(ctx context.Context, path, expectedPath string) (string, error) {
+	requested := strings.TrimSpace(path)
+	if requested == "" {
+		return "", fmt.Errorf("managed checkout path is required")
+	}
+	requestedAbs, err := filepath.Abs(requested)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout path: %w", err)
+	}
+	resolvedPath, err := resolveRunWorkspacePath(requestedAbs)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout path: %w", err)
+	}
+	if !isManagedCheckoutPath(resolvedPath) {
+		return "", fmt.Errorf("managed checkout path %q escapes the managed checkout root", requested)
+	}
+	if expected := strings.TrimSpace(expectedPath); expected != "" {
+		expectedAbs, err := filepath.Abs(expected)
+		if err != nil {
+			return "", fmt.Errorf("resolve intended managed checkout path: %w", err)
+		}
+		resolvedExpected, err := resolveRunWorkspacePath(expectedAbs)
+		if err != nil {
+			return "", fmt.Errorf("resolve intended managed checkout path: %w", err)
+		}
+		if !sameFilePath(resolvedPath, resolvedExpected) {
+			return "", fmt.Errorf("managed checkout path %q does not match intended checkout %q", resolvedPath, resolvedExpected)
+		}
+	}
+	if !checkoutHasGitMetadata(resolvedPath) {
+		return "", fmt.Errorf("managed checkout %q is not a Git checkout", resolvedPath)
+	}
+	base, err := absoluteRunWorkspaceRepository(ctx, resolvedPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve managed checkout identity: %w", err)
+	}
+	if !sameFilePath(base, resolvedPath) {
+		return "", fmt.Errorf("managed checkout %q resolves to parent repository %q", resolvedPath, base)
+	}
+	return base, nil
 }
 
 func escapedManagedCheckout(requested, resolved string) bool {
