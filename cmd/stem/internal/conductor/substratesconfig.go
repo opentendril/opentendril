@@ -214,6 +214,9 @@ type CredentialProfile struct {
 type substrateExecutionPlan struct {
 	name        string
 	hostPath    string
+	// managedCheckoutPath records managed execution intent before transient
+	// checkout readiness is consulted.
+	managedCheckoutPath string
 	cloneURL    string
 	cloneBranch string
 	authRef     string
@@ -355,6 +358,17 @@ func resolveSubstrateExecutionPlan(d *DockerOrchestrator, config *SubstratesConf
 	if isName && spec != nil {
 		plan.named = true
 		plan.readOnly = spec.ReadOnly
+		if strings.EqualFold(strings.TrimSpace(spec.Checkout.Mode), "managed") {
+			intended := intendedLocalWorkspace(plan.name, spec)
+			if intended != "" {
+				absolute, absErr := filepath.Abs(intended)
+				if absErr != nil {
+					return nil, fmt.Errorf("substrate %q: resolve managed checkout path: %w", plan.name, absErr)
+				}
+				plan.managedCheckoutPath = absolute
+				plan.hostPath = absolute
+			}
+		}
 
 		resolvedPath, err := ResolveSubstrateWorkspace(plan.name, spec)
 		if err != nil {
@@ -365,7 +379,7 @@ func resolveSubstrateExecutionPlan(d *DockerOrchestrator, config *SubstratesConf
 			if intended := intendedLocalWorkspace(plan.name, spec); intended != "" {
 				plan.hostPath = intended
 			}
-		} else if resolvedPath != "" {
+		} else if resolvedPath != "" && plan.managedCheckoutPath == "" {
 			plan.hostPath = resolvedPath
 		}
 		// A named Substrate is never a relative directory name. A leftover
@@ -464,10 +478,14 @@ func resolveSubstrateExecutionPlan(d *DockerOrchestrator, config *SubstratesConf
 			}
 			return nil, fmt.Errorf("substrate path %s does not exist", plan.hostPath)
 		}
-		if abs, err := filepath.Abs(plan.hostPath); err == nil {
-			plan.hostPath = abs
+		if plan.managedCheckoutPath != "" {
+			plan.hostPath = plan.managedCheckoutPath
+		} else {
+			if abs, err := filepath.Abs(plan.hostPath); err == nil {
+				plan.hostPath = abs
+			}
+			plan.hostPath = repoRoot(plan.hostPath)
 		}
-		plan.hostPath = repoRoot(plan.hostPath)
 	}
 
 	return plan, nil
