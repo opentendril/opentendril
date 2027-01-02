@@ -337,6 +337,9 @@ func TestManagedCheckoutInitialCloneCannotRaceIntoTwoClones(t *testing.T) {
 		mu.Unlock()
 		once.Do(func() { close(cloneStarted) })
 		<-releaseClone
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			return err
+		}
 		for _, args := range [][]string{
 			{"init", "-q", "-b", branch},
 			{"config", "user.email", "clone-test@example.invalid"},
