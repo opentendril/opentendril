@@ -18,21 +18,25 @@ import (
 )
 
 type managedRunCapture struct {
-	mu       sync.Mutex
-	mounts   map[string]string
-	sources  map[string]string
-	branches map[string]string
-	files    map[string]string
-	caches   map[string]bool
+	mu         sync.Mutex
+	mounts     map[string]string
+	sources    map[string]string
+	branches   map[string]string
+	heads      map[string]string
+	workspaces map[string]RunWorkspace
+	files      map[string]string
+	caches     map[string]bool
 }
 
 func newManagedRunCapture() *managedRunCapture {
 	return &managedRunCapture{
-		mounts:   make(map[string]string),
-		sources:  make(map[string]string),
-		branches: make(map[string]string),
-		files:    make(map[string]string),
-		caches:   make(map[string]bool),
+		mounts:     make(map[string]string),
+		sources:    make(map[string]string),
+		branches:   make(map[string]string),
+		heads:      make(map[string]string),
+		workspaces: make(map[string]RunWorkspace),
+		files:      make(map[string]string),
+		caches:     make(map[string]bool),
 	}
 }
 
@@ -41,11 +45,16 @@ func (capture *managedRunCapture) remember(stepID, mountPath, sourcePath, file s
 	if err != nil {
 		return err
 	}
+	head, err := runGitCommand(context.Background(), mountPath, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.mounts[stepID] = mountPath
 	capture.sources[stepID] = sourcePath
 	capture.branches[stepID] = strings.TrimSpace(branch)
+	capture.heads[stepID] = strings.TrimSpace(head)
 	capture.files[mountPath] = file
 	_, cacheErr := os.Stat(filepath.Join(mountPath, "vendor", "cache.txt"))
 	capture.caches[stepID] = cacheErr == nil
@@ -56,6 +65,24 @@ func (capture *managedRunCapture) get(stepID string) (mount, source, branch stri
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	return capture.mounts[stepID], capture.sources[stepID], capture.branches[stepID]
+}
+
+func (capture *managedRunCapture) workspace(stepID string) RunWorkspace {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return capture.workspaces[stepID]
+}
+
+func (capture *managedRunCapture) head(stepID string) string {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return capture.heads[stepID]
+}
+
+func (capture *managedRunCapture) rememberWorkspace(stepID string, workspace RunWorkspace) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.workspaces[stepID] = workspace
 }
 
 func (capture *managedRunCapture) cacheVisible(stepID string) bool {
@@ -733,13 +760,13 @@ func TestRunSproutManagedRunUsesIndependentWorkspaceAndBackingSource(t *testing.
 	runner.releaseRun()
 	capture := newManagedRunCapture()
 	installManagedRunSeams(t, capture, map[string]sproutRunner{stepID: runner})
-	originalCreateWorkspace := createRunWorkspaceFn
-	t.Cleanup(func() { createRunWorkspaceFn = originalCreateWorkspace })
-	createRunWorkspaceFn = func(ctx context.Context, sourcePath, gotStepID, startRevision string) (RunWorkspace, error) {
+	originalCreateWorkspace := createRunWorkspaceWithMetadataLockedFn
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalCreateWorkspace })
+	createRunWorkspaceWithMetadataLockedFn = func(ctx context.Context, sourcePath, gotStepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
 		if sourcePath != repository || gotStepID != stepID || strings.TrimSpace(startRevision) != strings.TrimSpace(baseCommit) {
 			t.Fatalf("CreateRunWorkspace args = (%q, %q, %q), want (%q, %q, %q)", sourcePath, gotStepID, startRevision, repository, stepID, strings.TrimSpace(baseCommit))
 		}
-		return CreateRunWorkspace(ctx, sourcePath, gotStepID, startRevision)
+		return createRunWorkspaceWithMetadataLocked(ctx, sourcePath, gotStepID, startRevision, metadata)
 	}
 
 	stashCalls := 0
@@ -838,9 +865,9 @@ func TestRunSproutManagedRunAttributesTaskContextToBackingSubstrate(t *testing.T
 	var availableTools []ToolDefinition
 	workspaceOnlyFile := "workspace-only.txt"
 	var workspaceRevision string
-	originalCreateWorkspace := createRunWorkspaceFn
-	createRunWorkspaceFn = func(ctx context.Context, sourcePath, gotStepID, startRevision string) (RunWorkspace, error) {
-		workspace, createErr := originalCreateWorkspace(ctx, sourcePath, gotStepID, startRevision)
+	originalCreateWorkspace := createRunWorkspaceWithMetadataLockedFn
+	createRunWorkspaceWithMetadataLockedFn = func(ctx context.Context, sourcePath, gotStepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+		workspace, createErr := originalCreateWorkspace(ctx, sourcePath, gotStepID, startRevision, metadata)
 		if createErr != nil {
 			return RunWorkspace{}, createErr
 		}
@@ -874,7 +901,7 @@ func TestRunSproutManagedRunAttributesTaskContextToBackingSubstrate(t *testing.T
 		}
 		return workspace, nil
 	}
-	t.Cleanup(func() { createRunWorkspaceFn = originalCreateWorkspace })
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalCreateWorkspace })
 
 	originalNewSprout := newSproutFn
 	newSproutFn = func(ctx context.Context, workspace, sourcePath, genotypeName string, client llmCaller, session toolSession, bus *eventbus.Bus, gotStepID, sessionID, renderedTaskContext string) (sproutRunner, error) {
@@ -1111,10 +1138,10 @@ func TestRunSproutManagedRunRevalidatesMemoryAgainstEachCandidateWorkspace(t *te
 
 	var candidateNumber int
 	var candidateWorkspaces []string
-	originalCreateWorkspace := createRunWorkspaceFn
-	t.Cleanup(func() { createRunWorkspaceFn = originalCreateWorkspace })
-	createRunWorkspaceFn = func(ctx context.Context, sourcePath, stepID, startRevision string) (RunWorkspace, error) {
-		workspace, createErr := CreateRunWorkspace(ctx, sourcePath, stepID, startRevision)
+	originalCreateWorkspace := createRunWorkspaceWithMetadataLockedFn
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalCreateWorkspace })
+	createRunWorkspaceWithMetadataLockedFn = func(ctx context.Context, sourcePath, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+		workspace, createErr := originalCreateWorkspace(ctx, sourcePath, stepID, startRevision, metadata)
 		if createErr != nil {
 			return RunWorkspace{}, createErr
 		}

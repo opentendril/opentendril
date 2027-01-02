@@ -73,6 +73,7 @@ func installRemoteManagedRunSeams(
 	originalDiff := collectGitDiffFn
 	originalCommit := commitTerrariumExecutionFn
 	originalMerge := mergeTerrariumCommitFn
+	originalWorkspace := createRunWorkspaceWithMetadataLockedFn
 	t.Cleanup(func() {
 		runSproutPreflightChecksFn = originalPreflight
 		probeProviderAuthFn = originalProbe
@@ -85,7 +86,16 @@ func installRemoteManagedRunSeams(
 		collectGitDiffFn = originalDiff
 		commitTerrariumExecutionFn = originalCommit
 		mergeTerrariumCommitFn = originalMerge
+		createRunWorkspaceWithMetadataLockedFn = originalWorkspace
 	})
+
+	createRunWorkspaceWithMetadataLockedFn = func(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+		workspace, err := originalWorkspace(ctx, repository, stepID, startRevision, metadata)
+		if err == nil {
+			capture.rememberWorkspace(stepID, workspace)
+		}
+		return workspace, err
+	}
 
 	runSproutPreflightChecksFn = func(_ context.Context, _ *llm.Client) error { return nil }
 	probeProviderAuthFn = func(context.Context, *llm.Client) error { return nil }
@@ -364,13 +374,16 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	chdirToTempDir(t)
 
 	remote := prepareBareRemoteRepo(t, "main")
+	initialMainCommit := remoteSourceCommit(t, remote, "main")
 	writeSubstratesYAML(t, filepath.Join(mustGetwd(), "substrates.yaml"),
 		"substrates:\n  repo:\n    url: "+remote+"\n    branch: main\n    identity:\n      name: Fruit Test Bot\n      email: test@example.invalid\n    checkout:\n      mode: managed\n")
 
 	stepA := "materialize-a"
 	stepB := "materialize-b"
-	runnerA := newManagedWritingRunner("")
-	runnerB := newManagedWritingRunner("")
+	runnerA := newManagedWritingRunner("materialized-a.txt")
+	runnerA.contents = "fruit from materialize-a\n"
+	runnerB := newManagedWritingRunner("materialized-b.txt")
+	runnerB.contents = "fruit from materialize-b\n"
 	capture := newManagedRunCapture()
 	installRemoteManagedRunSeams(t, capture, map[string]sproutRunner{stepA: runnerA, stepB: runnerB})
 
@@ -484,6 +497,8 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 
 	mountA, sourceA, branchA := capture.get(stepA)
 	mountB, sourceB, branchB := capture.get(stepB)
+	workspaceA := capture.workspace(stepA)
+	workspaceB := capture.workspace(stepB)
 	if earlyWorkspace != "" && sameFilePath(earlyWorkspace, managedBase) {
 		t.Errorf("run %s selected managed base %q as its Sprout workspace while clone metadata was incomplete", stepB, earlyWorkspace)
 	}
@@ -493,7 +508,7 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	if mountB == "" || sameFilePath(mountB, managedBase) {
 		t.Errorf("run %s workspace = %q, want an isolated RunWorkspace distinct from managed base %q", stepB, mountB, managedBase)
 	}
-	if mountA == mountB {
+	if sameFilePath(mountA, mountB) {
 		t.Errorf("concurrent runs share workspace %q", mountA)
 	}
 	if sourceA != managedBase || sourceB != managedBase {
@@ -502,18 +517,88 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	if branchA != "sprout/task-"+stepA || branchB != "sprout/task-"+stepB {
 		t.Errorf("captured branches = %q and %q, want step-specific branches", branchA, branchB)
 	}
+	for stepID, workspace := range map[string]RunWorkspace{stepA: workspaceA, stepB: workspaceB} {
+		mount, source, branch := capture.get(stepID)
+		if workspace.Path == "" || workspace.Path != mount {
+			t.Errorf("run %s allocated RunWorkspace path %q, factory used %q", stepID, workspace.Path, mount)
+		}
+		if workspace.Repository != managedBase || source != managedBase {
+			t.Errorf("run %s RunWorkspace repository/source = %q/%q, want managed base %q", stepID, workspace.Repository, source, managedBase)
+		}
+		if workspace.StepID != stepID || workspace.Branch != "sprout/task-"+stepID || branch != workspace.Branch {
+			t.Errorf("run %s RunWorkspace identity = step %q branch %q, fixture observed %q", stepID, workspace.StepID, workspace.Branch, branch)
+		}
+		if workspace.RunID == "" || workspace.BaseCommit == "" || capture.head(stepID) != workspace.BaseCommit {
+			t.Errorf("run %s RunWorkspace identity/head incomplete: runID=%q base=%q captured HEAD=%q", stepID, workspace.RunID, workspace.BaseCommit, capture.head(stepID))
+		}
+	}
+	if workspaceA.RunID == workspaceB.RunID || workspaceA.Path == workspaceB.Path || workspaceA.Branch == workspaceB.Branch {
+		t.Errorf("RunWorkspace allocations are not distinct: A=%+v B=%+v", workspaceA, workspaceB)
+	}
+	worktreeListing, err := runGitCommand(context.Background(), managedBase, "worktree", "list", "--porcelain")
+	if err != nil {
+		t.Fatalf("list managed RunWorkspaces: %v", err)
+	}
+	for stepID, workspace := range map[string]RunWorkspace{stepA: workspaceA, stepB: workspaceB} {
+		found := false
+		for _, block := range strings.Split(strings.TrimSpace(worktreeListing), "\n\n") {
+			if strings.Contains(block, "\nbranch refs/heads/"+workspace.Branch) &&
+				(strings.HasPrefix(block, "worktree "+workspace.Path+"\n") || strings.Contains(block, "\nworktree "+workspace.Path+"\n")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("run %s RunWorkspace path/branch missing from Git worktree metadata: %+v", stepID, workspace)
+		}
+	}
 
 	runnerA.releaseRun()
 	runnerB.releaseRun()
+	reports := make(map[string]SproutRunReport, runsStarted)
 	for receivedResults < runsStarted {
 		outcome := <-results
 		receivedResults++
 		if outcome.err != nil {
 			t.Errorf("run %s: %v", outcome.stepID, outcome.err)
 		}
+		reports[outcome.stepID] = outcome.report
 		if outcome.report.Outcome != SproutOutcomeComplete {
 			t.Errorf("run %s outcome = %q, want %q", outcome.stepID, outcome.report.Outcome, SproutOutcomeComplete)
 		}
+	}
+	for stepID, file := range map[string]string{stepA: runnerA.file, stepB: runnerB.file} {
+		report := reports[stepID]
+		workspace := capture.workspace(stepID)
+		if report.FruitBranch != workspace.Branch || report.FruitCommit == "" {
+			t.Errorf("run %s Fruit identity = %q@%q, allocated branch = %q", stepID, report.FruitBranch, report.FruitCommit, workspace.Branch)
+		}
+		if report.FruitPublicationState != FruitPublicationPublished {
+			t.Errorf("run %s Fruit publication state = %q, want published", stepID, report.FruitPublicationState)
+		}
+		remoteCommit := remoteRef(t, remote, workspace.Branch)
+		if remoteCommit == "" || remoteCommit != report.FruitCommit {
+			t.Errorf("run %s remote Fruit commit = %q, report commit = %q", stepID, remoteCommit, report.FruitCommit)
+		}
+		content, showErr := runGitCommand(context.Background(), remote, "show", report.FruitCommit+":"+file)
+		wantContent := runnerA.contents
+		if stepID == stepB {
+			wantContent = runnerB.contents
+		}
+		if showErr != nil || content != wantContent {
+			t.Errorf("run %s published file %q = %q, error %v; want %q", stepID, file, content, showErr, wantContent)
+		}
+	}
+	baseHead, err := runGitCommand(context.Background(), managedBase, "rev-parse", "refs/heads/main")
+	if err != nil {
+		t.Fatalf("resolve managed base main: %v", err)
+	}
+	if strings.TrimSpace(baseHead) != initialMainCommit {
+		t.Errorf("managed base main advanced from %q to %q", initialMainCommit, strings.TrimSpace(baseHead))
+	}
+	assertManagedBaseClean(t, managedBase)
+	if remoteMain := remoteSourceCommit(t, remote, "main"); remoteMain != initialMainCommit {
+		t.Errorf("remote source branch main advanced from %q to %q", initialMainCommit, remoteMain)
 	}
 }
 // TestSequentialRemoteManagedRunsPublishDistinctFruit proves that reusing a
