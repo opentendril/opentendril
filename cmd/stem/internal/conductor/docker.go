@@ -129,8 +129,8 @@ var (
 	removeShadowWorktreeFn           = removeShadowWorktree
 	injectMycorrhizalCacheFn         = injectMycorrhizalCache
 	copyMycorrhizalCacheFn           = copyMycorrhizalCache
-	createRunWorkspaceFn                   = CreateRunWorkspace
-	createRunWorkspaceWithMetadataFn       = func(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
+	createRunWorkspaceFn             = CreateRunWorkspace
+	createRunWorkspaceWithMetadataFn = func(ctx context.Context, repository, stepID, startRevision string, metadata RunWorkspaceMetadata) (RunWorkspace, error) {
 		return CreateRunWorkspaceWithMetadata(ctx, repository, stepID, startRevision, metadata)
 	}
 	createRunWorkspaceWithMetadataLockedFn = createRunWorkspaceWithMetadataLocked
