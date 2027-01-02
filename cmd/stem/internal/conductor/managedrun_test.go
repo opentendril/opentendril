@@ -1652,9 +1652,9 @@ func TestRunSproutRemoteEphemeralCheckoutKeepsExistingLifecycle(t *testing.T) {
 	runner.releaseRun()
 	capture := newManagedRunCapture()
 	installManagedRunSeams(t, capture, map[string]sproutRunner{stepID: runner})
-	originalCreateWorkspace := createRunWorkspaceFn
-	t.Cleanup(func() { createRunWorkspaceFn = originalCreateWorkspace })
-	createRunWorkspaceFn = func(context.Context, string, string, string) (RunWorkspace, error) {
+	originalCreateWorkspace := createRunWorkspaceWithMetadataLockedFn
+	t.Cleanup(func() { createRunWorkspaceWithMetadataLockedFn = originalCreateWorkspace })
+	createRunWorkspaceWithMetadataLockedFn = func(context.Context, string, string, string, RunWorkspaceMetadata) (RunWorkspace, error) {
 		t.Fatal("ephemeral checkout was routed through RunWorkspace")
 		return RunWorkspace{}, nil
 	}

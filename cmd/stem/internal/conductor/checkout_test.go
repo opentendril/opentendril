@@ -570,6 +570,9 @@ func TestManagedCheckoutIdentityFailsClosedAtParentAndSymlinkBoundaries(t *testi
 	if isManagedCheckoutPath(escaped) {
 		t.Fatalf("managed path %q resolved outside managed root but was classified as managed", escaped)
 	}
+	if !isManagedCheckoutIntentPath(escaped) {
+		t.Fatalf("unsafe path %q lost managed execution intent after redirection", escaped)
+	}
 
 	ctx := context.Background()
 	for _, args := range [][]string{

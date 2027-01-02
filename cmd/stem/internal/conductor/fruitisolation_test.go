@@ -602,6 +602,256 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 	}
 }
 
+// TestExplicitRemoteManagedMaterializationRejectsUnsafeCheckoutBeforeMutation
+// proves unsafe existing managed targets are rejected before refresh or clone,
+// even when the caller explicitly requests remote materialization.
+func TestExplicitRemoteManagedMaterializationRejectsUnsafeCheckoutBeforeMutation(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DEFAULT_LLM_PROVIDER", "google")
+	t.Setenv("GOOGLE_API_KEY", "google-key")
+	t.Setenv("TENDRIL_TERRARIUM_PROVIDER", "docker")
+	t.Setenv("HOME", t.TempDir())
+	chdirToTempDir(t)
+
+	remote := prepareBareRemoteRepo(t, "main")
+	ctx := context.Background()
+	type repositoryState struct {
+		head   string
+		refs   string
+		status string
+		seed   string
+	}
+	snapshotRepository := func(t *testing.T, repository string) repositoryState {
+		t.Helper()
+		head, err := runGitCommand(ctx, repository, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatalf("resolve repository HEAD: %v", err)
+		}
+		refs, err := runGitCommand(ctx, repository, "show-ref", "--head")
+		if err != nil {
+			t.Fatalf("resolve repository refs: %v", err)
+		}
+		status, err := runGitCommand(ctx, repository, "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			t.Fatalf("resolve repository status: %v", err)
+		}
+		seed, err := os.ReadFile(filepath.Join(repository, "seed.txt"))
+		if err != nil {
+			t.Fatalf("read repository seed: %v", err)
+		}
+		return repositoryState{
+			head:   strings.TrimSpace(head),
+			refs:   strings.TrimSpace(refs),
+			status: strings.TrimSpace(status),
+			seed:   string(seed),
+		}
+	}
+
+	originalRefresh := refreshExistingCheckoutFn
+	originalClone := cloneCheckoutFn
+	refreshCalls := 0
+	cloneCalls := 0
+	refreshExistingCheckoutFn = func(string, string, []string, bool) error {
+		refreshCalls++
+		return errors.New("unsafe managed checkout reached refresh")
+	}
+	cloneCheckoutFn = func(string, string, string, []string) error {
+		cloneCalls++
+		return errors.New("unsafe managed checkout reached clone")
+	}
+	t.Cleanup(func() {
+		refreshExistingCheckoutFn = originalRefresh
+		cloneCheckoutFn = originalClone
+	})
+
+	for _, tc := range []struct {
+		name string
+		kind string
+	}{
+		{name: "permanently invalid Git metadata", kind: "invalid"},
+		{name: "redirection outside managed root", kind: "outside"},
+		{name: "redirection to another managed Substrate", kind: "other-managed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", root)
+			managedPath := filepath.Join(root, "repo")
+			var before repositoryState
+			var invalidGitFiles map[string]string
+			if tc.kind == "invalid" {
+				if err := os.MkdirAll(filepath.Join(managedPath, ".git"), 0o755); err != nil {
+					t.Fatalf("create invalid managed checkout: %v", err)
+				}
+				invalidGitFiles = map[string]string{
+					filepath.Join(managedPath, ".git", "HEAD"):   "not a ref\n",
+					filepath.Join(managedPath, ".git", "config"): "[core\n",
+					filepath.Join(managedPath, "seed.txt"):       "preserve invalid checkout contents\n",
+				}
+				for path, contents := range invalidGitFiles {
+					if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+						t.Fatalf("write invalid checkout fixture %q: %v", path, err)
+					}
+				}
+			} else {
+				target := filepath.Join(t.TempDir(), "target")
+				if tc.kind == "other-managed" {
+					target = filepath.Join(root, "other")
+				}
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					t.Fatalf("prepare target parent: %v", err)
+				}
+				if _, err := runGitCommand(ctx, filepath.Dir(target), "clone", "--branch", "main", remote, target); err != nil {
+					t.Fatalf("clone target repository: %v", err)
+				}
+				if _, err := runGitCommand(ctx, target, "branch", "safety-marker"); err != nil {
+					t.Fatalf("create target branch marker: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(target, "seed.txt"), []byte("preserve dirty target contents\n"), 0o644); err != nil {
+					t.Fatalf("dirty target seed: %v", err)
+				}
+				if err := os.Symlink(target, managedPath); err != nil {
+					t.Fatalf("redirect managed checkout: %v", err)
+				}
+				before = snapshotRepository(t, target)
+			}
+
+			writeSubstratesYAML(t, filepath.Join(mustGetwd(), "substrates.yaml"),
+				"substrates:\n  repo:\n    url: "+remote+"\n    branch: main\n    identity:\n      name: Boundary Test Bot\n      email: boundary@example.invalid\n    checkout:\n      mode: managed\n")
+
+			runner := newManagedWritingRunner("must-not-run.txt")
+			runner.releaseRun()
+			capture := newManagedRunCapture()
+			installRemoteManagedRunSeams(t, capture, map[string]sproutRunner{"unsafe-remote": runner})
+			factoryCalls := 0
+			originalNew := newSproutFn
+			newSproutFn = func(ctx context.Context, workspace, sourcePath, genotypeName string, client llmCaller, session toolSession, bus *eventbus.Bus, stepID, sessionID, renderedTaskContext string) (sproutRunner, error) {
+				factoryCalls++
+				return originalNew(ctx, workspace, sourcePath, genotypeName, client, session, bus, stepID, sessionID, renderedTaskContext)
+			}
+			t.Cleanup(func() { newSproutFn = originalNew })
+
+			refreshBefore, cloneBefore := refreshCalls, cloneCalls
+			report, err := (&DockerOrchestrator{
+				Substrate:       "repo",
+				SubstrateURL:    remote,
+				SubstrateBranch: "main",
+				StepID:          "unsafe-remote",
+			}).RunSprout(ctx, "reject unsafe managed checkout before materialization")
+			if err == nil {
+				t.Fatalf("RunSprout succeeded against unsafe managed checkout: %+v", report)
+			}
+			if refreshCalls != refreshBefore || cloneCalls != cloneBefore {
+				t.Fatalf("unsafe managed checkout reached materialization mutation: refresh calls %d -> %d, clone calls %d -> %d",
+					refreshBefore, refreshCalls, cloneBefore, cloneCalls)
+			}
+			if factoryCalls != 0 {
+				t.Fatalf("unsafe managed checkout created %d Sprout factories", factoryCalls)
+			}
+			if len(capture.mounts) != 0 {
+				t.Fatalf("unsafe managed checkout reached a Sprout workspace: %+v", capture.mounts)
+			}
+
+			if tc.kind == "invalid" {
+				for path, want := range invalidGitFiles {
+					got, readErr := os.ReadFile(path)
+					if readErr != nil || string(got) != want {
+						t.Errorf("invalid checkout file %q changed: got %q, error %v; want %q", path, got, readErr, want)
+					}
+				}
+			} else {
+				target, resolveErr := filepath.EvalSymlinks(managedPath)
+				if resolveErr != nil {
+					t.Fatalf("resolve redirected checkout target: %v", resolveErr)
+				}
+				if after := snapshotRepository(t, target); after != before {
+					t.Errorf("redirect target changed before rejection: before=%+v after=%+v", before, after)
+				}
+			}
+		})
+	}
+}
+
+// TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback proves
+// a failed locked allocator cannot fall back to executing on the managed base.
+func TestManagedRunWorkspaceAllocationFailureDoesNotCreateSproutOrFallback(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DEFAULT_LLM_PROVIDER", "google")
+	t.Setenv("GOOGLE_API_KEY", "google-key")
+	t.Setenv("TENDRIL_TERRARIUM_PROVIDER", "docker")
+	managedRoot := t.TempDir()
+	t.Setenv("TENDRIL_MANAGED_CHECKOUT_ROOT", managedRoot)
+	t.Setenv("HOME", t.TempDir())
+	chdirToTempDir(t)
+
+	remote := prepareBareRemoteRepo(t, "main")
+	repository := filepath.Join(managedRoot, "repo")
+	if _, err := runGitCommand(context.Background(), filepath.Dir(repository), "clone", "--branch", "main", remote, repository); err != nil {
+		t.Fatalf("clone managed repository fixture: %v", err)
+	}
+	writeSubstratesYAML(t, filepath.Join(mustGetwd(), "substrates.yaml"),
+		"substrates:\n  repo:\n    url: "+remote+"\n    branch: main\n    identity:\n      name: Allocation Test Bot\n      email: allocation@example.invalid\n    checkout:\n      mode: managed\n")
+
+	readSnapshot := func(t *testing.T) (head, refs, status, worktrees string) {
+		t.Helper()
+		var err error
+		head, err = runGitCommand(context.Background(), repository, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatalf("resolve managed base HEAD: %v", err)
+		}
+		refs, err = runGitCommand(context.Background(), repository, "show-ref", "--head")
+		if err != nil {
+			t.Fatalf("resolve managed base refs: %v", err)
+		}
+		status, err = runGitCommand(context.Background(), repository, "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			t.Fatalf("resolve managed base status: %v", err)
+		}
+		worktrees, err = runGitCommand(context.Background(), repository, "worktree", "list", "--porcelain")
+		if err != nil {
+			t.Fatalf("resolve managed base worktrees: %v", err)
+		}
+		return
+	}
+	beforeHead, beforeRefs, beforeStatus, beforeWorktrees := readSnapshot(t)
+
+	runner := newManagedWritingRunner("must-not-run.txt")
+	runner.releaseRun()
+	capture := newManagedRunCapture()
+	installRemoteManagedRunSeams(t, capture, map[string]sproutRunner{"allocation-failure": runner})
+	allocationCalls := 0
+	createRunWorkspaceWithMetadataLockedFn = func(context.Context, string, string, string, RunWorkspaceMetadata) (RunWorkspace, error) {
+		allocationCalls++
+		return RunWorkspace{}, errors.New("injected RunWorkspace allocation failure")
+	}
+	factoryCalls := 0
+	originalNew := newSproutFn
+	newSproutFn = func(ctx context.Context, workspace, sourcePath, genotypeName string, client llmCaller, session toolSession, bus *eventbus.Bus, stepID, sessionID, renderedTaskContext string) (sproutRunner, error) {
+		factoryCalls++
+		return originalNew(ctx, workspace, sourcePath, genotypeName, client, session, bus, stepID, sessionID, renderedTaskContext)
+	}
+	t.Cleanup(func() { newSproutFn = originalNew })
+
+	report, err := (&DockerOrchestrator{Substrate: "repo", StepID: "allocation-failure"}).RunSprout(context.Background(), "fail workspace allocation")
+	if err == nil {
+		t.Fatalf("RunSprout succeeded after RunWorkspace allocation failure: %+v", report)
+	}
+	if allocationCalls != 1 {
+		t.Errorf("RunWorkspace allocation calls = %d, want exactly one", allocationCalls)
+	}
+	if factoryCalls != 0 {
+		t.Errorf("Sprout factory calls = %d, want 0 after allocation failure", factoryCalls)
+	}
+	if len(capture.mounts) != 0 {
+		t.Errorf("allocation failure fell back to a Sprout workspace: %+v", capture.mounts)
+	}
+	afterHead, afterRefs, afterStatus, afterWorktrees := readSnapshot(t)
+	if afterHead != beforeHead || afterRefs != beforeRefs || afterStatus != beforeStatus || afterWorktrees != beforeWorktrees {
+		t.Errorf("managed base changed after allocation failure: before=(%q,%q,%q,%q) after=(%q,%q,%q,%q)",
+			beforeHead, beforeRefs, beforeStatus, beforeWorktrees,
+			afterHead, afterRefs, afterStatus, afterWorktrees)
+	}
+}
+
 // TestSequentialRemoteManagedRunsPublishDistinctFruit proves that reusing a
 // persistent managed checkout does not change its remote Fruit semantics.
 func TestSequentialRemoteManagedRunsPublishDistinctFruit(t *testing.T) {
@@ -715,6 +965,7 @@ func TestConcurrentRemoteManagedRunsProduceDistinctFruit(t *testing.T) {
 		map[string]sproutRunner{stepA: runnerA, stepB: runnerB})
 
 	type result struct {
+		stepID string
 		report SproutRunReport
 		err    error
 	}
@@ -726,7 +977,7 @@ func TestConcurrentRemoteManagedRunsProduceDistinctFruit(t *testing.T) {
 				Substrate: "repo",
 				StepID:    stepID,
 			}).RunSprout(context.Background(), "edit shared file")
-			results <- result{report: report, err: err}
+			results <- result{stepID: stepID, report: report, err: err}
 		}(stepID)
 	}
 
@@ -768,20 +1019,37 @@ func TestConcurrentRemoteManagedRunsProduceDistinctFruit(t *testing.T) {
 	runnerA.releaseRun()
 	runnerB.releaseRun()
 
-	var reportA, reportB SproutRunReport
+	reports := make(map[string]SproutRunReport, 2)
 	for i := 0; i < 2; i++ {
 		r := <-results
 		if r.err != nil {
-			t.Fatalf("concurrent run error: %v", r.err)
+			t.Fatalf("concurrent run %s error: %v", r.stepID, r.err)
+		}
+		if r.stepID != stepA && r.stepID != stepB {
+			t.Fatalf("unexpected concurrent run identity %q", r.stepID)
+		}
+		if _, exists := reports[r.stepID]; exists {
+			t.Fatalf("received duplicate concurrent run identity %q", r.stepID)
 		}
 		if r.report.Outcome != SproutOutcomeComplete {
-			t.Fatalf("concurrent outcome = %q, want %q", r.report.Outcome, SproutOutcomeComplete)
+			t.Fatalf("concurrent run %s outcome = %q, want %q", r.stepID, r.report.Outcome, SproutOutcomeComplete)
 		}
-		if r.report.FruitBranch == "sprout/task-"+stepA {
-			reportA = r.report
-		} else {
-			reportB = r.report
+		wantBranch := "sprout/task-" + r.stepID
+		if r.report.FruitBranch != wantBranch {
+			t.Fatalf("run %s FruitBranch = %q, want %q", r.stepID, r.report.FruitBranch, wantBranch)
 		}
+		if r.report.FruitCommit == "" {
+			t.Fatalf("run %s has an empty FruitCommit", r.stepID)
+		}
+		if r.report.FruitPublicationState != FruitPublicationPublished {
+			t.Fatalf("run %s Fruit publication state = %q, want %q", r.stepID, r.report.FruitPublicationState, FruitPublicationPublished)
+		}
+		reports[r.stepID] = r.report
+	}
+	reportA, hasReportA := reports[stepA]
+	reportB, hasReportB := reports[stepB]
+	if !hasReportA || !hasReportB {
+		t.Fatalf("reports do not cover both runs: got identities %v", reports)
 	}
 
 	// Both Fruit branches exist on the remote.
@@ -799,12 +1067,12 @@ func TestConcurrentRemoteManagedRunsProduceDistinctFruit(t *testing.T) {
 		t.Errorf("concurrent runs produced the same Fruit commit %q; want competing descendants", fruitA)
 	}
 
-	// Report Fruit identity matches remote.
-	if reportA.FruitCommit != "" && fruitA != "" && reportA.FruitCommit != fruitA {
-		t.Errorf("run A FruitCommit = %q, remote = %q; want match", reportA.FruitCommit, fruitA)
+	// Each execution's exact report identity matches its exact remote Fruit.
+	if reportA.FruitBranch != "sprout/task-"+stepA || fruitA == "" || reportA.FruitCommit != fruitA {
+		t.Errorf("run A report Fruit = %q@%q, remote branch commit = %q", reportA.FruitBranch, reportA.FruitCommit, fruitA)
 	}
-	if reportB.FruitCommit != "" && fruitB != "" && reportB.FruitCommit != fruitB {
-		t.Errorf("run B FruitCommit = %q, remote = %q; want match", reportB.FruitCommit, fruitB)
+	if reportB.FruitBranch != "sprout/task-"+stepB || fruitB == "" || reportB.FruitCommit != fruitB {
+		t.Errorf("run B report Fruit = %q@%q, remote branch commit = %q", reportB.FruitBranch, reportB.FruitCommit, fruitB)
 	}
 
 	// Source branch (main) must be unchanged.
