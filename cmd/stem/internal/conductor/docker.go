@@ -255,7 +255,7 @@ func isWritableManagedRun(path string, plan *substrateExecutionPlan, investigati
 		return false
 	}
 
-	return plan.managedCheckoutPath != "" || isManagedCheckoutPath(path)
+	return plan.managedCheckoutPath != "" || isManagedCheckoutIntentPath(path)
 }
 
 var (
@@ -3221,17 +3221,15 @@ var (
 )
 
 func materializeManagedCheckout(name, dest, url, branch string, cred ResolvedCredential, gitEnv []string) error {
-	// Reuse only a checkout that is itself a git repository. git-rev-parse
-	// walks parents, so an empty managed placeholder under Stem home (or
-	// any parent repo) would otherwise be "refreshed" as that parent and
-	// the Terrarium would bind-mount the still-empty directory as /app.
-	resolved, err := ResolveSubstrateWorkspace(name, &SubstrateSpec{Checkout: cred.Checkout})
-	if err != nil && !errors.Is(err, ErrWorkspaceAbsent) {
+	// The caller holds the per-repository Git metadata lock. Validate the
+	// canonical destination and repository identity before materialization can
+	// fetch, checkout, or reset an existing managed repository.
+	existing, err := managedCheckoutReadyForMaterialization(context.Background(), name, dest)
+	if err != nil {
 		return err
 	}
-	return materializeCheckout(dest, url, branch, gitEnv, true, strings.TrimSpace(resolved) != "")
+	return materializeCheckout(dest, url, branch, gitEnv, true, existing)
 }
-
 func materializeCheckout(dest, url, branch string, gitEnv []string, tendrilOwned, existing bool) error {
 	if existing {
 		return refreshExistingCheckoutFn(dest, branch, gitEnv, tendrilOwned)
