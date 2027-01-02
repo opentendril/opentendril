@@ -331,13 +331,23 @@ func TestManagedCheckoutInitialCloneCannotRaceIntoTwoClones(t *testing.T) {
 	var once sync.Once
 	var mu sync.Mutex
 	cloneCalls, refreshCalls := 0, 0
-	cloneCheckoutFn = func(dest, _ string, _ string, _ []string) error {
+	cloneCheckoutFn = func(dest, _ string, branch string, _ []string) error {
 		mu.Lock()
 		cloneCalls++
 		mu.Unlock()
 		once.Do(func() { close(cloneStarted) })
 		<-releaseClone
-		return os.MkdirAll(filepath.Join(dest, ".git"), 0o755)
+		for _, args := range [][]string{
+			{"init", "-q", "-b", branch},
+			{"config", "user.email", "clone-test@example.invalid"},
+			{"config", "user.name", "Clone Test"},
+			{"commit", "--allow-empty", "-q", "-m", "materialized"},
+		} {
+			if _, err := runGitCommand(context.Background(), dest, args...); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	refreshExistingCheckoutFn = func(string, string, []string, bool) error {
 		mu.Lock()
