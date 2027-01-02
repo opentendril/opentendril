@@ -601,6 +601,7 @@ func TestConcurrentManagedMaterializationNeverRunsAgainstIncompleteCheckout(t *t
 		t.Errorf("remote source branch main advanced from %q to %q", initialMainCommit, remoteMain)
 	}
 }
+
 // TestSequentialRemoteManagedRunsPublishDistinctFruit proves that reusing a
 // persistent managed checkout does not change its remote Fruit semantics.
 func TestSequentialRemoteManagedRunsPublishDistinctFruit(t *testing.T) {

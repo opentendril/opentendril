@@ -212,17 +212,17 @@ type CredentialProfile struct {
 }
 
 type substrateExecutionPlan struct {
-	name        string
-	hostPath    string
+	name     string
+	hostPath string
 	// managedCheckoutPath records managed execution intent before transient
 	// checkout readiness is consulted.
 	managedCheckoutPath string
-	cloneURL    string
-	cloneBranch string
-	authRef     string
-	credential  ResolvedCredential
-	readOnly    bool
-	named       bool
+	cloneURL            string
+	cloneBranch         string
+	authRef             string
+	credential          ResolvedCredential
+	readOnly            bool
+	named               bool
 	// remotePublication is true when reviewable Fruit from this run belongs in
 	// the configured remote review domain. It is separate from remoteClone:
 	// an existing managed checkout may be reused without materialization while

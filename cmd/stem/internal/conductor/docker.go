@@ -134,24 +134,24 @@ var (
 		return CreateRunWorkspaceWithMetadata(ctx, repository, stepID, startRevision, metadata)
 	}
 	createRunWorkspaceWithMetadataLockedFn = createRunWorkspaceWithMetadataLocked
-	terrariumNewProviderFn         = terrarium.NewProvider
-	osGetuidFn                     = os.Getuid
-	osGetgidFn                     = os.Getgid
-	dockerIsRootlessFn             = DockerIsRootless
-	collectStageableFilesFn        = collectStageableFiles
-	collectGitDiffFn               = collectGitDiff
-	commitTerrariumExecutionFn     = commitTerrariumExecution
-	publishManagedAPIFruitFn       = publishManagedAPIFruit
-	mergeTerrariumCommitFn         = mergeTerrariumCommit
-	pushTerrariumCommitFn          = pushTerrariumCommit
-	pushTerrariumCommitResultFn    = pushTerrariumCommitWithResult
-	runContainerFitnessTestFn      = runContainerFitnessTest
-	generateRepoMapFn              = GenerateRepoMap
-	generateMemoryMapFn            = generateSourceLocalMemoryMap
-	openRhizomeIndexFn             = openRhizomeIndex
-	runSproutPreflightChecksFn     = runSproutPreflightChecks
-	runVerifierCommandFn           = runVerifierCommand
-	materializeSproutBuildInputsFn = materializeSproutBuildInputs
+	terrariumNewProviderFn                 = terrarium.NewProvider
+	osGetuidFn                             = os.Getuid
+	osGetgidFn                             = os.Getgid
+	dockerIsRootlessFn                     = DockerIsRootless
+	collectStageableFilesFn                = collectStageableFiles
+	collectGitDiffFn                       = collectGitDiff
+	commitTerrariumExecutionFn             = commitTerrariumExecution
+	publishManagedAPIFruitFn               = publishManagedAPIFruit
+	mergeTerrariumCommitFn                 = mergeTerrariumCommit
+	pushTerrariumCommitFn                  = pushTerrariumCommit
+	pushTerrariumCommitResultFn            = pushTerrariumCommitWithResult
+	runContainerFitnessTestFn              = runContainerFitnessTest
+	generateRepoMapFn                      = GenerateRepoMap
+	generateMemoryMapFn                    = generateSourceLocalMemoryMap
+	openRhizomeIndexFn                     = openRhizomeIndex
+	runSproutPreflightChecksFn             = runSproutPreflightChecks
+	runVerifierCommandFn                   = runVerifierCommand
+	materializeSproutBuildInputsFn         = materializeSproutBuildInputs
 )
 
 func openTaskContextSourceMemory(ctx context.Context, sourceRepository string) (taskContextMemoryIndex, string, string, func()) {
